@@ -1,4 +1,5 @@
 import type { AgentPageCitation, AgentTranscriptCitation } from "../../../../../../shared/agent";
+import type { ProviderIconResolver } from "../../../../use-provider-site-icon";
 import type { AgentImageAttachment } from "../../core/types";
 import type { AgentFileAttachment } from "./composer-file";
 import { fileAttachmentChipAriaLabel } from "./composer-file";
@@ -74,7 +75,10 @@ const applyPageCitationDataset = (chip: HTMLSpanElement, citation: AgentPageCita
   }
 };
 
-export const createPageCitationChipElement = (citation: AgentPageCitation): HTMLSpanElement => {
+export const createPageCitationChipElement = (
+  citation: AgentPageCitation,
+  resolveProviderIcon?: ProviderIconResolver | null
+): HTMLSpanElement => {
   const chip = composerChip("lyra-agents-citation-chip-page");
   const url = pageCitationWebUrl(citation);
   const label = url === null ? inlineReferenceLabel(citation.preview) : websiteLinkLabel(url);
@@ -86,7 +90,7 @@ export const createPageCitationChipElement = (citation: AgentPageCitation): HTML
 
   const icon = document.createElement("span");
   icon.className = "lyra-agents-citation-chip-icon-host";
-  mountPageCitationTabIcon(icon, citation);
+  mountPageCitationTabIcon(icon, citation, resolveProviderIcon);
   chip.appendChild(icon);
 
   const previewWrap = document.createElement("span");
@@ -99,7 +103,10 @@ export const createPageCitationChipElement = (citation: AgentPageCitation): HTML
   return chip;
 };
 
-export const createLinkChipElement = (link: ComposerLinkSegment): HTMLSpanElement => {
+export const createLinkChipElement = (
+  link: ComposerLinkSegment,
+  resolveProviderIcon?: ProviderIconResolver | null
+): HTMLSpanElement => {
   const label = link.label.trim() || websiteLinkLabel(link.url);
   const chip = composerChip("lyra-agents-citation-chip-link");
   chip.title = link.url;
@@ -119,7 +126,8 @@ export const createLinkChipElement = (link: ComposerLinkSegment): HTMLSpanElemen
     link.faviconUrl,
     12,
     "lyra-agents-citation-chip-icon",
-    link.url
+    link.url,
+    resolveProviderIcon
   );
   chip.appendChild(icon);
 
@@ -186,9 +194,12 @@ export const createFileChipElement = (file: AgentFileAttachment): HTMLSpanElemen
   return chip;
 };
 
-export const createComposerChipElement = (segment: Exclude<ComposerSegment, { type: "text" }>): HTMLSpanElement => {
+export const createComposerChipElement = (
+  segment: Exclude<ComposerSegment, { type: "text" }>,
+  resolveProviderIcon?: ProviderIconResolver | null
+): HTMLSpanElement => {
   if (segment.type === "link") {
-    return createLinkChipElement(segment);
+    return createLinkChipElement(segment, resolveProviderIcon);
   }
   if (segment.type === "image") {
     return createImageChipElement(segment.image);
@@ -197,7 +208,7 @@ export const createComposerChipElement = (segment: Exclude<ComposerSegment, { ty
     return createFileChipElement(segment.file);
   }
   if (segment.type === "pageCitation") {
-    return createPageCitationChipElement(segment.citation);
+    return createPageCitationChipElement(segment.citation, resolveProviderIcon);
   }
   return createCitationChipElement(segment.citation);
 };

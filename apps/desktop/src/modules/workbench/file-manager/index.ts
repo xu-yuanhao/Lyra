@@ -1,6 +1,6 @@
 export { FileManagerSurface } from "./view";
 export type { FileManagerSurfaceProps } from "./view";
-export { useFileManagerModel } from "./service";
+export { useFileManagerModel } from "./use-file-manager-model";
 export {
   renderFileManagerAppIcon,
   renderFileManagerEntryIcon,

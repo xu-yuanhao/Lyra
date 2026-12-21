@@ -17,15 +17,10 @@ import { cn } from "@renderer/ui/utils";
 import { IdentityIconView, useSessionIdentityIcon } from "../identity";
 import { LyraAgentsApp } from "./lyra-agents/LyraAgentsApp";
 import { t, formatMessage } from "@workbench/i18n";
-import { useData } from "./lyra-agents/data/DataProvider";
 import { HeaderControls } from "./lyra-agents/features/header/Header";
 import { MessageCitationText } from "./lyra-agents/features/chat/MessageCitationText";
-import {
-  inlineContentMarkersToDisplayText,
-  inlineReferenceRecords
-} from "./lyra-agents/features/chat/message-citation";
-import type { AiPanelSessionTabReferences } from "./session-tabs";
-import type { AiPanelSessionTab } from "./session-tabs";
+import { useSessionTabRows } from "./use-session-tab-references";
+import { useActiveDraftTab, type AiPanelSessionTab } from "./session-tabs";
 import type { AiPanelSurfaceProps } from "./types";
 import { useLyraAgentDataProvider } from "./use-lyra-agent-data-provider";
 import {
@@ -37,13 +32,6 @@ import {
 
 const AI_SESSION_TAB_DRAG_THRESHOLD_PX = 4;
 const AI_SESSION_TAB_FLEX_MIN_PX = 60;
-
-const EMPTY_TAB_REFERENCES: AiPanelSessionTabReferences = {
-  inlineImages: [],
-  fileAttachments: [],
-  pageCitations: [],
-  transcriptCitations: []
-};
 
 type AiSessionTabDragState = {
   readonly tabId: string;
@@ -104,62 +92,13 @@ const AiPanelTabsHeader = ({
   readonly movePanelToLeftLabel?: string;
   readonly movePanelToRightLabel?: string;
 }) => {
-  const { session, messages, isTurnRunning, createSession } = useData();
-  const rememberedReferences = useRef(new Map<string, AiPanelSessionTabReferences>());
   const dragRef = useRef<AiSessionTabDragState | null>(null);
   const suppressNextClickRef = useRef<string | null>(null);
   const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
   const [dragVisual, setDragVisual] = useState<AiSessionTabDragVisualState | null>(null);
-  const currentSessionId = session.id?.trim() || null;
-  if (currentSessionId !== null) {
-    const liveReferences = inlineReferenceRecords(messages);
-    if (
-      liveReferences.inlineImages.length > 0
-      || liveReferences.fileAttachments.length > 0
-      || liveReferences.pageCitations.length > 0
-      || liveReferences.transcriptCitations.length > 0
-    ) {
-      rememberedReferences.current.set(currentSessionId, {
-        transcriptCitations: liveReferences.transcriptCitations,
-        pageCitations: liveReferences.pageCitations,
-        fileAttachments: liveReferences.fileAttachments,
-        inlineImages: liveReferences.inlineImages.map((image) => ({
-          id: image.id,
-          mediaType: image.mediaType,
-          label: image.label ?? null,
-          source: image.source ?? null
-        }))
-      });
-    }
-  }
-  const effectiveActiveTabId =
-    activeSessionTabId
-    ?? tabs.find((tab) => tab.sessionId === activeSessionId)?.tabId
-    ?? currentSessionId
-    ?? (tabs.length === 0 ? "__local-draft" : null);
-  const currentTab: AiPanelSessionTab | null =
-    currentSessionId === null
-      ? null
-      : ({
-          tabId: currentSessionId,
-          sessionId: currentSessionId,
-          title: session.title,
-          lastKnownStatus: isTurnRunning ? "running" : null,
-          workingDir: session.workingDir,
-          projectBound: session.projectBound,
-          workingDirIsHome: session.workingDirIsHome
-        } satisfies AiPanelSessionTab);
-  const visibleTabs =
-    currentTab !== null && tabs.some((tab) => tab.sessionId === currentTab.sessionId) === false
-      ? [...tabs, currentTab]
-      : tabs.length > 0
-        ? tabs
-        : [{
-            tabId: "__local-draft",
-            sessionId: null,
-            title: t("aiPanel.defaultSessionTitle"),
-            lastKnownStatus: null
-          } satisfies AiPanelSessionTab];
+  const { visibleTabs, effectiveActiveTabId, getTabRow, createSession } = useSessionTabRows(
+    tabs, activeSessionId, activeSessionTabId, t("aiPanel.defaultSessionTitle")
+  );
   const closeLock = useChromeTabStripCloseLock({
     tabCount: visibleTabs.length,
     onCloseTab: (tabId) => {
@@ -251,29 +190,7 @@ const AiPanelTabsHeader = ({
         <div className="lyra-agents-session-tab-list">
           {visibleTabs.map((tab, index) => {
             const active = tab.tabId === effectiveActiveTabId;
-            const hasCurrentSnapshot =
-              tab.sessionId !== null && tab.sessionId === currentSessionId;
-            const rawTitle = hasCurrentSnapshot
-              ? session.title.trim() || tab.title
-              : tab.title.trim();
-            const records = hasCurrentSnapshot
-              ? inlineReferenceRecords(messages)
-              : tab.references
-                ?? (tab.sessionId === null
-                  ? undefined
-                  : rememberedReferences.current.get(tab.sessionId))
-                ?? EMPTY_TAB_REFERENCES;
-            const title = inlineContentMarkersToDisplayText(
-              rawTitle,
-              records.transcriptCitations,
-              records.pageCitations,
-              records.inlineImages,
-              records.fileAttachments
-            ).trim() || t("aiPanel.defaultSessionTitle");
-            const running = hasCurrentSnapshot ? isTurnRunning : tab.lastKnownStatus === "running";
-            const workingDir = hasCurrentSnapshot
-              ? session.workingDir
-              : tab.workingDir ?? tab.draftWorkingDir ?? null;
+            const { rawTitle, records, title, running, workingDir } = getTabRow(tab);
             const tabStyle = dragVisual?.tabId === tab.tabId
               ? { transform: `translate3d(${Math.round(dragVisual.dx)}px, 0, 0)` }
               : undefined;
@@ -433,23 +350,14 @@ export const AiPanelSurface = ({
   onFocusTerminalTabInDock,
   aiRichRenderingEnabled = true
 }: AiPanelSurfaceProps) => {
-  const activeTab =
-    sessionTabs.find((tab) => tab.tabId === activeSessionTabId)
-    ?? sessionTabs.find((tab) => tab.sessionId === activeSessionId)
-    ?? null;
-  const activeDraftTabId = activeTab?.sessionId === null ? activeTab.tabId : null;
-  const updateActiveDraftWorkingDir = useCallback(
-    (workingDir: string): void => {
-      if (activeDraftTabId === null) return;
-      onUpdateDraftWorkingDir?.(activeDraftTabId, workingDir);
-    },
-    [activeDraftTabId, onUpdateDraftWorkingDir]
+  const activeDraft = useActiveDraftTab(
+    sessionTabs, activeSessionTabId, activeSessionId, onUpdateDraftWorkingDir
   );
   const provider = useLyraAgentDataProvider(
     desktopApi,
     settingsAiModel,
     activeSessionId,
-    activeTab?.sessionId === null ? activeTab.draftWorkingDir ?? null : null,
+    activeDraft.workingDir,
     sessionTabs.length > 0,
     {
       onActiveSessionChange,
@@ -458,7 +366,7 @@ export const AiPanelSurface = ({
       onCreateSessionTab,
       onMissingSession,
       onRequestProjectBind,
-      onUpdateDraftWorkingDir: updateActiveDraftWorkingDir,
+      onUpdateDraftWorkingDir: activeDraft.updateWorkingDir,
       onOpenProjectTree,
       onOpenPlanBoard,
       onOpenProjectPlanManager,

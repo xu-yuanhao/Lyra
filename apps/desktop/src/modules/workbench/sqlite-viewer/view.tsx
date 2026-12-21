@@ -1,55 +1,16 @@
-import { useEffect, useState } from "react";
-
 import { AppButton } from "@renderer/ui/components";
-import type { LyraDesktopApi, SqliteInspectResult } from "../../../shared/desktop-bridge";
-import { sqliteTitleFromPath } from "../../../shared/sqlite-documents";
+import type { SqliteInspectResult } from "../../../shared/desktop-bridge";
 
-type SqliteViewerStatus = "loading" | "ready" | "error";
-
-export const SqliteViewerSurface = ({
-  desktopApi,
-  filePath,
-  title
+export const SqliteViewerView = ({
+  heading, result, status, message, onSelectTable, onRetry
 }: {
-  readonly desktopApi: LyraDesktopApi | null;
-  readonly filePath: string;
-  readonly title?: string;
+  readonly heading: string;
+  readonly result: SqliteInspectResult | null;
+  readonly status: "loading" | "ready" | "error";
+  readonly message: string | null;
+  readonly onSelectTable: (table: string) => void;
+  readonly onRetry: () => void;
 }) => {
-  const [table, setTable] = useState<string | null>(null);
-  const [status, setStatus] = useState<SqliteViewerStatus>("loading");
-  const [message, setMessage] = useState<string | null>(null);
-  const [result, setResult] = useState<SqliteInspectResult | null>(null);
-  const [requestKey, setRequestKey] = useState(0);
-
-  useEffect(() => {
-    const sqlite = desktopApi?.sqlite;
-    if (sqlite === undefined) {
-      setStatus("error");
-      setMessage("SQLite preview is unavailable.");
-      return undefined;
-    }
-    let cancelled = false;
-    setStatus("loading");
-    setMessage(null);
-    void sqlite.inspect({ path: filePath, ...(table === null ? {} : { table }) }).then((next) => {
-      if (cancelled) {
-        return;
-      }
-      setResult(next);
-      setStatus("ready");
-    }).catch((error: unknown) => {
-      if (cancelled) {
-        return;
-      }
-      setStatus("error");
-      setMessage(error instanceof Error ? error.message : String(error));
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [desktopApi, filePath, table, requestKey]);
-
-  const heading = title ?? sqliteTitleFromPath(filePath);
   const shown = result?.rows.length ?? 0;
 
   return (
@@ -69,9 +30,7 @@ export const SqliteViewerSurface = ({
             size="sm"
             variant={entry.name === result.table ? "secondary" : "ghost"}
             aria-pressed={entry.name === result.table}
-            onClick={() => {
-              setTable(entry.name);
-            }}
+            onClick={() => onSelectTable(entry.name)}
           >
             {entry.name}
           </AppButton>
@@ -108,7 +67,7 @@ export const SqliteViewerSurface = ({
                   : `${shown} rows`}
         </span>
         {status === "error" ? (
-          <AppButton type="button" size="sm" variant="secondary" onClick={() => setRequestKey((value) => value + 1)}>
+          <AppButton type="button" size="sm" variant="secondary" onClick={onRetry}>
             Retry
           </AppButton>
         ) : null}

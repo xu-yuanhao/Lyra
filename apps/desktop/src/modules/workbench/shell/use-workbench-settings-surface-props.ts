@@ -23,6 +23,7 @@ import {
   resolveSoftwareStoreSettingsRouteTarget,
   type SoftwareStoreSurfaceProps
 } from "../software-store";
+import { executeWorkspaceAppCommand } from "../workspace-apps";
 import {
   isBuiltinWorkbenchUiPackId,
   type WorkbenchUiPackId
@@ -613,7 +614,8 @@ export const useWorkbenchSettingsSurfaceProps = ({
           throw new Error(labels.softwareStore.openUnavailable);
         }
         onOpenSettingsSection(target);
-      }
+      },
+      onExecuteModuleCommand: (commandId) => executeWorkspaceAppCommand(commandId, {})
     },
     onLocaleChange: preferencesModel.setLocale,
     onThemeChange: preferencesModel.setTheme,

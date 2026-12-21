@@ -115,22 +115,26 @@ export const refreshWorkbenchLocale = (): void => {
   notifyLocaleListeners();
 };
 
+const subscribeLocale = (listener: () => void): (() => void) => {
+  localeListeners.add(listener);
+  return () => localeListeners.delete(listener);
+};
+
+const subscribeAvailableLocales = (listener: () => void): (() => void) => {
+  availableLocaleListeners.add(listener);
+  return () => availableLocaleListeners.delete(listener);
+};
+
 export const useWorkbenchLocale = (): WorkbenchLocale =>
   useSyncExternalStore(
-    (listener) => {
-      localeListeners.add(listener);
-      return () => localeListeners.delete(listener);
-    },
+    subscribeLocale,
     getWorkbenchLocale,
     getWorkbenchLocale
   );
 
 export const useWorkbenchLocaleSnapshot = (): LocaleSnapshot =>
   useSyncExternalStore(
-    (listener) => {
-      localeListeners.add(listener);
-      return () => localeListeners.delete(listener);
-    },
+    subscribeLocale,
     localeSnapshot,
     localeSnapshot
   );
@@ -179,10 +183,7 @@ export const registerWorkbenchLocales = (
 
 export const useWorkbenchLocales = (): readonly WorkbenchLocale[] =>
   useSyncExternalStore(
-    (listener) => {
-      availableLocaleListeners.add(listener);
-      return () => availableLocaleListeners.delete(listener);
-    },
+    subscribeAvailableLocales,
     getWorkbenchLocales,
     getWorkbenchLocales
   );

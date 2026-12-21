@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useCallback, useEffect } from "react";
 
 import type { AgentProviderFault, AgentProviderRouteAdjustment, AgentRuntimeEvent } from "../../../shared/agent";
 import type { LyraDesktopApi } from "../../../shared/desktop-bridge";
@@ -73,7 +73,7 @@ export const useWorkbenchProviderFaultNotifications = ({
   desktopApi,
   publishNotification,
   t
-}: UseWorkbenchProviderFaultNotificationsParams): void => {
+}: UseWorkbenchProviderFaultNotificationsParams) => {
   useEffect(() => {
     const unsubscribe = desktopApi?.agent?.onEvent((event: AgentRuntimeEvent) => {
       if (event.kind !== "providerFault") {
@@ -85,4 +85,8 @@ export const useWorkbenchProviderFaultNotifications = ({
       unsubscribe?.();
     };
   }, [desktopApi?.agent, publishNotification, t]);
+
+  return useCallback((adjustment: AgentProviderRouteAdjustment): void => {
+    publishNotification(buildProviderRouteNotification(adjustment, t));
+  }, [publishNotification, t]);
 };

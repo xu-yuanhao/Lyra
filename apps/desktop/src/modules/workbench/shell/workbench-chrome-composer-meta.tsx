@@ -4,9 +4,27 @@ import { createContext, useContext, useEffect, useMemo, type ReactNode } from "r
 import { AppButton } from "@renderer/ui/components";
 import { BackgroundTerminalButton } from "../ai-panel/lyra-agents/features/chat/BackgroundTerminalButton";
 import { ProjectDirChip } from "../ai-panel/lyra-agents/features/chat/ProjectDirChip";
-import { executeWorkspaceAppCommand } from "../workspace-apps";
 import { workbenchChromeBus } from "./workbench-chrome-bus";
 import { useWorkbenchChromeBusContribution } from "./workbench-chrome-hooks";
+
+export type WorkbenchChromeCommandExecutor = (commandId: string) => void | Promise<unknown>;
+
+const WorkbenchChromeCommandExecutorContext = createContext<WorkbenchChromeCommandExecutor | null>(null);
+
+export const WorkbenchChromeCommandExecutorProvider = ({
+  value,
+  children
+}: {
+  readonly value: WorkbenchChromeCommandExecutor | null;
+  readonly children: ReactNode;
+}) => (
+  <WorkbenchChromeCommandExecutorContext.Provider value={value}>
+    {children}
+  </WorkbenchChromeCommandExecutorContext.Provider>
+);
+
+export const useWorkbenchChromeCommandExecutor = (): WorkbenchChromeCommandExecutor | null =>
+  useContext(WorkbenchChromeCommandExecutorContext);
 
 export type ComposerMetaBuiltinProjectDirProps = React.ComponentProps<typeof ProjectDirChip>;
 export type ComposerMetaBuiltinBackgroundTerminalProps = React.ComponentProps<
@@ -65,7 +83,8 @@ const renderBuiltinMetaItem = (
 };
 
 const renderButtonMetaItem = (
-  item: Extract<ChromeMetaItemV1, { readonly kind: "button" }>
+  item: Extract<ChromeMetaItemV1, { readonly kind: "button" }>,
+  executeCommand: WorkbenchChromeCommandExecutor | null
 ): ReactNode => (
   <AppButton
     key={item.id}
@@ -78,7 +97,7 @@ const renderButtonMetaItem = (
     aria-busy={item.busy ? "true" : undefined}
     data-status={item.status}
     onClick={() => {
-      void executeWorkspaceAppCommand(item.commandId, {});
+      void executeCommand?.(item.commandId);
     }}
   >
     {item.label}
@@ -86,11 +105,15 @@ const renderButtonMetaItem = (
 );
 
 export const WorkbenchChromeComposerMetaRow = ({
-  sessionId
+  sessionId,
+  onExecuteCommand
 }: {
   readonly sessionId: string | null | undefined;
+  readonly onExecuteCommand?: WorkbenchChromeCommandExecutor;
 }) => {
   const builtins = useContext(ComposerMetaBuiltinContext);
+  const contextExecuteCommand = useContext(WorkbenchChromeCommandExecutorContext);
+  const executeCommand = onExecuteCommand ?? contextExecuteCommand;
   const scope = useMemo(
     () => resolveComposerMetaChromeScope(sessionId),
     [sessionId]
@@ -111,7 +134,7 @@ export const WorkbenchChromeComposerMetaRow = ({
         if (item.kind === "builtin") {
           return renderBuiltinMetaItem(item, builtins);
         }
-        return renderButtonMetaItem(item);
+        return renderButtonMetaItem(item, executeCommand);
       })}
     </div>
   );

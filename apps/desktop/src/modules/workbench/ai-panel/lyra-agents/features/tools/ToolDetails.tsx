@@ -7,7 +7,7 @@ import { t } from "@workbench/i18n";
 import { languageFromPathAndContent } from "@workbench/syntax/language-from-path";
 import { HighlightedSource } from "@workbench/syntax/highlighted-source";
 import { splitCommandDump } from "@workbench/agent-session-view-model/tool-parsing/terminal";
-import { useData } from "../../data/DataProvider";
+import { useToolWorkbenchActions } from "./use-tool-workbench-actions";
 import {
   ActionTargetList,
   ActionText,
@@ -40,6 +40,20 @@ function ToolDump({
  * Level-3 renderer. The surrounding `.lyra-agents-tool-call-body` is the
  * rounded dump card; this paints the contents inside it.
  */
+function NavigableToolDetails({ details }: {
+  details: Extract<ToolDetailsType, { type: "search" | "web" | "workbench" }>;
+}) {
+  const { openUrl, openFile } = useToolWorkbenchActions();
+  switch (details.type) {
+    case "search":
+      return <SearchCard details={details} onOpenFile={openFile} />;
+    case "web":
+      return <WebCard details={details} openResult={openUrl} />;
+    case "workbench":
+      return <WorkbenchCard details={details} onOpenUrl={openUrl} />;
+  }
+}
+
 export function ToolDetails({
   details,
   running = false
@@ -52,16 +66,14 @@ export function ToolDetails({
       return <EditCard details={details} running={running} />;
     case "read":
       return <ReadCard details={details} />;
-    case "search":
-      return <SearchCard details={details} />;
     case "shell":
       return <ShellCard details={details} />;
     case "terminal":
       return <TerminalToolCard details={details} />;
+    case "search":
     case "web":
-      return <WebCard details={details} />;
     case "workbench":
-      return <WorkbenchCard details={details} />;
+      return <NavigableToolDetails details={details} />;
     case "lumen":
       return <LumenCard details={details} />;
     case "software":
@@ -171,8 +183,10 @@ function ReadCard({
 
 function SearchCard({
   details,
+  onOpenFile
 }: {
   details: Extract<ToolDetailsType, { type: "search" }>;
+  onOpenFile: (path: string) => void;
 }) {
   return (
     <div className="lyra-agents-info-block">
@@ -183,7 +197,7 @@ function SearchCard({
       <div className="lyra-agents-tool-result-list lyra-agents-search-results">
         {details.results.map((r, i) => (
           <div key={i} className="lyra-agents-search-row">
-            <FileOpenButton filePath={`${r.file}:${r.line}`} className="lyra-agents-tool-result-line lyra-agents-info-dim lyra-agents-search-path-button">
+            <FileOpenButton filePath={`${r.file}:${r.line}`} onOpenFile={onOpenFile} className="lyra-agents-tool-result-line lyra-agents-info-dim lyra-agents-search-path-button">
               {r.file}:{r.line}
             </FileOpenButton>
             <span className="lyra-agents-search-text">
@@ -221,15 +235,12 @@ function ShellCard({
 
 function WebCard({
   details,
+  openResult
 }: {
   details: Extract<ToolDetailsType, { type: "web" }>;
+  openResult: (url: string, title?: string) => void;
 }) {
-  const { openUrlInWorkbench } = useData();
   const results = details.results ?? [];
-
-  const openResult = (url: string, title?: string) => {
-    void openUrlInWorkbench(url, title).catch(() => undefined);
-  };
 
   return (
     <div className="lyra-agents-info-block">
@@ -300,15 +311,16 @@ function WebCard({
 
 function WorkbenchCard({
   details,
+  onOpenUrl
 }: {
   details: Extract<ToolDetailsType, { type: "workbench" }>;
+  onOpenUrl: (url: string, title?: string) => void;
 }) {
-  const { openUrlInWorkbench } = useData();
   const tabs = details.tabs ?? (details.tab === undefined ? [] : [details.tab]);
 
   const openTabUrl = (tab: WorkbenchTabSummary) => {
     if (tab.url === undefined) return;
-    void openUrlInWorkbench(tab.url, tab.title).catch(() => undefined);
+    onOpenUrl(tab.url, tab.title);
   };
 
   return (
@@ -369,22 +381,21 @@ function WorkbenchTabRow({
 
 function FileOpenButton({
   filePath,
+  onOpenFile,
   className,
   children
 }: {
   readonly filePath: string;
+  readonly onOpenFile: (path: string) => void;
   readonly className: string;
   readonly children: ReactNode;
 }) {
-  const { openFileInWorkbench } = useData();
   return (
     <AppButton variant="ghost" size="sm"
       type="button"
       className={className}
       title={filePath}
-      onClick={() => {
-        void openFileInWorkbench(filePath).catch(() => undefined);
-      }}
+      onClick={() => onOpenFile(filePath)}
     >
       {children}
     </AppButton>

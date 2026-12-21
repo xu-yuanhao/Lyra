@@ -1,16 +1,14 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
+import { WorkbenchChromeCommandExecutorProvider } from "../workbench-chrome-composer-meta";
 import { WorkbenchChromeToolbarContextSlot } from "../workbench-chrome-ui";
 import { workbenchChromeBus } from "../workbench-chrome-bus";
 
 const executed = vi.fn(async (_commandId: string) => null);
 
-vi.mock("../../workspace-apps", () => ({
-  executeWorkspaceAppCommand: (commandId: string) => executed(commandId)
-}));
-
 afterEach(() => {
+  executed.mockClear();
   cleanup();
 });
 
@@ -42,7 +40,11 @@ describe("WorkbenchChromeToolbarContextSlot", () => {
       }
     });
 
-    render(<WorkbenchChromeToolbarContextSlot activeTabId="settings-tab" />);
+    render(
+      <WorkbenchChromeCommandExecutorProvider value={executed}>
+        <WorkbenchChromeToolbarContextSlot activeTabId="settings-tab" />
+      </WorkbenchChromeCommandExecutorProvider>
+    );
 
     const sessions = await screen.findByRole("button", { name: "Sessions" });
     const passwords = screen.getByRole("button", { name: "Passwords" });
@@ -79,11 +81,17 @@ describe("WorkbenchChromeToolbarContextSlot", () => {
       }
     });
 
-    render(<WorkbenchChromeToolbarContextSlot activeTabId="notifications-tab" />);
+    render(
+      <WorkbenchChromeCommandExecutorProvider value={executed}>
+        <WorkbenchChromeToolbarContextSlot activeTabId="notifications-tab" />
+      </WorkbenchChromeCommandExecutorProvider>
+    );
 
     const button = await screen.findByRole("button", { name: "Mark all read" });
     expect(button).toHaveClass("lyra-titlebar-context-icon-button");
     expect(button).not.toHaveAttribute("aria-pressed");
+    button.click();
+    expect(executed).toHaveBeenCalledWith("lyra.notifications.mark-all-read");
 
     act(() => {
       workbenchChromeBus.clear({

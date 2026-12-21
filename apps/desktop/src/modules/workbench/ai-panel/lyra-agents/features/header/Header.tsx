@@ -21,34 +21,18 @@ import {
 } from "@lyra/icons";
 import { useState } from "react";
 import { t } from "@workbench/i18n";
-import { useData } from "../../data/DataProvider";
+import { useHeaderSessionActions, useHeaderSessionTitle } from "./use-header-session-actions";
 import type { AiPanelSide } from "../../../types";
 import { MessageCitationText } from "../chat/MessageCitationText";
-import {
-  inlineContentMarkersToDisplayText,
-  inlineReferenceRecords
-} from "../chat/message-citation";
 
 export function Header() {
-  const { session, messages } = useData();
-  const records = inlineReferenceRecords(messages);
-  const rawTitle = session.title.trim();
-  const title = inlineContentMarkersToDisplayText(
-    rawTitle,
-    records.transcriptCitations,
-    records.pageCitations,
-    records.inlineImages,
-    records.fileAttachments
-  ).trim() || t("aiPanel.defaultSessionTitle");
+  const { title, text, references } = useHeaderSessionTitle(t("aiPanel.defaultSessionTitle"));
   return (
     <header className="lyra-agents-header">
       <div className="lyra-agents-header-title" title={title}>
         <MessageCitationText
-          text={rawTitle.length > 0 ? rawTitle : title}
-          transcriptCitations={records.transcriptCitations}
-          pageCitations={records.pageCitations}
-          inlineImages={records.inlineImages}
-          fileAttachments={records.fileAttachments}
+          text={text}
+          {...references}
         />
       </div>
       <HeaderControls />
@@ -72,21 +56,10 @@ export function HeaderControls({
   readonly movePanelToRightLabel?: string;
 }) {
   const {
-    session,
-    messages,
-    isTurnRunning,
-    createSession,
-    renameSession,
-    archiveSession,
-    deleteSession,
-  } = useData();
-  const [creating, setCreating] = useState(false);
+    shouldShowNewSessionButton, canManageSession, sessionActionDisabled,
+    creating, onCreateSession, renameSession, onArchiveSession, deleteSession
+  } = useHeaderSessionActions(showNewSessionButton, forceShowNewSessionButton);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [sessionActionBusy, setSessionActionBusy] = useState(false);
-  const shouldShowNewSessionButton =
-    showNewSessionButton && (forceShowNewSessionButton || messages.length > 0);
-  const canManageSession =
-    typeof session.id === "string" && session.id.trim().length > 0;
   const canMovePanel =
     onToggleAiPanelSide !== undefined
     && aiPanelSide !== undefined
@@ -95,17 +68,6 @@ export function HeaderControls({
       : movePanelToLeftLabel !== undefined);
   const hasMenuItems = canManageSession || canMovePanel;
 
-  const onCreateSession = async () => {
-    if (creating) return;
-    setCreating(true);
-    try {
-      await createSession();
-    } finally {
-      setCreating(false);
-    }
-  };
-
-  const sessionActionDisabled = sessionActionBusy || isTurnRunning;
   const menuItemClassName = "lyra-app-menu-item-with-icon lyra-agents-header-menu-item";
 
   return (
@@ -154,12 +116,8 @@ export function HeaderControls({
                   className={menuItemClassName}
                   disabled={sessionActionDisabled}
                   onSelect={() => {
-                    if (sessionActionBusy) return;
                     setMenuOpen(false);
-                    setSessionActionBusy(true);
-                    void archiveSession().finally(() => {
-                      setSessionActionBusy(false);
-                    });
+                    void onArchiveSession();
                   }}
                 >
                   <Archive aria-hidden="true" size={14} strokeWidth={1.8} />

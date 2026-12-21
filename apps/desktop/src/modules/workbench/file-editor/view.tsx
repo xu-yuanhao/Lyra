@@ -8,6 +8,7 @@ import {
 import type { FileEditorSurfaceProps } from "./surface-types";
 import { useFileEditorRuntime } from "./use-file-editor-runtime";
 import { useWorkbenchTitlebarContribution } from "../shell/titlebar-context";
+import { useFilePreviewMode } from "../file-preview/layout-store";
 
 export type { FileEditorSurfaceProps } from "./surface-types";
 
@@ -121,6 +122,7 @@ export const FileEditorSurface = memo(({
     canAcceptAllEditorWorkItems
   });
 
+  const preview = useFilePreviewMode(previewEnabled ? renderModel?.filePath ?? null : null);
   if (renderModel === null) {
     return null;
   }
@@ -128,9 +130,7 @@ export const FileEditorSurface = memo(({
   const onToggleDiff = () => {
     runtime.setIsDiffMode((current) => !current);
   };
-  const onSave = () => {
-    void model.save(renderModel.stateInstanceId, "manual");
-  };
+  const { onSave, onRetry } = runtime;
 
   return (
     <>
@@ -151,12 +151,11 @@ export const FileEditorSurface = memo(({
       renderModel={renderModel}
       attachHost={runtime.attachHost}
       diffHostRef={runtime.diffHostRef}
-      previewEnabled={previewEnabled}
+      preview={preview}
+      previewHost={model.previewHost}
       onToggleDiff={onToggleDiff}
       onSave={onSave}
-      onRetry={() => {
-        void model.openFile(renderModel.stateInstanceId, renderModel.filePath);
-      }}
+      onRetry={onRetry}
       onGoToPreviousEditorWorkItem={onGoToPreviousEditorWorkItem}
       onGoToNextEditorWorkItem={onGoToNextEditorWorkItem}
       onAcceptAllEditorWorkItems={onAcceptAllEditorWorkItems}

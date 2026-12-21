@@ -1,7 +1,4 @@
 import { AppEmptyState, AppList, AppObjectRow } from "@renderer/ui/components";
-import type { MouseEvent as ReactMouseEvent } from "react";
-
-import type { FileManagerSelectionMode } from "./types";
 import {
   renderFileManagerEntryIcon
 } from "./icon-registry";
@@ -11,27 +8,19 @@ import {
   FileManagerLargeEntryTile
 } from "./surface-entry-tiles";
 import { preventContextMenuDefaults } from "./surface-view-events";
+import type { FileManagerDirectoryModel } from "./surface-model";
 import type { FileManagerSurfaceChromeProps } from "./surface-view-types";
 
-const resolveSelectionMode = (
-  event: ReactMouseEvent
-): FileManagerSelectionMode => {
-  if (event.shiftKey) {
-    return "range";
-  }
-  return event.metaKey || event.ctrlKey ? "toggle" : "replace";
-};
-
 export const FileManagerDirectoryContent = ({
-  renderModel,
+  directory,
+  isLargeMode,
   labels,
   actions
-}: FileManagerSurfaceChromeProps) => {
-  if (renderModel.body.kind !== "directory") {
-    return null;
-  }
-  const directory = renderModel.body.directory;
-  if (renderModel.toolbar.isLargeMode) {
+}: Pick<FileManagerSurfaceChromeProps, "labels" | "actions"> & {
+  readonly directory: FileManagerDirectoryModel;
+  readonly isLargeMode: boolean;
+}) => {
+  if (isLargeMode) {
     return (
       <div className="lyra-app-content-column lyra-app-content-column-wide lyra-file-manager-list-shell">
         <div className="lyra-app-group lyra-file-manager-large-grid">
@@ -46,13 +35,14 @@ export const FileManagerDirectoryContent = ({
 
           {directory.isEmpty ? (
             <AppEmptyState className="lyra-file-manager-empty-state" title={labels.emptyDirectory} />
-          ) : directory.entries.map(({ entry, active }) => (
+          ) : directory.entries.map(({ entry, active, previewSource }) => (
             <FileManagerLargeEntryTile
               key={entry.id}
               entry={entry}
+              previewSource={previewSource}
               isActive={active}
               onSelect={(event) => {
-                actions.onSelectEntry(entry.id, resolveSelectionMode(event));
+                actions.onSelectEntry(entry.id, event);
               }}
               onOpen={() => {
                 actions.onOpenEntry(entry);
@@ -97,7 +87,7 @@ export const FileManagerDirectoryContent = ({
             data-lyra-allow-web-drag="true"
             draggable
             onClick={(event) => {
-              actions.onSelectEntry(entry.id, resolveSelectionMode(event));
+              actions.onSelectEntry(entry.id, event);
             }}
             onDoubleClick={() => {
               actions.onOpenEntry(entry);

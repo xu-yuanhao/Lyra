@@ -232,7 +232,10 @@ describe("BrowserSettingsSurface", () => {
     expect(screen.getByRole("heading", { name: "Account" })).toBeInTheDocument();
     expect(screen.getByText("pete@example.com")).toBeInTheDocument();
     await waitFor(() => expect(readUsageStats).toHaveBeenCalledTimes(1));
-    expect(screen.getByText("1.2K")).toBeInTheDocument();
+    expect(await screen.findByText(new Intl.NumberFormat(undefined, {
+      notation: "compact",
+      maximumFractionDigits: 1
+    }).format(1200))).toBeInTheDocument();
     expect(screen.getByText("gpt-5")).toBeInTheDocument();
     const editButton = screen.getByRole("button", { name: "Edit profile" });
     const deleteButton = screen.getByRole("button", { name: "Delete cloud account" });

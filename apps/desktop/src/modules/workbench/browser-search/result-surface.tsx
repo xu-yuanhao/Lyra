@@ -9,9 +9,6 @@ import type {
   SearchResultsSourceFilter
 } from "./result-surface-model";
 import { useWorkbenchTitlebarContribution } from "../shell/titlebar-context";
-import {
-  resolveNextSearchEngineSelection
-} from "./service";
 
 export type BrowserResultSurfaceProps = {
   readonly logoUrl: string;
@@ -45,13 +42,7 @@ export type BrowserResultSurfaceProps = {
   readonly onInputChange: (value: string) => void;
   readonly onSubmit: () => void;
   readonly onSourceFilterChange: (value: SearchResultsSourceFilter) => void;
-  readonly onSearchEngineSelectionChange: (
-    selection: {
-      readonly mode: "auto" | "manual";
-      readonly engineIds: readonly string[];
-    }
-  ) => void;
-  readonly onSwitchToWebSearch: () => void;
+  readonly onSelectSearchEngine: (engineId: string | "auto") => void;
   readonly onOpenUrl?: (url: string, title: string) => void;
   readonly onSharedAnimationDone?: () => void;
 };
@@ -88,8 +79,7 @@ export const BrowserResultSurface = ({
   onInputChange,
   onSubmit,
   onSourceFilterChange,
-  onSearchEngineSelectionChange,
-  onSwitchToWebSearch,
+  onSelectSearchEngine,
   onOpenUrl,
   onSharedAnimationDone
 }: BrowserResultSurfaceProps) => {
@@ -123,19 +113,7 @@ export const BrowserResultSurface = ({
                   ariaLabel: `${sourceFilterLabel}: ${engine.label}`
                 }))
               ]}
-              onValueChange={(value) => {
-                if (value === "auto") {
-                  onSwitchToWebSearch();
-                  return;
-                }
-                onSearchEngineSelectionChange(
-                  resolveNextSearchEngineSelection({
-                    currentMode: searchEngineSelectionMode,
-                    currentEngineIds: searchSelectedEngineIds,
-                    clickedEngineId: value
-                  })
-                );
-              }}
+              onValueChange={onSelectSearchEngine}
             />
         </>
       )
@@ -143,8 +121,7 @@ export const BrowserResultSurface = ({
     [
       headingLabel,
       autoSearchLabel,
-      onSearchEngineSelectionChange,
-      onSwitchToWebSearch,
+      onSelectSearchEngine,
       payload.query,
       searchEngineSelectionMode,
       searchEngines,

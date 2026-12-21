@@ -10,20 +10,16 @@ import {
   useEffect,
   useLayoutEffect,
   useRef,
-  useState,
-  type MouseEvent
+  useState
 } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ArrowDown,
   BookText,
   CornerUpLeft,
-  Copy,
-  GitBranch,
-  Link2,
-  Undo2
+  GitBranch
 } from "@lyra/icons";
-import { ContextMenuHost, useContextMenuModel } from "../../../../context-menu";
+import { ContextMenuHost } from "../../../../context-menu";
 import type { LyraDesktopApi } from "../../../../../../shared/desktop-bridge";
 import type { ChatMessage } from "../../core/types";
 import { APP_CONFIG } from "../../core/config";
@@ -34,7 +30,10 @@ import {
   resolveAgentActivityHostMessageId
 } from "./Message";
 import { Composer } from "./Composer";
-import { BackgroundTerminalButton } from "./BackgroundTerminalButton";
+import { useComposerProjectActions } from "./use-composer-project-status";
+import { BackgroundTerminalMenu } from "./BackgroundTerminalButton";
+import { useBackgroundTerminals } from "./use-background-terminals";
+import { useEarlierMessagesLoader } from "./use-earlier-messages-loader";
 import { AgentBrowserCapsule } from "./agent-browser-capsule";
 import { ContextRing } from "./context-ring";
 import { ChatEmptyState } from "./ChatEmptyState";
@@ -43,16 +42,16 @@ import {
   useRegisterCoreComposerMetaChrome,
   WorkbenchChromeComposerMetaRow
 } from "../../../../shell/workbench-chrome-composer-meta";
-import { UserGateHost } from "../panels";
+import { UserGateSurface } from "../panels/UserGateSurface";
+import { getUserGateActivityActions } from "../panels/use-user-gate-activity";
 import { TodoBar } from "../pills";
 import { AppButton } from "@renderer/ui/components";
 import {
   buildFullMessageCitation,
   clipInlineMarkerText,
-  inlineContentMarkersToDisplayText,
-  messagePlainText,
-  resolveSelectionCitation
+  inlineContentMarkersToDisplayText
 } from "./message-citation";
+import { useMessageContextMenu } from "./use-message-context-menu";
 import { MessageCitationText } from "./MessageCitationText";
 import { queryCitationMessageElement } from "./scroll-to-citation";
 import { useAutoScroll } from "./use-auto-scroll";
@@ -69,7 +68,6 @@ import {
 // ponytail: sticky anchor offset from the top of the scroll viewport.
 const STICKY_ANCHOR_TOP_OFFSET_PX = 18;
 const STICKY_ANCHOR_PREVIEW_CHARS = 96;
-const GIT_STATUS_POLL_MS = 5000;
 
 /** Keep the last message above the floating composer, including permission/decision popups. */
 export const syncComposerStackHeight = (scroll: HTMLElement, wrap: HTMLElement): number => {
@@ -83,104 +81,6 @@ export const syncComposerStackHeight = (scroll: HTMLElement, wrap: HTMLElement):
     `${next}px`
   );
   return next;
-};
-
-type ComposerGitCounts = {
-  readonly additions: number;
-  readonly deletions: number;
-};
-
-const useComposerGitCounts = (
-  desktopApi: LyraDesktopApi | null,
-  workingDir: string | undefined
-): ComposerGitCounts | null => {
-  const [counts, setCounts] = useState<ComposerGitCounts | null>(null);
-  useEffect(() => {
-    const dir = workingDir?.trim() ?? "";
-    const agent = desktopApi?.agent;
-    if (agent === undefined || dir.length === 0) {
-      setCounts(null);
-      return undefined;
-    }
-    let cancelled = false;
-    const load = async (): Promise<void> => {
-      try {
-        const next = await agent.readGitStatus({ workingDir: dir });
-        if (cancelled) {
-          return;
-        }
-        const additions = next.summary.additions ?? 0;
-        const deletions = next.summary.deletions ?? 0;
-        if (!next.isRepository || (next.summary.changed === 0 && additions === 0 && deletions === 0)) {
-          setCounts(null);
-          return;
-        }
-        setCounts({ additions, deletions });
-      } catch {
-        if (!cancelled) {
-          setCounts(null);
-        }
-      }
-    };
-    void load();
-    const timer = window.setInterval(() => {
-      void load();
-    }, GIT_STATUS_POLL_MS);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [desktopApi, workingDir]);
-  return counts;
-};
-
-const useComposerHasProjectPlan = (
-  desktopApi: LyraDesktopApi | null,
-  workingDir: string | null | undefined,
-  sessionId: string | null | undefined,
-  enabled: boolean
-): boolean => {
-  const [hasPlan, setHasPlan] = useState(false);
-  useEffect(() => {
-    const dir = workingDir?.trim() ?? "";
-    const id = typeof sessionId === "string" ? sessionId.trim() : "";
-    const agent = desktopApi?.agent;
-    if (!enabled || agent?.listProjectPlans === undefined || dir.length === 0) {
-      setHasPlan(false);
-      return undefined;
-    }
-    let cancelled = false;
-    const load = async (): Promise<void> => {
-      try {
-        const next = await agent.listProjectPlans({
-          workingDir: dir,
-          ...(id.length === 0 ? {} : { sessionId: id })
-        });
-        if (!cancelled) {
-          setHasPlan(next.plans.length > 0);
-        }
-      } catch {
-        if (!cancelled) {
-          setHasPlan(false);
-        }
-      }
-    };
-    void load();
-    const unsubscribe = agent.onEvent?.((event) => {
-      if (
-        event.kind === "planUpdated"
-        || event.kind === "planReviewRequested"
-        || event.kind === "planReviewResolved"
-      ) {
-        void load();
-      }
-    });
-    return () => {
-      cancelled = true;
-      unsubscribe?.();
-    };
-  }, [desktopApi, enabled, sessionId, workingDir]);
-  return hasPlan;
 };
 
 const messageReferenceText = (message: ChatMessage): string =>
@@ -215,9 +115,10 @@ interface ChatViewProps {
   showDecisions: boolean;
   showPermission: boolean;
   desktopApi?: LyraDesktopApi | null;
+  onDismissScreenshotPreview?: (() => void) | undefined;
 }
 
-export function ChatView({ showDecisions, showPermission, desktopApi = null }: ChatViewProps) {
+export function ChatView({ showDecisions, showPermission, desktopApi = null, onDismissScreenshotPreview }: ChatViewProps) {
   const {
     messages,
     decisions,
@@ -269,7 +170,7 @@ export function ChatView({ showDecisions, showPermission, desktopApi = null }: C
     loadEarlierMessages,
   } = useData();
   useRegisterCoreComposerMetaChrome(session.id);
-  const contextMenu = useContextMenuModel();
+  const { contextMenu, openMessageContextMenu } = useMessageContextMenu({ addCitationToComposer, previewRollback, rollbackMessage });
   const composerMetaBuiltins = {
     projectDir: {
       desktopApi,
@@ -289,25 +190,8 @@ export function ChatView({ showDecisions, showPermission, desktopApi = null }: C
     }
   };
 
-  const canManagePlans =
-    session.projectBound === true &&
-    session.workingDirIsHome !== true &&
-    typeof session.workingDir === "string" &&
-    session.workingDir.trim().length > 0;
-  const openPlanBoard = useCallback(
-    (): Promise<void> => (canManagePlans ? openProjectPlanManager("plan") : openProjectTodo()),
-    [canManagePlans, openProjectPlanManager, openProjectTodo]
-  );
-  const openTodoBoard = useCallback(
-    (): Promise<void> => (canManagePlans ? openProjectPlanManager("todo") : openProjectTodo()),
-    [canManagePlans, openProjectPlanManager, openProjectTodo]
-  );
-  const gitCounts = useComposerGitCounts(desktopApi, session.workingDir ?? undefined);
-  const hasProjectPlan = useComposerHasProjectPlan(
-    desktopApi,
-    session.workingDir,
-    session.id,
-    canManagePlans
+  const { canManagePlans, gitCounts, hasProjectPlan, openPlanBoard, openTodoBoard } = useComposerProjectActions(
+    desktopApi, session, openProjectPlanManager, openProjectTodo
   );
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -407,19 +291,26 @@ export function ChatView({ showDecisions, showPermission, desktopApi = null }: C
 
   // While the width moves (splitter drag), rows rewrap continuously and
   // ResizeObserver-driven measurement lags a frame behind; offsets built from
-  // stale heights overlap neighbors. Re-measure every mounted row inside the
-  // commit, before paint, so offsets match the rewrapped DOM in the same frame.
+  // stale heights overlap neighbors. Re-measure mounted rows once per width
+  // change so a synchronous commit cannot re-trigger itself into a depth loop.
+  const lastMeasuredResizeWidthRef = useRef(-1);
   useLayoutEffect(() => {
-    if (
-      !contentWidthChangingRef.current
-      && !document.body.classList.contains("lyra-panel-resizing")
-    ) {
-      return;
-    }
     const content = contentElRef.current;
     if (content === null) {
       return;
     }
+    const resizing =
+      contentWidthChangingRef.current
+      || document.body.classList.contains("lyra-panel-resizing");
+    if (!resizing) {
+      lastMeasuredResizeWidthRef.current = -1;
+      return;
+    }
+    const width = content.clientWidth;
+    if (width === lastMeasuredResizeWidthRef.current) {
+      return;
+    }
+    lastMeasuredResizeWidthRef.current = width;
     for (const node of content.querySelectorAll<HTMLElement>("[data-index]")) {
       virtualizer.measureElement(node);
     }
@@ -449,39 +340,13 @@ export function ChatView({ showDecisions, showPermission, desktopApi = null }: C
     setStickyMessageId((current) => (current === stickyId ? current : stickyId));
   }, [messages, virtualizer]);
 
-  // ── Older history (ZCode rows/range paging) ──────────────────────────────
-  // The runtime ships a bounded tail window plus `messageWindow.hasEarlier`.
-  // Scrolling toward the top (two viewports early, so the page lands before the
-  // user reaches the edge) pulls the page older than the first loaded row.
-  // Prepending moves every existing row down by the inserted height: remember
-  // the row under the viewport top, then restore its absolute position after
-  // the commit so reading never jumps.
-  const prependAnchorRef = useRef<{
-    readonly key: string;
-    readonly offsetTop: number;
-    readonly firstMessageId: string | null;
-    readonly totalSize: number;
-  } | null>(null);
-  const loadingEarlierRef = useRef(false);
-
-  const requestEarlierMessages = useCallback((scrollTop: number): void => {
-    if (!messageWindow.canLoadEarlier || loadingEarlierRef.current) return;
-    const el = scrollRef.current;
-    if (el === null) return;
-    const anchor = virtualizer.getVirtualItemForOffset(scrollTop);
-    prependAnchorRef.current = {
-      key: anchor === undefined ? "" : String(anchor.key),
-      offsetTop: anchor === undefined ? 0 : anchor.start - scrollTop,
-      firstMessageId: messages[0]?.id ?? null,
-      totalSize: virtualizer.getTotalSize()
-    };
-    loadingEarlierRef.current = true;
-    void loadEarlierMessages()
-      .catch(() => undefined)
-      .finally(() => {
-        loadingEarlierRef.current = false;
-      });
-  }, [loadEarlierMessages, messageWindow.canLoadEarlier, messages, virtualizer]);
+  const { requestEarlierMessages } = useEarlierMessagesLoader({
+    scrollRef,
+    virtualizer,
+    messages,
+    canLoadEarlier: messageWindow.canLoadEarlier,
+    loadEarlierMessages
+  });
 
   const handleScroll = useCallback(() => {
     const el = scrollRef.current;
@@ -534,37 +399,6 @@ export function ChatView({ showDecisions, showPermission, desktopApi = null }: C
     setIsAtBottom(true);
   }, [autoScroll.follow, autoScroll.userScrolled, followKey]);
 
-  // Prepend anchoring: restore the remembered row to the same viewport offset.
-  useLayoutEffect(() => {
-    const pending = prependAnchorRef.current;
-    if (pending === null) return;
-    if ((messages[0]?.id ?? null) === pending.firstMessageId) return;
-    prependAnchorRef.current = null;
-    const el = scrollRef.current;
-    if (el === null) return;
-    const measurement = pending.key.length === 0
-      ? undefined
-      : virtualizer.measurementsCache.find((item) => String(item.key) === pending.key);
-    if (measurement !== undefined) {
-      const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
-      el.scrollTop = Math.max(0, Math.min(measurement.start - pending.offsetTop, maxScrollTop));
-      return;
-    }
-    // Anchor row was unmounted by the prepend: shift by the inserted height.
-    const inserted = virtualizer.getTotalSize() - pending.totalSize;
-    if (inserted > 0) el.scrollTop += inserted;
-  }, [messages, virtualizer]);
-
-  // A short history can leave the scrollport unfilled (nothing to scroll, so
-  // no scroll event ever asks for the next page). Keep paging until it fills.
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (el === null || !messageWindow.canLoadEarlier) return;
-    if (el.scrollHeight <= el.clientHeight + 1) {
-      requestEarlierMessages(el.scrollTop);
-    }
-  }, [messageWindow.canLoadEarlier, messages.length, requestEarlierMessages]);
-
   useLayoutEffect(() => {
     if (citationScrollTarget === null) return;
     const index = messages.findIndex((message) => message.id === citationScrollTarget.messageId);
@@ -614,93 +448,8 @@ export function ChatView({ showDecisions, showPermission, desktopApi = null }: C
     target?.scrollIntoView({ behavior: "smooth" });
   };
 
-  const openMessageContextMenu = useCallback((
-    event: MouseEvent<HTMLElement>,
-    message: ChatMessage
-  ) => {
-    event.preventDefault();
-    const root = event.currentTarget;
-    const selection = window.getSelection();
-    const selectedText = selection?.toString().trim() ?? "";
-    const hasSelection =
-      selectedText.length > 0 &&
-      selection !== null &&
-      selection.rangeCount > 0 &&
-      root.contains(selection.anchorNode) &&
-      root.contains(selection.focusNode);
-    const copySelection = () => {
-      if (hasSelection) {
-        void navigator.clipboard.writeText(selectedText);
-        return;
-      }
-      void navigator.clipboard.writeText(messagePlainText(message));
-    };
-    const citeSelection = () => {
-      if (hasSelection && selection !== null && selection.rangeCount > 0) {
-        const citation = resolveSelectionCitation(
-          message,
-          selectedText,
-          selection.getRangeAt(0),
-          root
-        );
-        if (citation !== null) {
-          addCitationToComposer(citation);
-        }
-        return;
-      }
-      addCitationToComposer(buildFullMessageCitation(message));
-    };
-    const items = message.author === "user"
-      ? [
-          {
-            id: "cite",
-            label: hasSelection ? t("lyra-agents-message.citeSelection") : t("lyra-agents-message.citeMessage"),
-            icon: <Link2 size={14} strokeWidth={2} />,
-            onSelect: citeSelection
-          },
-          {
-            id: "copy",
-            label: t("lyra-agents-message.copy"),
-            icon: <Copy size={14} strokeWidth={2} />,
-            onSelect: copySelection
-          },
-          ...(message.rollback?.available === true
-            ? [{
-                id: "rollback",
-                label: t("lyra-agents-message.undoMessage"),
-                icon: <Undo2 size={14} strokeWidth={2} />,
-                separatorBefore: true,
-                onSelect: () => {
-                  void previewRollback(message.id).then((preview) => {
-                    if (preview.available) {
-                      void rollbackMessage(message.id);
-                    }
-                  });
-                }
-              }]
-            : [])
-        ]
-      : [
-          {
-            id: "copy",
-            label: t("lyra-agents-message.copy"),
-            icon: <Copy size={14} strokeWidth={2} />,
-            onSelect: copySelection
-          },
-          {
-            id: "cite",
-            label: hasSelection ? t("lyra-agents-message.citeSelection") : t("lyra-agents-message.citeMessage"),
-            icon: <Link2 size={14} strokeWidth={2} />,
-            onSelect: citeSelection
-          }
-        ];
-    contextMenu.openMenu({
-      anchorX: event.clientX,
-      anchorY: event.clientY,
-      items
-    });
-  }, [addCitationToComposer, contextMenu, previewRollback, rollbackMessage]);
 
+  const backgroundTerminals = useBackgroundTerminals(session, desktopApi);
   return (
     <>
       <ContextMenuHost
@@ -852,7 +601,7 @@ export function ChatView({ showDecisions, showPermission, desktopApi = null }: C
               <span>{t("lyra-agents-composer.openPlan")}</span>
             </AppButton>
           ) : null}
-          <BackgroundTerminalButton session={session} desktopApi={desktopApi} />
+          <BackgroundTerminalMenu {...backgroundTerminals} />
           {isAtBottom ? null : (
             <AppButton
               variant="ghost"
@@ -870,7 +619,8 @@ export function ChatView({ showDecisions, showPermission, desktopApi = null }: C
           </div>
         </div>
 
-        <UserGateHost
+        <UserGateSurface
+          {...getUserGateActivityActions(desktopApi)}
           sessionId={session.id ?? ""}
           permissionMode={permissionModeControls?.currentMode ?? "approval"}
           showDecisions={showDecisions}
@@ -883,11 +633,10 @@ export function ChatView({ showDecisions, showPermission, desktopApi = null }: C
           onDenyPermission={denyPermission}
           onOpenPlanReview={openPlanReview}
           onRespondPlanReview={respondPlanReview}
-          autoResolve={desktopApi?.agent?.autoResolveUserGate ?? null}
-          touchActivity={desktopApi?.agent?.touchUserGateActivity ?? null}
         />
 
         <Composer
+          {...(onDismissScreenshotPreview === undefined ? {} : { onDismissScreenshotPreview })}
           onSend={sendMessage}
           onCaptureWorkspaceScreenshot={captureWorkspaceScreenshot}
           onCaptureWindowScreenshot={captureWindowScreenshot}
@@ -936,7 +685,7 @@ export function ChatView({ showDecisions, showPermission, desktopApi = null }: C
           <WorkbenchChromeComposerMetaRow sessionId={session.id} />
         </ComposerMetaBuiltinProvider>
         <div className="lyra-agents-composer-context-ring-slot">
-          <ContextRing />
+          <ContextRing desktopApi={desktopApi} />
         </div>
       </div>
     </>

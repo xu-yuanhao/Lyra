@@ -1,5 +1,5 @@
+export { renderWorkspaceAppIcon } from "./icon-registry";
 export {
-  renderWorkspaceAppIcon,
   isFileEditorAppId,
   isFileManagerAppId,
   isImageViewerAppId,

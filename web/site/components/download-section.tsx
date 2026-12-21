@@ -12,7 +12,8 @@ import {
 } from "@lyra/icons";
 import { useEffect, useId, useRef, useState } from "react";
 import type { SiteCopy } from "@/lib/i18n";
-import { detectDesktop, recommendedVariant, variantsFor, type DownloadPlatform, type DownloadVariant } from "@/lib/downloads";
+import type { DownloadPlatform } from "@/lib/downloads";
+import { useDownloadVariants } from "@/lib/use-download-variants";
 
 type DownloadSectionProps = { readonly copy: SiteCopy["download"] };
 const icons = {
@@ -25,18 +26,8 @@ const upcomingPlatforms = [Smartphone, Command] as const;
 export function DownloadSection({ copy }: DownloadSectionProps) {
   const sectionId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
-  const [detected, setDetected] = useState<Awaited<ReturnType<typeof detectDesktop>>>(null);
-  const [detectionDone, setDetectionDone] = useState(false);
+  const { getPlatform } = useDownloadVariants();
   const [openPlatform, setOpenPlatform] = useState<DownloadPlatform | null>(null);
-  const [selections, setSelections] = useState<Partial<Record<DownloadPlatform, DownloadVariant>>>({});
-
-  useEffect(() => {
-    let active = true;
-    void detectDesktop(navigator).then((value) => {
-      if (active) { setDetected(value); setDetectionDone(true); }
-    });
-    return () => { active = false; };
-  }, []);
 
   useEffect(() => {
     const closeOutside = (event: PointerEvent): void => {
@@ -72,8 +63,7 @@ export function DownloadSection({ copy }: DownloadSectionProps) {
         </header>
         <div className="download-platforms">
           {copy.platforms.map((platform) => {
-            const recommended = detectionDone ? recommendedVariant(detected, platform.id) : null;
-            const selected = selections[platform.id] ?? recommended;
+            const { selected, variants } = getPlatform(platform.id);
             const menuId = `${sectionId}-${platform.id}-menu`;
             const isOpen = openPlatform === platform.id;
             const PlatformIcon = icons[platform.id];
@@ -92,12 +82,10 @@ export function DownloadSection({ copy }: DownloadSectionProps) {
                   }}><ChevronDown size={18} aria-hidden="true" /></button>
                   {isOpen ? (
                     <div id={menuId} className="download-menu" role="menu" data-download-menu={platform.id} aria-label={copy.otherVersions}>
-                      {variantsFor(platform.id).map((variant) => {
-                        const isRecommended = recommended?.href === variant.href;
-                        const isSelected = selected?.href === variant.href;
-                        return <button type="button" role="menuitem" key={variant.href} onClick={() => { setSelections((current) => ({ ...current, [platform.id]: variant })); setOpenPlatform(null); }} onKeyDown={(event) => {
+                      {variants.map((variant) => {
+                        return <button type="button" role="menuitem" key={variant.href} onClick={() => { variant.select(); setOpenPlatform(null); }} onKeyDown={(event) => {
                           if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); focusMenuItem(platform.id, event.key === "ArrowDown" ? 1 : -1); }
-                        }}><span>{variant.label}{isRecommended ? <small>{copy.recommended}</small> : null}</span>{isSelected ? <Check size={16} aria-hidden="true" /> : null}</button>;
+                        }}><span>{variant.label}{variant.isRecommended ? <small>{copy.recommended}</small> : null}</span>{variant.isSelected ? <Check size={16} aria-hidden="true" /> : null}</button>;
                       })}
                     </div>
                   ) : null}

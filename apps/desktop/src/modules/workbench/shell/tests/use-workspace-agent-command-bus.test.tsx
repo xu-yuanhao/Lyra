@@ -89,18 +89,14 @@ describe("workspace Agent command bridge", () => {
       location: { id: "/workspace", title: "workspace", kind: "directory", path: "/workspace" },
       entries: [{ id: "src", name: "src", path: "/workspace/src", kind: "directory" }]
     }));
-    const previousDesktopApi = Object.getOwnPropertyDescriptor(window, "lyraDesktop");
-    Object.defineProperty(window, "lyraDesktop", {
-      configurable: true,
-      value: {
-        agent: {
-          readSession,
-          sendTurn,
-          readGitStatus
-        },
-        files: { readDirectory }
-      }
-    });
+    const desktopApi = {
+      agent: {
+        readSession,
+        sendTurn,
+        readGitStatus
+      },
+      files: { readDirectory }
+    };
     const projectTreeState = {
       instanceId: "tree-1",
       agentSessionId: "session-1",
@@ -152,6 +148,7 @@ describe("workspace Agent command bridge", () => {
       }]
     };
     const hook = renderHook(() => useWorkspaceAgentCommandBus({
+      desktopApi: desktopApi as never,
       tabsModel: tabsModel as never,
       agentProjectTreeModel: agentProjectTreeModel as never,
       agentPlanBoardModel: agentPlanBoardModel as never
@@ -202,11 +199,6 @@ describe("workspace Agent command bridge", () => {
       hook.unmount();
       await instance.close();
       await unregister();
-      if (previousDesktopApi === undefined) {
-        Reflect.deleteProperty(window, "lyraDesktop");
-      } else {
-        Object.defineProperty(window, "lyraDesktop", previousDesktopApi);
-      }
     }
   });
 
@@ -224,6 +216,7 @@ describe("workspace Agent command bridge", () => {
     };
     const unregister = registerWorkspaceAppModule(module);
     const hook = renderHook(() => useWorkspaceAgentCommandBus({
+      desktopApi: null,
       tabsModel: { tabs: [] } as never,
       agentProjectTreeModel: { getState: () => null } as never,
       agentPlanBoardModel: { getState: () => null } as never

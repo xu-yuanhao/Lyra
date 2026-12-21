@@ -13,7 +13,8 @@ import {
 import {
   useCallback,
   useState,
-  type DragEvent as ReactDragEvent
+  type DragEvent as ReactDragEvent,
+  type ReactNode
 } from "react";
 import "xterm/css/xterm.css";
 
@@ -23,15 +24,15 @@ import {
   setTerminalTabDragImage,
   writeTerminalTabDragPayload
 } from "./drag-transfer";
-import { TerminalPaneSurface } from "./pane-surface";
+import { TerminalPaneSurface, type TerminalPaneSurfaceProps } from "./pane-surface";
 import type { TerminalDockProps } from "./types";
+import { createDockActions, useDockProblems } from "./dock-actions";
 import { IdentityIconView, type ResolvedIdentityIcon } from "../identity";
 import { LyraLogo } from "@renderer/ui/app";
 import { AppButton, AppIconButton } from "@renderer/ui/components";
 import { cn } from "@renderer/ui/utils";
 import { isMiddleClick } from "../ui-primitives";
 import { ProblemsList } from "../bottom-aux/problems-list";
-import { filterDiagnosticsForRoot, useWorkspaceProblems } from "../bottom-aux/problems";
 
 const terminalTabDisplayTitles = (
   tabs: readonly { readonly id: string; readonly title: string }[]
@@ -73,27 +74,73 @@ const TerminalTabIcon = ({
 
 export const TerminalDock = ({
   desktopApi,
+  model,
+  problems,
+  onDropWorkspaceTerminalTab,
+  ...props
+}: TerminalDockProps) => {
+  const problemsList = useDockProblems(desktopApi, problems);
+  return (
+    <TerminalDockView
+      {...props}
+      canDropWorkspaceTerminalTab={onDropWorkspaceTerminalTab !== undefined}
+      problems={problems === undefined ? undefined : {
+        tabs: problems.tabs,
+        activeId: problems.activeId,
+        onCloseTab: problems.onCloseTab,
+        onSelectTab: problems.onSelectTab
+      }}
+      problemsContent={problemsList === null ? null : <ProblemsList {...problemsList} />}
+      activeDockTab={model.activeDockTab}
+      dockTabs={model.dockTabs}
+      activeDockPanes={model.activeDockPanes}
+      {...createDockActions(model, problems, onDropWorkspaceTerminalTab, props.labels.renameTab)}
+      renderPane={(paneProps) => (
+        <TerminalPaneSurface key={paneProps.pane.id} {...paneProps} desktopApi={desktopApi} />
+      )}
+    />
+  );
+};
+
+type TerminalDockViewProps = Omit<TerminalDockProps, "desktopApi" | "model" | "problems" | "onDropWorkspaceTerminalTab"> &
+  Pick<TerminalDockProps["model"],
+    "activeDockTab" | "dockTabs" | "activeDockPanes"
+  > & ReturnType<typeof createDockActions> & {
+  readonly problemsContent: ReactNode;
+  readonly canDropWorkspaceTerminalTab: boolean;
+  readonly problems: Pick<NonNullable<TerminalDockProps["problems"]>,
+    "tabs" | "activeId" | "onCloseTab" | "onSelectTab"
+  > | undefined;
+  readonly renderPane: (props: Omit<TerminalPaneSurfaceProps, "desktopApi">) => ReactNode;
+};
+
+const TerminalDockView = ({
+  problemsContent,
+  renderPane,
   labels,
   themeSignature,
   uiThemeId,
-  model,
+  activeDockTab,
+  dockTabs,
+  activeDockPanes,
+  onDropTerminalTab,
+  setActiveTab,
+  requestRenameTab,
+  openTab,
+  splitActivePane,
+  closePane,
+  focusPane,
   terminalIdentityByTabId = {},
   terminalPanelSide,
   onRequestCloseTab,
   onRequestTabContextMenu,
   onToggleTerminalPanelSide,
-  onDropWorkspaceTerminalTab,
+  canDropWorkspaceTerminalTab,
   problems
-}: TerminalDockProps) => {
-  const activeDockTab = model.activeDockTab;
+}: TerminalDockViewProps) => {
   const problemsTabs = problems?.tabs ?? [];
-  const activeProblemsTab = problemsTabs.find((tab) => tab.id === problems?.activeId);
-  const problemsActive = activeProblemsTab !== undefined;
-  const displayTitleByTabId = terminalTabDisplayTitles([...model.dockTabs, ...problemsTabs]);
-  const diagnostics = useWorkspaceProblems(desktopApi);
-  const visibleProblems = activeProblemsTab === undefined
-    ? []
-    : filterDiagnosticsForRoot(diagnostics, activeProblemsTab.rootPath);
+  const problemsActive = problemsContent !== null;
+  const displayTitleByTabId = terminalTabDisplayTitles([...dockTabs, ...problemsTabs]);
   const [isWorkspaceDropActive, setIsWorkspaceDropActive] = useState(false);
   const [dockDropIndex, setDockDropIndex] = useState<number | null>(null);
 
@@ -107,7 +154,7 @@ export const TerminalDock = ({
       const host = event.currentTarget;
       const tabsHost = host.querySelector<HTMLElement>(".lyra-terminal-tabs");
       if (tabsHost === null) {
-        return model.dockTabs.length;
+        return dockTabs.length;
       }
 
       const tabsRect = tabsHost.getBoundingClientRect();
@@ -117,7 +164,7 @@ export const TerminalDock = ({
         event.clientY >= tabsRect.top &&
         event.clientY <= tabsRect.bottom;
       if (inTabsArea === false) {
-        return model.dockTabs.length;
+        return dockTabs.length;
       }
 
       const tabElements = Array.from(
@@ -140,7 +187,7 @@ export const TerminalDock = ({
 
       return tabElements.length;
     },
-    [model.dockTabs.length]
+    [dockTabs.length]
   );
 
   const onDockTabDragStart = useCallback(
@@ -168,7 +215,7 @@ export const TerminalDock = ({
       }
       const nextDropIndex = resolveDockDropIndex(event);
       if (payload.source === "workspace") {
-        if (onDropWorkspaceTerminalTab === undefined) {
+        if (!canDropWorkspaceTerminalTab) {
           clearDragUiState();
           return;
         }
@@ -195,7 +242,7 @@ export const TerminalDock = ({
     [
       clearDragUiState,
       isWorkspaceDropActive,
-      onDropWorkspaceTerminalTab,
+      canDropWorkspaceTerminalTab,
       resolveDockDropIndex
     ]
   );
@@ -218,21 +265,11 @@ export const TerminalDock = ({
         return;
       }
       event.preventDefault();
-      if (payload.source === "workspace") {
-        if (onDropWorkspaceTerminalTab === undefined) {
-          return;
-        }
-        onDropWorkspaceTerminalTab(payload.tabId, dropIndex);
-        return;
-      }
-      if (payload.source === "dock") {
-        model.reorderDockTab(payload.tabId, dropIndex);
-      }
+      onDropTerminalTab(payload, dropIndex);
     },
     [
       clearDragUiState,
-      model,
-      onDropWorkspaceTerminalTab,
+      onDropTerminalTab,
       resolveDockDropIndex
     ]
   );
@@ -253,12 +290,12 @@ export const TerminalDock = ({
         <nav
           className={cn(
             "lyra-terminal-tabs",
-            dockDropIndex !== null && dockDropIndex >= model.dockTabs.length
+            dockDropIndex !== null && dockDropIndex >= dockTabs.length
               && "lyra-terminal-tabs-drop-end"
           )}
           aria-label="terminal-tabs"
         >
-          {model.dockTabs.map((tab, index) => (
+          {dockTabs.map((tab, index) => (
             <div
               key={tab.id}
               className={cn(
@@ -317,15 +354,9 @@ export const TerminalDock = ({
                   clearDragUiState();
                 }}
                 onClick={() => {
-                  problems?.onClearSelection();
-                  model.setActiveTab(tab.id);
+                  setActiveTab(tab.id);
                 }}
-                onDoubleClick={() => {
-                  const nextTitle = window.prompt(labels.renameTab, tab.title);
-                  if (nextTitle !== null) {
-                    model.renameTab(tab.id, nextTitle);
-                  }
-                }}
+                onDoubleClick={() => requestRenameTab(tab.id, tab.title)}
               >
                 <TerminalTabIcon icon={terminalIdentityByTabId[tab.id]} />
                 <span className="lyra-tab-title lyra-terminal-tab-title">{displayTitleByTabId[tab.id] ?? tab.title}</span>
@@ -407,8 +438,7 @@ export const TerminalDock = ({
             aria-label={labels.newTab}
             title={labels.newTab}
             onClick={() => {
-              problems?.onClearSelection();
-              model.openTab();
+              openTab();
             }}
           >
             <Plus size={14} aria-hidden="true" />
@@ -417,7 +447,7 @@ export const TerminalDock = ({
             aria-label={labels.splitHorizontal}
             disabled={activeDockTab === null || problemsActive}
             onClick={() => {
-              model.splitActivePane("horizontal");
+              splitActivePane("horizontal");
             }}
           >
             <SplitSquareVertical size={14} aria-hidden="true" />
@@ -426,7 +456,7 @@ export const TerminalDock = ({
             aria-label={labels.splitVertical}
             disabled={activeDockTab === null || problemsActive}
             onClick={() => {
-              model.splitActivePane("vertical");
+              splitActivePane("vertical");
             }}
           >
             <SplitSquareHorizontal size={14} aria-hidden="true" />
@@ -461,38 +491,20 @@ export const TerminalDock = ({
             )}
             aria-hidden={problemsActive}
           >
-            {model.activeDockPanes.map((pane) => (
-              <TerminalPaneSurface
-                key={pane.id}
-                pane={pane}
-                terminalTabId={activeDockTab.id}
-                active={pane.id === activeDockTab.activePaneId}
-                desktopApi={desktopApi}
-                labels={labels}
-                themeSignature={themeSignature}
-                uiThemeId={uiThemeId}
-                canClose={model.activeDockPanes.length > 1}
-                onClose={() => {
-                  model.closePane(activeDockTab.id, pane.id);
-                }}
-                onFocus={() => {
-                  model.focusPane(activeDockTab.id, pane.id);
-                }}
-              />
-            ))}
+            {activeDockPanes.map((pane) => renderPane({
+              pane,
+              terminalTabId: activeDockTab.id,
+              active: pane.id === activeDockTab.activePaneId,
+              labels,
+              themeSignature,
+              uiThemeId,
+              canClose: activeDockPanes.length > 1,
+              onClose: () => closePane(activeDockTab.id, pane.id),
+              onFocus: () => focusPane(activeDockTab.id, pane.id)
+            }))}
           </section>
         )}
-        {activeProblemsTab === undefined || problems === undefined ? null : (
-          <ProblemsList
-            items={visibleProblems}
-            rootPath={activeProblemsTab.rootPath}
-            emptyLabel={problems.labels.empty}
-            listLabel={problems.labels.list}
-            onOpenFile={(filePath, location) => {
-              problems.onOpenFile(filePath, location, activeProblemsTab.instanceId);
-            }}
-          />
-        )}
+        {problemsContent}
       </section>
     </section>
   );

@@ -11,160 +11,17 @@
 import {
   Children,
   isValidElement,
-  useCallback,
   type ComponentProps,
-  type MouseEvent,
   type ReactElement,
   type ReactNode
 } from "react";
 
-import { useData } from "../../data/DataProvider";
-import {
-  classifyActionTarget,
-  imageAttachmentFromDataUrl,
-  isFileOpenTarget
-} from "./ActionTargets";
+import { classifyActionTarget } from "./ActionTargets";
 import { AdaptiveImage } from "../media";
 import { imageAttachmentFromSrc } from "../media/layout";
 import { WebsiteLinkIcon } from "../chat/page-citation-tab-icon";
 import { websiteLinkLabel } from "../chat/web-link-display";
-
-// ---- Image safety + local path rewrite (ported from @lyra/markdown-render) ----
-
-const isSafeMarkdownImageSrc = (value: string): boolean => {
-  const src = value.trim();
-  if (src.length === 0 || src.startsWith("//")) {
-    return false;
-  }
-  if (/^data:/iu.test(src)) {
-    return /^data:image\/[a-z0-9.+-]+;base64,/iu.test(src);
-  }
-  const protocolMatch = /^([a-z][a-z0-9+.-]*):/iu.exec(src);
-  if (protocolMatch === null) {
-    return true;
-  }
-  return ["http", "https", "file", "lyra-file", "blob"].includes(
-    protocolMatch[1]?.toLowerCase() ?? ""
-  );
-};
-
-const isLocalFilePath = (src: string): boolean =>
-  (src.startsWith("/") && !src.startsWith("//")) ||
-  /^[A-Za-z]:[\\/]/.test(src) ||
-  /^file:\/\//i.test(src);
-
-const rewriteLocalImagePath = (src: string): string => {
-  if (!isLocalFilePath(src)) return src;
-  let filePath = src;
-  if (/^file:\/\//i.test(src)) {
-    try {
-      filePath = decodeURIComponent(new URL(src).pathname);
-    } catch {
-      return src;
-    }
-  }
-  return `lyra-file://preview?path=${encodeURIComponent(filePath)}`;
-};
-
-// ---- Hook: shared click handler ----
-
-function useRichTextClickHandler(
-  rootContains: (el: Element | null) => boolean
-) {
-  const {
-    openUrlInWorkbench,
-    openFileInWorkbench,
-    revealPathInWorkbench,
-    openImageInWorkbench,
-    canOpenImageInWorkbench
-  } = useData();
-
-  return useCallback(
-    (event: MouseEvent<HTMLElement>) => {
-      const target = event.target instanceof Element ? event.target : null;
-      if (target === null) return;
-
-      // Image click: open in workbench image viewer
-      const image = target.closest("img");
-      if (
-        image instanceof HTMLImageElement &&
-        rootContains(image)
-      ) {
-        const src = image.getAttribute("src") ?? image.currentSrc;
-        const alt = image.getAttribute("alt") ?? null;
-        const attachment = imageAttachmentFromDataUrl(src, alt) ?? {
-          id: `markdown-image-${src}`,
-          mediaType: "image/png",
-          data: "",
-          label: alt,
-          source: src
-        };
-        if (canOpenImageInWorkbench(attachment)) {
-          event.preventDefault();
-          void openImageInWorkbench(attachment);
-        }
-        return;
-      }
-
-      // Link click: classify and route
-      const anchor = target.closest("a");
-      if (anchor instanceof HTMLAnchorElement && rootContains(anchor)) {
-        const href = anchor.getAttribute("href") ?? "";
-        const classified = classifyActionTarget(href);
-        if (classified !== null) {
-          event.preventDefault();
-          if (classified.kind === "url") {
-            void openUrlInWorkbench(classified.value, anchor.textContent ?? classified.label);
-          } else if (isFileOpenTarget(classified)) {
-            void openFileInWorkbench(classified.value);
-          } else {
-            void revealPathInWorkbench(classified.value);
-          }
-        }
-        return;
-      }
-
-      // Inline code click: classify file paths / URLs
-      const code = target.closest("code");
-      if (
-        code instanceof HTMLElement &&
-        rootContains(code) &&
-        code.closest("pre") === null
-      ) {
-        const classified = classifyActionTarget(code.textContent ?? "");
-        if (classified === null) return;
-        event.preventDefault();
-        if (classified.kind === "url") {
-          void openUrlInWorkbench(classified.value, classified.label);
-        } else if (isFileOpenTarget(classified)) {
-          void openFileInWorkbench(classified.value);
-        } else {
-          void revealPathInWorkbench(classified.value);
-        }
-      }
-    },
-    [
-      canOpenImageInWorkbench,
-      openFileInWorkbench,
-      openImageInWorkbench,
-      openUrlInWorkbench,
-      revealPathInWorkbench,
-      rootContains
-    ]
-  );
-}
-
-// ---- Exported hook for the root container ----
-
-export function useLyraRichTextClickHandler(
-  rootRef: { current: HTMLElement | null }
-) {
-  const rootContains = useCallback(
-    (el: Element | null) => rootRef.current?.contains(el) === true,
-    [rootRef]
-  );
-  return useRichTextClickHandler(rootContains);
-}
+import { isSafeMarkdownImageSrc, rewriteLocalImagePath } from "./streamdown-image-model";
 
 // ---- Declarative link component ----
 

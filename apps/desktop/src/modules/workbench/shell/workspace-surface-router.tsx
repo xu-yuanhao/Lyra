@@ -45,8 +45,8 @@ import {
 import { WorkbenchTitlebarScopeProvider } from "./titlebar-context";
 import { isFileEditorAppId } from "../workspace-apps";
 import { DynamicWorkspaceAppSurface } from "./dynamic-workspace-app-surface";
-import { OfficeViewerSurface } from "../office-viewer/view";
-import { SqliteViewerSurface } from "../sqlite-viewer/view";
+import { OfficeViewerSurface } from "../office-viewer/surface";
+import { SqliteViewerSurface } from "../sqlite-viewer/surface";
 
 export type WorkspaceSurfaceSettingsProps = BrowserSettingsSurfaceProps;
 

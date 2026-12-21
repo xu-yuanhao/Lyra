@@ -43,10 +43,10 @@ const fakeChild = (): ChildProcess => {
   return child;
 };
 
-const listen = async (): Promise<{ readonly url: string; readonly close: () => Promise<void> }> => {
-  const server = http.createServer((_request, response) => {
-    response.writeHead(200, { "content-type": "application/json" });
-    response.end("{}");
+const listen = async (status = 200): Promise<{ readonly url: string; readonly close: () => Promise<void> }> => {
+  const server = http.createServer((request, response) => {
+    response.writeHead(request.url === "/healthz" ? status : 404);
+    response.end("OK");
   });
   await new Promise<void>((resolve) => {
     server.listen(0, "127.0.0.1", () => resolve());
@@ -115,7 +115,7 @@ describe("SearXNG supervisor helpers", () => {
     const source = await readFile(startShPath, "utf8");
     expect(source).toMatch(/LYRA_SEARXNG_FOREGROUND/);
     expect(source).toMatch(/exec "\$VENV_PY" -m searx\.webapp/);
-    expect(source).toMatch(/curl .*127\.0\.0\.1:\$\{PORT\}\/search/);
+    expect(source).toContain('HEALTH_URL="http://127.0.0.1:${PORT}/healthz"');
   });
 });
 
@@ -134,6 +134,15 @@ describe("probeSearxngEndpoint", () => {
     const url = server.url;
     await server.close();
     await expect(probeSearxngEndpoint(url, 200)).resolves.toBe(false);
+  });
+
+  test("does not accept a failing health endpoint just because the port is open", async () => {
+    const server = await listen(404);
+    try {
+      await expect(probeSearxngEndpoint(server.url)).resolves.toBe(false);
+    } finally {
+      await server.close();
+    }
   });
 });
 
@@ -174,6 +183,7 @@ describe("startSearxngSupervisor", () => {
       lyraRoot: root,
       resourcesPath: "/resources",
       cwd: root,
+      platform: "linux",
       env: { LYRA_SEARXNG_START: startScript },
       enabled: true,
       hooks: {
@@ -197,6 +207,35 @@ describe("startSearxngSupervisor", () => {
         LYRA_SEARXNG_HOME: path.join(root, "searxng")
       })
     }));
+  });
+
+  test("runs the default Windows instance in WSL without sharing the Windows checkout or venv", async () => {
+    const spawn = vi.fn((_command: string, _args: readonly string[], _options: SpawnOptions) => fakeChild());
+    const script = "C:\\Repo With Spaces\\tools\\searxng\\start.sh";
+    const supervisor = startSearxngSupervisor({
+      lyraRoot: "C:\\Lyra",
+      resourcesPath: "/resources",
+      env: { LYRA_SEARXNG_START: script, WSLENV: "OTHER/u" },
+      platform: "win32",
+      enabled: true,
+      hooks: {
+        probe: async () => false,
+        spawn,
+        existsSync: (filePath) => filePath === script || filePath === "C:\\Windows\\System32\\wsl.exe",
+        openLog: () => "ignore",
+        mkdirSync: () => undefined
+      }
+    });
+    supervisors.push(supervisor);
+    await vi.waitFor(() => expect(spawn).toHaveBeenCalledOnce());
+    const [command, args, options] = spawn.mock.calls[0]!;
+    expect(command).toBe("C:\\Windows\\System32\\wsl.exe");
+    expect(args.slice(0, 3)).toEqual(["--exec", "bash", "-c"]);
+    expect(args.at(-1)).toBe(script);
+    expect(options.env?.LYRA_SEARXNG_HOME).toBeUndefined();
+    expect(options.env?.WSLENV?.split(":")).toEqual(expect.arrayContaining([
+      "OTHER/u", "LYRA_SEARXNG_SETTINGS/p", "LYRA_SEARXNG_FOREGROUND", "LYRA_SEARXNG_PORT"
+    ]));
   });
 
   test("does not spawn a second copy when the owned child is still starting", async () => {
@@ -269,9 +308,10 @@ describe("startSearxngSupervisor", () => {
       expect(spawn).toHaveBeenCalledTimes(1);
     });
     children[0]?.emit("exit", 1, null);
+    expect(spawn).toHaveBeenCalledTimes(1);
     await vi.waitFor(() => {
       expect(spawn).toHaveBeenCalledTimes(2);
-    });
+    }, { timeout: 2_000 });
   });
 
   test("does not kill an instance it did not start", async () => {

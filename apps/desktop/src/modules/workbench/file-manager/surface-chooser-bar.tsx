@@ -1,14 +1,15 @@
 import { Check } from "@lyra/icons";
 
 import { AppButton } from "@renderer/ui/components";
-import type { FileManagerSurfaceChromeProps } from "./surface-view-types";
+import type { FileManagerSurfaceRenderModel } from "./surface-model";
 
 export const FileManagerChooserBar = ({
-  renderModel,
-  labels,
-  actions
-}: FileManagerSurfaceChromeProps) => {
-  const chooserBar = renderModel.chooserBar;
+  chooserBar,
+  onConfirm
+}: {
+  readonly chooserBar: FileManagerSurfaceRenderModel["chooserBar"];
+  readonly onConfirm: () => void;
+}) => {
   if (chooserBar === null) {
     return null;
   }
@@ -19,7 +20,7 @@ export const FileManagerChooserBar = ({
           {chooserBar.promptLabel}
         </span>
         <span className="lyra-file-manager-chooser-path">
-          {chooserBar.path ?? chooserBar.selectionPlaceholder}
+          {chooserBar.selectionLabel}
         </span>
       </div>
       <AppButton
@@ -27,12 +28,7 @@ export const FileManagerChooserBar = ({
         size="sm"
         className="lyra-file-manager-chooser-confirm"
         disabled={!chooserBar.canConfirm}
-        onClick={() => {
-          if (!chooserBar.canConfirm) {
-            return;
-          }
-          actions.onConfirmChooser();
-        }}
+        onClick={onConfirm}
       >
         <Check size={14} aria-hidden="true" />
         <span>{chooserBar.confirmLabel}</span>

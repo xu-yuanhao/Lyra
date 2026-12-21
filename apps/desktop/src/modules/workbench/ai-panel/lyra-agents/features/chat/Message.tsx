@@ -1,16 +1,12 @@
 import { Check, ChevronDown, ChevronUp, Copy, Link2, Undo2 } from "@lyra/icons";
-import { memo, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
-import {
-  AGENT_FOLLOW_ACTIVITY_CONNECTING,
-  type AgentRollbackPreviewResponse,
-  type AgentRuntimeTurnState
-} from "../../../../../../shared/agent";
-import { writeClipboardText } from "../../../../../../shared/clipboard";
+import { memo, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { useMessageCopy } from "./use-message-copy";
 import type { ChatMessage, MessageBlock, ToolCall, ToolDetails, ToolGroup } from "../../core/types";
-import { useData } from "../../data/DataProvider";
 import { ToolGroupBlock, type ThinkingEntry, type ToolGroupActivityEntry } from "../tools/ToolGroup";
+import { MessageRollbackPopover } from "./MessageRollbackPopover";
+import { useMessageController } from "./use-message-controller";
 import { ChangedFilesCard } from "./ChangedFilesCard";
-import { collectChangedFiles, isActiveTurnMessage } from "./changed-files";
+import { collectChangedFiles } from "./changed-files";
 import { BrailleSpinner } from "../../components/BrailleSpinner";
 import { ToolExecutionIndicator } from "../../components/Icons";
 import { ClickableImage, imagePreviewSource } from "../rich-text/ActionTargets";
@@ -23,69 +19,22 @@ import { toolGroupLabel } from "@workbench/agent-session-view-model/tool-view-mo
 import { AppButton } from "@renderer/ui/components";
 import { MessageCitationText } from "./MessageCitationText";
 import { MessageTextBlock } from "./message-text-block";
-import { withStreamingReasoning } from "./message-activity-blocks";
+import {
+  isContextCompressionBlock,
+  isEmptyPendingAgentMessage,
+  normalizeFollowActivity,
+  resolveMessageActivityLayout,
+  usesServiceStatusDots,
+  withStreamingReasoning
+} from "./message-activity-blocks";
 
-/** Local activity is separate from the lifecycle of the whole turn. */
-export function isAgentMessageWorking(message: ChatMessage): boolean {
-  return message.blocks.some(
-    (b) => (b.type === "tools" && b.group.status === "running")
-      || (b.type === "thinking" && b.status === "running")
-  );
-}
-
-export function isEmptyPendingAgentMessage(message: ChatMessage): boolean {
-  return (
-    message.author === "agent" &&
-    message.blocks.length > 0 &&
-    message.blocks.every((b) => b.type === "text" && b.body.trim().length === 0)
-  );
-}
-
-export function shouldShowAgentActivityIndicator(message: ChatMessage): boolean {
-  return (
-    message.author === "agent" &&
-    (isEmptyPendingAgentMessage(message) || isAgentMessageWorking(message))
-  );
-}
-
-export function resolveAgentActivityHostMessageId(
-  messages: readonly ChatMessage[],
-  isTurnRunning: boolean
-): string | null {
-  if (!isTurnRunning) return null;
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (message?.author === "user") break;
-    if (message?.author === "agent") return message.id;
-  }
-  return null;
-}
-
-const normalizeFollowActivity = (
-  activity: string | null | undefined
-): AgentRuntimeTurnState | null => {
-  if (activity === null || activity === undefined || activity.trim().length === 0) {
-    return null;
-  }
-  const normalized = activity.trim().toLowerCase().replace(/\s+/g, "_");
-  switch (normalized) {
-    case "calling_model":
-    case "streaming_model":
-    case "waiting_for_tool":
-    case "retrying_provider":
-      return normalized;
-    default:
-      return null;
-  }
-};
-
-export const isRecognizedFollowActivity = (
-  activity: string | null | undefined
-): boolean => activity === AGENT_FOLLOW_ACTIVITY_CONNECTING || normalizeFollowActivity(activity) !== null;
-
-const usesServiceStatusDots = (activity: string | null | undefined): boolean =>
-  activity === AGENT_FOLLOW_ACTIVITY_CONNECTING ||
-  normalizeFollowActivity(activity) === "retrying_provider";
+export {
+  isAgentMessageWorking,
+  isEmptyPendingAgentMessage,
+  isRecognizedFollowActivity,
+  resolveAgentActivityHostMessageId,
+  shouldShowAgentActivityIndicator
+} from "./message-activity-blocks";
 
 const activateButtonKey = (
   event: KeyboardEvent<HTMLElement>,
@@ -100,6 +49,7 @@ const activateButtonKey = (
 
 type AgentMessageProps = {
   message: ChatMessage;
+  workingDir: ReturnType<typeof useMessageController>["workingDir"];
   showActivityIndicator: boolean;
   activityIndicatorMessage: ChatMessage | null;
   isTurnRunning: boolean;
@@ -268,33 +218,6 @@ function unknownValueEqual(left: unknown, right: unknown): boolean {
   }
   return false;
 }
-
-const isContextCompressionBlock = (block: MessageBlock): boolean =>
-  block.type === "tools"
-  && block.group.calls.length > 0
-  && block.group.calls.every((call) => call.toolName === "context_compress");
-
-const splitContextCompressionTail = (
-  blocks: readonly MessageBlock[]
-): { readonly head: MessageBlock[]; readonly tail: MessageBlock[] } => {
-  let end = blocks.length;
-  while (end > 0 && isContextCompressionBlock(blocks[end - 1]!)) {
-    end -= 1;
-  }
-  return {
-    head: blocks.slice(0, end),
-    tail: blocks.slice(end)
-  };
-};
-
-const resolveFinalSummaryBlockId = (message: ChatMessage): string | null => {
-  if (message.isApiError === true || isAgentMessageWorking(message)) return null;
-  const lastBlock = message.blocks.at(-1);
-  if (lastBlock?.type !== "text" || lastBlock.body.trim().length === 0) return null;
-  const precedingBlocks = message.blocks.slice(0, -1);
-  if (!precedingBlocks.some((block) => block.type === "tools")) return null;
-  return lastBlock.id;
-};
 
 const formatProcessDuration = (durationMs: number | undefined): string | null => {
   if (durationMs === undefined || !Number.isFinite(durationMs) || durationMs <= 0) {
@@ -596,6 +519,7 @@ const chatMessageEqual = (
 // Agent streaming is the chat render hot path. Avoid JSON.stringify here:
 // it allocates and gets more expensive with every generated token.
 const agentMessagePropsAreEqual = (prev: AgentMessageProps, next: AgentMessageProps): boolean => {
+  if (prev.workingDir !== next.workingDir) return false;
   if (prev.showActivityIndicator !== next.showActivityIndicator) return false;
   if (prev.isTurnRunning !== next.isTurnRunning) return false;
   if (prev.isActiveTurnRunning !== next.isActiveTurnRunning) return false;
@@ -641,41 +565,11 @@ export function messageActivityIndicator(
   return <BrailleSpinner />;
 }
 
-const COPY_FEEDBACK_DURATION_MS = 1_200;
-
 const MessageCopyAction = ({ message }: { message: ChatMessage }) => {
-  const [copied, setCopied] = useState(false);
-  const resetTimerRef = useRef<number | null>(null);
+  const { copied, handleCopy } = useMessageCopy(message);
   const label = copied
     ? t("dialog.copiedAction")
     : t("lyra-agents-message.copy");
-
-  const handleCopy = () => {
-    const text = message.blocks
-      .filter((block) => block.type === "text")
-      .map((block) => (block as { body: string }).body)
-      .join("\n\n");
-    void writeClipboardText(text).then((didCopy) => {
-      if (!didCopy) return;
-      setCopied(true);
-      if (resetTimerRef.current !== null) {
-        window.clearTimeout(resetTimerRef.current);
-      }
-      resetTimerRef.current = window.setTimeout(() => {
-        setCopied(false);
-        resetTimerRef.current = null;
-      }, COPY_FEEDBACK_DURATION_MS);
-    });
-  };
-
-  useEffect(
-    () => () => {
-      if (resetTimerRef.current !== null) {
-        window.clearTimeout(resetTimerRef.current);
-      }
-    },
-    []
-  );
 
   return (
     <span
@@ -769,71 +663,21 @@ export function Message({
   onCiteMessage?: () => void;
 }) {
   const {
-    previewRollback,
-    rollbackMessage,
-    messages,
+    rollback,
+    workingDir,
     isTurnRunning,
+    isActiveTurnRunning,
     followActivity,
-    scrollToMessage,
-    navigateToPageCitation,
-    openUrlInWorkbench,
-    openImageInWorkbench,
-    canOpenImageInWorkbench,
-    openFileInWorkbench,
-    session
-  } = useData();
-  const [rollbackPreview, setRollbackPreview] = useState<AgentRollbackPreviewResponse | null>(null);
-  const [rollbackBusy, setRollbackBusy] = useState(false);
-  const [rollbackError, setRollbackError] = useState<string | null>(null);
+    onWebLinkClick,
+    onTranscriptCitationClick,
+    onPageCitationClick,
+    onImageAttachmentClick,
+    onFileAttachmentClick
+  } = useMessageController(message);
+  const { rollbackPreview, rollbackBusy, rollbackError, canRollback, unavailableRollbackReason, openRollbackConfirm, confirmRollback, dismissPreview, dismissError } = rollback;
   const [userBubbleExpanded, setUserBubbleExpanded] = useState(false);
   const userBubbleOverflowing = message.author === "user"
     && userBubbleExceedsCollapsedLines(message.blocks);
-
-  const canRollback =
-    message.rollback?.available === true &&
-    message.author === "user" &&
-    !isTurnRunning &&
-    !rollbackBusy;
-
-  const unavailableRollbackReason =
-    isTurnRunning
-      ? t("lyra-agents-message.rollbackCancelRunning")
-      : message.rollback?.unavailableReason ?? t("lyra-agents-message.rollbackUnavailable");
-
-  const openRollbackConfirm = async () => {
-    if (!canRollback) {
-      setRollbackError(unavailableRollbackReason);
-      return;
-    }
-    setRollbackBusy(true);
-    setRollbackError(null);
-    try {
-      const preview = await previewRollback(message.id);
-      if (!preview.available) {
-        setRollbackError(preview.unavailableReason ?? t("lyra-agents-message.rollbackUnavailable"));
-        setRollbackPreview(null);
-        return;
-      }
-      setRollbackPreview(preview);
-    } catch (error) {
-      setRollbackError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setRollbackBusy(false);
-    }
-  };
-
-  const confirmRollback = async () => {
-    setRollbackBusy(true);
-    setRollbackError(null);
-    try {
-      await rollbackMessage(message.id);
-      setRollbackPreview(null);
-    } catch (error) {
-      setRollbackError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setRollbackBusy(false);
-    }
-  };
 
   if (message.author === "user") {
     return (
@@ -861,29 +705,15 @@ export function Message({
                     <MessageCitationText
                       text={b.body}
                       webLinks={message.webLinks}
-                      onWebLinkClick={(url) => { void openUrlInWorkbench(url); }}
+                      onWebLinkClick={onWebLinkClick}
                       transcriptCitations={transcriptCitations}
                       pageCitations={pageCitations}
                       inlineImages={inlineImages}
                       fileAttachments={fileAttachments}
-                      onTranscriptCitationClick={(citation) => {
-                        void scrollToMessage(citation.messageId, {
-                          blockId: citation.blockId ?? null,
-                          startOffset: citation.startOffset ?? null
-                        });
-                      }}
-                      onPageCitationClick={(citation) => {
-                        void navigateToPageCitation(citation);
-                      }}
-                      onImageAttachmentClick={(image) => {
-                        if (!canOpenImageInWorkbench(image)) {
-                          return;
-                        }
-                        void openImageInWorkbench(image);
-                      }}
-                      onFileAttachmentClick={(file) => {
-                        void openFileInWorkbench(file.path);
-                      }}
+                      onTranscriptCitationClick={onTranscriptCitationClick}
+                      onPageCitationClick={onPageCitationClick}
+                      onImageAttachmentClick={onImageAttachmentClick}
+                      onFileAttachmentClick={onFileAttachmentClick}
                     />
                   </p>
                 );
@@ -963,51 +793,7 @@ export function Message({
               </span>
             </span>
           )}
-          {(rollbackPreview !== null || rollbackError !== null) && (
-            <div className="lyra-agents-message-rollback-popover" role="dialog" aria-label={t("lyra-agents-message.rollbackConfirm")}>
-              {rollbackPreview !== null ? (
-                <>
-                  <div className="lyra-agents-message-rollback-title">{t("lyra-agents-message.rollbackTitle")}</div>
-                  <div className="lyra-agents-message-rollback-body">
-                    {formatMessage("lyra-agents-message.rollbackBody", {
-                      messages: rollbackPreview.removedMessageCount,
-                      files: rollbackPreview.changedFiles.length
-                    })}
-                  </div>
-                  {rollbackPreview.changedFiles.length > 0 ? (
-                    <div className="lyra-agents-message-rollback-files">
-                      {rollbackPreview.changedFiles.slice(0, 4).map((file) => (
-                        <span key={file.path}>{file.path}</span>
-                      ))}
-                      {rollbackPreview.changedFiles.length > 4 ? (
-                        <span>
-                          {formatMessage("lyra-agents-message.rollbackMoreFiles", {
-                            count: rollbackPreview.changedFiles.length - 4
-                          })}
-                        </span>
-                      ) : null}
-                    </div>
-                  ) : null}
-                  <div className="lyra-agents-message-rollback-actions">
-                    <AppButton variant="ghost" size="sm" type="button" onClick={() => setRollbackPreview(null)} disabled={rollbackBusy}>
-                      {t("lyra-agents-message.rollbackCancel")}
-                    </AppButton>
-                    <AppButton variant="ghost" size="sm" type="button" onClick={confirmRollback} disabled={rollbackBusy}>
-                      {rollbackBusy ? t("lyra-agents-message.rollbackBusy") : t("lyra-agents-message.rollbackAction")}
-                    </AppButton>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <div className="lyra-agents-message-rollback-title">{t("lyra-agents-message.rollbackErrorTitle")}</div>
-                  <div className="lyra-agents-message-rollback-body">{rollbackError}</div>
-                  <div className="lyra-agents-message-rollback-actions">
-                    <AppButton variant="ghost" size="sm" type="button" onClick={() => setRollbackError(null)}>{t("lyra-agents-message.rollbackClose")}</AppButton>
-                  </div>
-                </>
-              )}
-            </div>
-          )}
+          <MessageRollbackPopover {...{ rollbackPreview, rollbackError, rollbackBusy, dismissPreview, confirmRollback, dismissError }} />
         </div>
       </div>
     );
@@ -1016,10 +802,11 @@ export function Message({
   return (
     <AgentMessage
       message={message}
+      workingDir={workingDir}
       showActivityIndicator={showActivityIndicator}
       activityIndicatorMessage={activityIndicatorMessage}
       isTurnRunning={isTurnRunning}
-      isActiveTurnRunning={isTurnRunning && isActiveTurnMessage(messages, message.id)}
+      isActiveTurnRunning={isActiveTurnRunning}
       followActivity={followActivity}
       {...(highlightCitationTarget ? { highlightCitationTarget } : {})}
       {...(onContextMenu === undefined ? {} : { onContextMenu })}
@@ -1035,6 +822,7 @@ export function Message({
 // (whose blocks change) re-renders.
 const AgentMessage = memo(function AgentMessage({
   message,
+  workingDir,
   showActivityIndicator,
   activityIndicatorMessage,
   isTurnRunning,
@@ -1044,7 +832,6 @@ const AgentMessage = memo(function AgentMessage({
   onContextMenu,
   onCiteMessage
 }: AgentMessageProps) {
-  const { session } = useData();
   const isLiveTurnMessage = isActiveTurnRunning;
   const streamingTextActive = isLiveTurnMessage;
   const streamingMessageId = message.streamingMessageId ?? message.id;
@@ -1061,23 +848,8 @@ const AgentMessage = memo(function AgentMessage({
   const activitySource = activityIndicatorMessage ?? message;
   const textBlocks = displayBlocks.filter((b) => b.type === "text");
   const lastTextId = textBlocks.at(-1)?.id ?? null;
-  const { head: compressionHead, tail: compressionTail } = splitContextCompressionTail(displayBlocks);
-  const runningCompression = compressionTail.filter(
-    (block) => block.type === "tools" && block.group.status === "running"
-  );
-  const finishedCompression = compressionTail.filter(
-    (block) => !(block.type === "tools" && block.group.status === "running")
-  );
-  const headLast = compressionHead.at(-1);
-  const summaryBlocks = headLast?.type === "text"
-    ? [...compressionHead.slice(0, -1), ...finishedCompression, headLast]
-    : [...compressionHead, ...finishedCompression];
-  const finalSummaryBlockId = isActiveTurnRunning
-    ? null
-    : resolveFinalSummaryBlockId({ ...message, blocks: summaryBlocks });
-  const preSummaryBlocks = finalSummaryBlockId === null
-    ? []
-    : summaryBlocks.filter((block) => block.id !== finalSummaryBlockId);
+  const { runningCompression, summaryBlocks, finalSummaryBlockId, preSummaryBlocks } =
+    resolveMessageActivityLayout(displayBlocks, !isActiveTurnRunning && message.isApiError !== true);
   const [preSummaryOpen, setPreSummaryOpen] = useState(false);
   const processDuration = formatProcessDuration(message.workDurationMs);
   const processFoldLabel = processDuration === null
@@ -1110,7 +882,7 @@ const AgentMessage = memo(function AgentMessage({
       );
     }
     if (b.type === "image") {
-      const src = imagePreviewSource(b.image, session.workingDir);
+      const src = imagePreviewSource(b.image, workingDir);
       return (
         <figure key={b.id} className="lyra-agents-message-image lyra-agents-message-image-agent">
           <ClickableImage

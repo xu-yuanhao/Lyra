@@ -5,10 +5,8 @@ import { lazy, Suspense, type RefObject } from "react";
 
 import { FilePreviewModeButton } from "../file-preview/view-mode-button";
 import { FilePreviewSplit } from "../file-preview/split-pane";
-import { previewKindFromPath } from "../file-preview/kinds";
-import { useFilePreviewLayout } from "../file-preview/layout-store";
-import { looksLikeUnifiedDiff } from "../syntax/language-from-path";
-import { parseUnifiedDiff } from "../agent-session-view-model/tool-parsing/diff";
+import type { FilePreviewHost } from "../file-preview/detect-html-preview";
+import type { FilePreviewKind, FilePreviewLayout } from "../file-preview/kinds";
 import { VirtualizedDiffView } from "../ai-panel/lyra-agents/features/tools/VirtualizedDiffView";
 import type { FileEditorRenderModel } from "./render-model";
 import type { FileEditorChangeReviewItem } from "./types";
@@ -18,18 +16,12 @@ const FilePreviewPane = lazy(async () => {
   return { default: module.FilePreviewPane };
 });
 
-const unifiedDiffHunksFromEditorContent = (content: string) => {
-  if (looksLikeUnifiedDiff(content) === false) {
-    return [];
-  }
-  return parseUnifiedDiff(content).hunks;
-};
-
 type FileEditorSurfaceViewProps = {
   readonly renderModel: FileEditorRenderModel;
   readonly attachHost: (node: HTMLDivElement | null) => void;
   readonly diffHostRef: RefObject<HTMLDivElement>;
-  readonly previewEnabled: boolean;
+  readonly preview: { readonly kind: FilePreviewKind; readonly layout: FilePreviewLayout } | null;
+  readonly previewHost?: FilePreviewHost | undefined;
   readonly onToggleDiff: () => void;
   readonly onSave: () => void;
   readonly onRetry: () => void;
@@ -51,7 +43,7 @@ export const FileEditorTitlebarContent = ({
   onAcceptEditorWorkItem,
   onRejectEditorWorkItem,
   onUndoEditorWorkItem
-}: Omit<FileEditorSurfaceViewProps, "attachHost" | "diffHostRef" | "onRetry" | "previewEnabled">) => {
+}: Omit<FileEditorSurfaceViewProps, "attachHost" | "diffHostRef" | "onRetry" | "preview" | "previewHost">) => {
   const { toolbar } = renderModel;
   return (
     <div className="lyra-titlebar-context-controls">
@@ -116,7 +108,7 @@ export const FileEditorTitlebarContent = ({
           >
             <CheckCheck size={12} />
           </AppToolbarButton>
-          {toolbar.reviewActions.decisionState === "accepted" ? (
+          {toolbar.reviewActions.showUndo ? (
             <AppToolbarButton
               type="button"
               className="lyra-titlebar-context-icon-button"
@@ -142,12 +134,12 @@ export const FileEditorTitlebarContent = ({
               <AppToolbarButton
                 type="button"
                 className={
-                  toolbar.reviewActions.decisionState === "rejected"
+                  toolbar.reviewActions.rejectActive
                     ? "lyra-titlebar-context-icon-button lyra-titlebar-context-danger lyra-titlebar-context-button-active"
                     : "lyra-titlebar-context-icon-button lyra-titlebar-context-danger"
                 }
                 tone="danger"
-                active={toolbar.reviewActions.decisionState === "rejected"}
+                active={toolbar.reviewActions.rejectActive}
                 aria-label={toolbar.reviewActions.rejectLabel}
                 onClick={() => {
                   onRejectEditorWorkItem?.(toolbar.reviewActions!.item);
@@ -191,7 +183,8 @@ export const FileEditorSurfaceView = ({
   renderModel,
   attachHost,
   diffHostRef,
-  previewEnabled,
+  preview,
+  previewHost,
   onToggleDiff,
   onSave,
   onRetry,
@@ -203,12 +196,6 @@ export const FileEditorSurfaceView = ({
   onUndoEditorWorkItem
 }: FileEditorSurfaceViewProps) => {
   const { body } = renderModel;
-  const kind = previewEnabled ? previewKindFromPath(renderModel.filePath) : null;
-  const layout = useFilePreviewLayout(renderModel.filePath);
-  const unifiedDiffHunks = body.kind === "editor"
-    && body.hostClassName.includes("lyra-file-editor-host-hidden") === false
-    ? unifiedDiffHunksFromEditorContent(renderModel.content)
-    : [];
   const source = body.kind === "empty"
     ? (
       <AppEmptyState
@@ -231,7 +218,7 @@ export const FileEditorSurfaceView = ({
         <div
           ref={attachHost}
           className={
-            unifiedDiffHunks.length > 0
+            body.unifiedDiffHunks.length > 0
               ? `${body.hostClassName} lyra-file-editor-host-hidden`
               : body.hostClassName
           }
@@ -240,9 +227,9 @@ export const FileEditorSurfaceView = ({
           ref={diffHostRef}
           className={body.diffHostClassName}
         />
-        {unifiedDiffHunks.length > 0 ? (
+        {body.unifiedDiffHunks.length > 0 ? (
           <section className="lyra-file-editor-unified-diff" aria-label={renderModel.filePath}>
-            <VirtualizedDiffView fill hunks={unifiedDiffHunks} />
+            <VirtualizedDiffView fill hunks={body.unifiedDiffHunks} />
           </section>
         ) : null}
       </section>
@@ -253,22 +240,21 @@ export const FileEditorSurfaceView = ({
       className={renderModel.surfaceClassName}
       aria-label="file-editor-surface"
     >
-      {kind === null ? source : (
-        <FilePreviewSplit
-          layout={layout}
-          source={source}
-          preview={(
-            <Suspense fallback={<AppLoadingState title={t("editor.viewPreview")} />}>
-              <FilePreviewPane
-                kind={kind}
-                filePath={renderModel.filePath}
-                content={renderModel.content}
-              />
-            </Suspense>
-          )}
-          resizerLabel={t("editor.viewMode")}
-        />
-      )}
+      <FilePreviewSplit
+        layout={preview?.layout ?? "source"}
+        source={source}
+        preview={preview === null ? null : (
+          <Suspense fallback={<AppLoadingState title={t("editor.viewPreview")} />}>
+            <FilePreviewPane
+              kind={preview.kind}
+              filePath={renderModel.filePath}
+              content={renderModel.content}
+              host={previewHost}
+            />
+          </Suspense>
+        )}
+        resizerLabel={t("editor.viewMode")}
+      />
     </section>
   );
 };

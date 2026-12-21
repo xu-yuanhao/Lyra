@@ -11,7 +11,7 @@ const textModels = new Map<string, StoredTextModel>();
 const disposedTextModels = new WeakSet<Monaco.editor.ITextModel>();
 
 const shouldRetainTextModel = (state: FileEditorAppState): boolean =>
-  state.isHydrated &&
+  (state.isHydrated || state.status === "loading" || state.status === "idle") &&
   state.status !== "unsupported" &&
   state.status !== "error";
 

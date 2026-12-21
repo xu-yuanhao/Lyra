@@ -2,10 +2,6 @@ import {
   createContext,
   createElement,
   useContext,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
   type ComponentType,
   type CSSProperties,
   type ReactNode
@@ -22,10 +18,12 @@ import type {
   LyraNestedAppCreateRequestV1,
   LyraNestedAppSlotErrorV1,
   LyraNestedAppSlotsV1,
-  WorkbenchChromeContributionV1,
   WorkspaceTabV2
 } from "@lyra/app-runtime";
 
+import { useFirstPartyPresentation, type FirstPartyPresentationV1 } from "./use-first-party-presentation";
+import { useFirstPartyWorkbenchChrome as useWorkbenchChromeRegistration, type FirstPartyWorkbenchChromeBuild } from "./use-first-party-workbench-chrome";
+import { useNestedAppSlot } from "./use-nested-app-slot";
 import { LyraAppState } from "./app-state";
 export { LyraAppState, type LyraAppStateKind, type LyraAppStateProps } from "./app-state";
 export {
@@ -59,97 +57,7 @@ export type FirstPartySurfaceProps = {
   readonly updateOpaqueState: (value: JsonValue) => void;
 };
 
-export type FirstPartyPresentationV1 = {
-  readonly locale: string;
-  readonly themeId: string;
-  readonly themeTone: "light" | "dark";
-};
-
-const PRESENTATION_COMMAND = "lyra.core.presentation.read";
-const LOCALE_CHANGED_EVENT = "lyra.core.locale-changed";
-const THEME_CHANGED_EVENT = "lyra.core.theme-changed";
-
-const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-const defaultPresentation = (): FirstPartyPresentationV1 => ({
-  locale: typeof document !== "undefined" && document.documentElement.lang.trim().length > 0
-    ? document.documentElement.lang
-    : typeof navigator !== "undefined" && navigator.language.trim().length > 0
-      ? navigator.language
-      : "en-US",
-  themeId: "system",
-  themeTone: typeof document !== "undefined"
-    && document.documentElement.dataset.lyraThemeTone === "dark"
-    ? "dark"
-    : "light"
-});
-
-const mergePresentation = (
-  current: FirstPartyPresentationV1,
-  value: JsonValue
-): FirstPartyPresentationV1 => {
-  if (!isRecord(value)) {
-    return current;
-  }
-  const locale = typeof value.locale === "string" && value.locale.trim().length > 0
-    ? value.locale
-    : current.locale;
-  const themeId = typeof value.themeId === "string" && value.themeId.trim().length > 0
-    ? value.themeId
-    : current.themeId;
-  const themeTone = value.themeTone === "dark" || value.themeTone === "light"
-    ? value.themeTone
-    : current.themeTone;
-  return { locale, themeId, themeTone };
-};
-
-const useFirstPartyPresentation = (host: LyraHostApiV1): FirstPartyPresentationV1 => {
-  const [presentation, setPresentation] = useState<FirstPartyPresentationV1>(defaultPresentation);
-  useEffect(() => {
-    let disposed = false;
-    const update = (value: JsonValue): void => {
-      if (!disposed) {
-        setPresentation((current) => mergePresentation(current, value));
-      }
-    };
-    const registrations: HostRegistrationV1[] = [];
-    const subscribedEvents = new Set<string>();
-    const subscribe = (): void => {
-      for (const eventId of [LOCALE_CHANGED_EVENT, THEME_CHANGED_EVENT]) {
-        if (subscribedEvents.has(eventId)) {
-          continue;
-        }
-        try {
-          registrations.push(host.subscribeEvent(eventId, async (value) => update(value)));
-          subscribedEvents.add(eventId);
-        } catch {
-          // Core may register its events later in the same React effect flush.
-          // A single microtask retry below closes that ordering window; older
-          // compatibility hosts keep the deterministic DOM-derived fallback.
-        }
-      }
-    };
-    const read = (): Promise<void> => host.executeCommand(PRESENTATION_COMMAND, {})
-      .then(update)
-      .catch(() => undefined);
-    subscribe();
-    void read();
-    queueMicrotask(() => {
-      if (!disposed) {
-        subscribe();
-        void read();
-      }
-    });
-    return () => {
-      disposed = true;
-      for (const registration of registrations) {
-        registration.dispose();
-      }
-    };
-  }, [host]);
-  return presentation;
-};
+export type { FirstPartyPresentationV1 } from "./use-first-party-presentation";
 
 const FirstPartySurfaceContext = createContext<FirstPartySurfaceProps | null>(null);
 
@@ -162,100 +70,15 @@ export const useFirstPartySurfaceContext = (): FirstPartySurfaceProps => {
   return context;
 };
 
-const CHROME_HOST_COMMANDS = {
-  set: "lyra.core.chrome.set",
-  clear: "lyra.core.chrome.clear",
-  resolveTab: "lyra.core.workspace.resolve-tab"
-} as const;
+export type { FirstPartyWorkbenchChromeBuild } from "./use-first-party-workbench-chrome";
 
-const isHostRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-export type FirstPartyWorkbenchChromeBuild = {
-  readonly toolbarContext?: WorkbenchChromeContributionV1;
-  readonly navigation?: WorkbenchChromeContributionV1;
-};
-
-/** Registers serializable Workbench chrome through Core; do not use React titlebar context in modules. */
 export const useFirstPartyWorkbenchChrome = (
   ownerId: string,
   build: () => FirstPartyWorkbenchChromeBuild | null,
   deps: readonly unknown[]
 ): void => {
   const { host, instanceId } = useFirstPartySurfaceContext();
-
-  useEffect(() => {
-    let disposed = false;
-    const apply = async (): Promise<void> => {
-      const resolved = await host.executeCommand(CHROME_HOST_COMMANDS.resolveTab, { instanceId });
-      if (disposed || !isHostRecord(resolved) || typeof resolved.tabId !== "string") {
-        return;
-      }
-      const tabId = resolved.tabId;
-      const scope = { kind: "workspaceTab" as const, tabId };
-      const built = build();
-      if (built === null) {
-        await host.executeCommand(CHROME_HOST_COMMANDS.clear, {
-          scope, slot: "toolbarContext", ownerId
-        });
-        await host.executeCommand(CHROME_HOST_COMMANDS.clear, {
-          scope, slot: "navigation", ownerId
-        });
-        return;
-      }
-      if (built.navigation !== undefined) {
-        await host.executeCommand(CHROME_HOST_COMMANDS.set, {
-          scope,
-          slot: "navigation",
-          ownerId,
-          contribution: built.navigation
-        });
-      } else {
-        await host.executeCommand(CHROME_HOST_COMMANDS.clear, {
-          scope, slot: "navigation", ownerId
-        });
-      }
-      if (built.toolbarContext !== undefined) {
-        await host.executeCommand(CHROME_HOST_COMMANDS.set, {
-          scope,
-          slot: "toolbarContext",
-          ownerId,
-          contribution: built.toolbarContext
-        });
-      } else {
-        await host.executeCommand(CHROME_HOST_COMMANDS.clear, {
-          scope, slot: "toolbarContext", ownerId
-        });
-      }
-    };
-    // Chrome is best effort: the surface may unmount while Core tears the
-    // module down, and a disposed host must not surface an unhandled rejection.
-    void apply().catch(() => undefined);
-    return () => {
-      disposed = true;
-    };
-    // Caller-owned deps, same contract as useEffect. Do not subscribe to
-    // chrome-changed: set() emits that event and would recurse forever.
-  }, [host, instanceId, ownerId, ...deps]);
-
-  useEffect(() => {
-    return () => {
-      void (async () => {
-        const resolved = await host.executeCommand(CHROME_HOST_COMMANDS.resolveTab, { instanceId });
-        if (!isHostRecord(resolved) || typeof resolved.tabId !== "string") {
-          return;
-        }
-        const tabId = resolved.tabId;
-        const scope = { kind: "workspaceTab" as const, tabId };
-        await host.executeCommand(CHROME_HOST_COMMANDS.clear, {
-          scope, slot: "toolbarContext", ownerId
-        });
-        await host.executeCommand(CHROME_HOST_COMMANDS.clear, {
-          scope, slot: "navigation", ownerId
-        });
-      })().catch(() => undefined);
-    };
-  }, [host, instanceId, ownerId]);
+  useWorkbenchChromeRegistration(host, instanceId, ownerId, build, deps);
 };
 
 export type FirstPartyNestedAppSlotProps = {
@@ -274,25 +97,6 @@ export type FirstPartyNestedAppSlotProps = {
   ) => ReactNode;
 };
 
-const isWorkspaceTabDescriptor = (
-  value: WorkspaceTabV2 | LyraNestedAppCreateRequestV1
-): value is WorkspaceTabV2 => "schemaVersion" in value;
-
-const nestedSlotIdentity = (
-  value: WorkspaceTabV2 | LyraNestedAppCreateRequestV1
-): string => JSON.stringify([
-  isWorkspaceTabDescriptor(value) ? "restore" : "create",
-  value.appId,
-  value.appVersion ?? "",
-  value.instanceId,
-  value.route
-]);
-
-/**
- * Mounts one child Lyra application into a parent-owned DOM location. Core owns
- * the child lifecycle and lease; the parent owns persistence via
- * onDescriptorChange.
- */
 export const FirstPartyNestedAppSlot = ({
   slotId,
   child,
@@ -302,72 +106,19 @@ export const FirstPartyNestedAppSlot = ({
   renderError
 }: FirstPartyNestedAppSlotProps) => {
   const { slots } = useFirstPartySurfaceContext();
-  const childContainerRef = useRef<HTMLDivElement | null>(null);
-  const descriptorCallbackRef = useRef(onDescriptorChange);
-  descriptorCallbackRef.current = onDescriptorChange;
-  const childRef = useRef(child);
-  childRef.current = child;
-  const [error, setError] = useState<LyraNestedAppSlotErrorV1 | null>(null);
-  const [retrySerial, setRetrySerial] = useState(0);
-  const identity = useMemo(() => nestedSlotIdentity(child), [child]);
+  const { childContainerRef, error, retry } = useNestedAppSlot(slots, { slotId, child, ...(onDescriptorChange === undefined ? {} : { onDescriptorChange }) });
 
-  useEffect(() => {
-    let disposed = false;
-    setError(null);
-    const open = async (): Promise<void> => {
-      const request = childRef.current;
-      const opened = isWorkspaceTabDescriptor(request)
-        ? await slots.restore(slotId, request)
-        : await slots.create(slotId, request);
-      if (!opened.ok) {
-        if (!disposed) {
-          setError(opened.error);
-        }
-        return;
-      }
-      descriptorCallbackRef.current?.(opened.value);
-      const container = childContainerRef.current;
-      if (container === null) {
-        return;
-      }
-      const mounted = await slots.mount(slotId, container);
-      if (!mounted.ok && !disposed) {
-        setError(mounted.error);
-      }
-    };
-    void open().catch((cause: unknown) => {
-      if (!disposed) {
-        setError({
-          code: "lifecycle-failed",
-          message: cause instanceof Error ? cause.message : String(cause),
-          repairable: true,
-          appId: childRef.current.appId,
-          ...(childRef.current.appVersion === undefined
-            ? {}
-            : { appVersion: childRef.current.appVersion }),
-          instanceId: childRef.current.instanceId
-        });
-      }
-    });
+  return <NestedAppSlotView {...{ slotId, className, style, renderError, childContainerRef, error, retry }} />;
+};
 
-    return () => {
-      disposed = true;
-      void slots.close(slotId).then((closed) => {
-        if (closed.ok && closed.value !== null) {
-          descriptorCallbackRef.current?.(closed.value);
-        }
-      }).catch(() => {
-        // Parent close is the authoritative cleanup path. A slot
-        // implementation must return structured failures, but defensive
-        // containment here avoids an unhandled rejection during React teardown.
-      });
-    };
-  }, [identity, retrySerial, slotId, slots]);
-
-  const retry = (): void => {
-    setRetrySerial((value) => value + 1);
-  };
-
+const NestedAppSlotView = ({
+  slotId, className, style, renderError, childContainerRef, error, retry
+}: {
+  slotId: string;
+  className: FirstPartyNestedAppSlotProps["className"];
+  style: FirstPartyNestedAppSlotProps["style"];
+  renderError: FirstPartyNestedAppSlotProps["renderError"];
+} & ReturnType<typeof useNestedAppSlot>) => {
   return (
     <div
       className={className}

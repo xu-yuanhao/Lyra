@@ -6,8 +6,8 @@ import {
 import {
   createSearchHomeModel,
   createSearchResultsModel,
-  applySearchEngineSelection,
-  resolveTabSearchSelection
+  resolveTabSearchSelection,
+  selectSearchEngine
 } from "./workspace-search-surface-models";
 import type {
   WorkspaceSurfaceRenderContext,
@@ -46,11 +46,12 @@ export const createWorkspaceSurfaceRenderModel = (
               sourceFilterLabel: context.i18n.resultsSourceFilter,
               autoSearchLabel: context.i18n.resultsAutoTab,
               webTabLabel: context.i18n.resultsWebTab,
-              onSearchEngineSelectionChange: (nextSelection) => {
-                void applySearchEngineSelection(
+              onSelectSearchEngine: (clickedEngineId) => {
+                selectSearchEngine(
                   context,
                   tab.searchQuery ?? "",
-                  nextSelection
+                  selection,
+                  clickedEngineId
                 );
               }
             }),

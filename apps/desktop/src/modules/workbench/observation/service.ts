@@ -21,7 +21,7 @@ import type {
   WorkbenchObservationQueryRequest,
   WorkbenchObservationQueryResult
 } from "../../../shared/workbench-observation";
-import { disposeTerminalRendererForSession } from "../terminal-dock/pane-surface";
+import { disposeTerminalRendererForSession } from "../terminal-dock/use-terminal-pane-renderer";
 import { isReportableShellCwd } from "../terminal-dock/service";
 import type { WorkbenchObservationDependencies } from "./types";
 import { listObservedTabs, readObservedLocalTab } from "./local-tab-readers";

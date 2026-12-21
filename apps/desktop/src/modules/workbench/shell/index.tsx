@@ -1,8 +1,5 @@
 import {
   useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -11,21 +8,10 @@ import {
 
 import { WORKBENCH_CONFIG } from "../config";
 import { useContextMenuModel } from "../context-menu";
-import { useGlobalDialogModel } from "../global-dialog";
-import { createTranslator, useWorkbenchLocaleSnapshot } from "../i18n";
 import { useWorkbenchNotificationModel } from "../notifications";
-import { useWorkbenchPreferencesModel } from "../preferences";
-import { useTerminalDockModel, useTerminalSessionRestore } from "../terminal-dock";
-import { isAgentSessionHistoryAppId } from "../workspace-apps";
-import { useWorkspaceTabsModel } from "../workspace-tabs";
 import { useWorkbenchUiRuntime } from "../ui-platform";
 import { cx } from "../ui-primitives";
-import {
-  getDesktopApi,
-  syncCssVarsToDocumentRoot,
-  syncDocumentThemeTone,
-  syncWindowThemeSource
-} from "./service";
+import type { LyraDesktopApi } from "../../../shared/desktop-bridge";
 
 import { useBrowserSearchModel } from "../browser-search";
 import {
@@ -33,58 +19,52 @@ import {
   type ComposerCitationSink
 } from "./use-browser-page-context-menu";
 import { usePageDragCitationBridge } from "./use-page-drag-citation-bridge";
-import { readBrowserHistoryEntries } from "../browser-history/service";
+import { useFocusTerminalTabInDock, useOpenTerminalCommand } from "./use-open-terminal-at-directory";
+import { useWorkbenchBrowserTabs } from "./use-workbench-browser-tabs-options";
+import { useWorkbenchHistory } from "./use-workbench-history";
 import { useWorkbenchAiSessionTabs } from "../ai-panel/session-tabs";
 import { useAgentPlanBoardModel } from "../agent-plan-board";
 import { useAgentSubagentModel } from "../agent-subagent";
-import type { BrowserSettingsCategoryFocusRequest } from "../browser-tabs/settings-surface";
-import {
-  type AgentSessionHistoryBrowserPreviewPage,
-  type AgentSessionHistoryLocateRequest
-} from "../agent-session-history";
+import { useWorkbenchSettingsNavigation } from "./use-workbench-settings-navigation";
 import { useBrowserLayoutAnimationSync } from "./use-browser-layout-animation-sync";
 import { useDownloadNotifications } from "./use-download-notifications";
 import { useLspNotifications } from "./use-lsp-notifications";
 import { useWorkspaceProblemScan } from "./use-workspace-problem-scan";
 import { useWorkbenchActiveAppContext } from "./use-workbench-active-app-context";
 import { useWorkbenchAppRestoration } from "./use-workbench-app-restoration";
-import { useWorkbenchBrowserRuntime, type EmbeddedBrowserPageDescriptor } from "./use-workbench-browser-runtime";
-import {
-  destroyAgentBrowserPreviewWatch,
-  promoteAgentBrowserPreviewTab
-} from "../ai-panel/lyra-agents/hooks/agent-browser-preview-workspace";
+import { useWorkbenchEmbeddedPages } from "./use-embedded-browser-pages";
+import { useWorkbenchBrowserRuntime } from "./use-workbench-browser-runtime";
 import { useWorkbenchActionApi } from "./use-workbench-action-api";
-import { applyPanelLayoutCssVars } from "./panel-layout-shell-vars";
 import { usePanelLayoutModel } from "./use-panel-layout";
 import { useOpenTerminalLiveSession } from "./use-open-terminal-live-session";
 import { useSoftwareStoreBuiltinAppOpener } from "./use-software-store-builtin-app-opener";
 import { useScrollbarVisibilityGuard } from "./use-scrollbar-visibility-guard";
 import { useTerminalWorkspaceActions } from "./use-terminal-workspace-actions";
-import { useTerminalIdentityProjection } from "./use-terminal-identity-projection";
+import { useWorkbenchTerminalDock } from "./use-terminal-identity-projection";
 import { useWorkspaceAppIdentityProjection } from "./use-workspace-app-identity-projection";
 import { useWorkbenchFileAppModels } from "./use-workbench-file-app-models";
 import { useWorkbenchFileActions } from "./use-workbench-file-actions";
 import { useWorkbenchJsReplSetting } from "./use-workbench-js-repl-setting";
-import { useWorkbenchLabels } from "./use-workbench-labels";
+import { useWorkbenchLocalization } from "./use-workbench-labels";
 import { useWorkbenchLinuxCompatNotice } from "./use-workbench-linux-compat-notice";
 import { useWorkbenchCredentialStorageNotifications } from "./use-workbench-credential-storage-notifications";
 import { useWorkbenchObservationBridge } from "./use-workbench-observation-bridge";
 import { useWorkbenchFileAttachChooser } from "./use-workbench-file-attach-chooser";
-import { useWorkbenchDirectoryChooser } from "./use-workbench-directory-chooser";
+import { useResolveWorkbenchFileChooser, useSelectNativeDirectory, useWorkbenchDirectoryChooser } from "./use-workbench-directory-chooser";
 import { useWorkbenchSearchSettings } from "./use-workbench-search-settings";
 import { useWorkbenchAgentAppOpeners } from "./use-workbench-agent-app-openers";
 import { useAgentProtocolContractCheck } from "./use-agent-protocol-contract-check";
 import { useWorkbenchSettingsSurfaceProps } from "./use-workbench-settings-surface-props";
-import { useWorkbenchSidebarAiSurfaceProps } from "./use-workbench-sidebar-ai-surface-props";
+import { useSidebarAiTabQueries, useWorkbenchSidebarAiSurfaceProps } from "./use-workbench-sidebar-ai-surface-props";
 import { useSoftwareCapabilitiesRegistry } from "../software-capabilities";
-import { buildProviderRouteNotification, useWorkbenchProviderFaultNotifications } from "./use-workbench-provider-fault-notifications";
+import { useWorkbenchProviderFaultNotifications } from "./use-workbench-provider-fault-notifications";
 import { useWorkbenchAppUpdateNotifications } from "./use-workbench-app-update-notifications";
 import { useWorkbenchProductAnnouncements } from "./use-workbench-product-announcements";
 import {
   useWorkbenchSystemNotificationPermissionGuard,
   useWorkbenchSystemNotificationPublisher
 } from "./use-workbench-system-notifications";
-import { useWorkbenchThemeRuntime } from "./use-workbench-theme-runtime";
+import { resolveWorkbenchWindowAppearance, useWorkbenchRootThemeVars, useWorkbenchThemeRuntime, useWorkbenchThemeSync } from "./use-workbench-theme-runtime";
 import { useWorkbenchWindowState } from "./use-workbench-window-state";
 import {
   useFilesFavoriteOpener,
@@ -92,14 +72,9 @@ import {
   useWorkspaceCoreCommandBus
 } from "./workspace-command-buses";
 import { useWorkbenchNotificationNavigation } from "./use-workbench-notification-navigation";
-import {
-  normalizeUiFontSizePx,
-  resolveMaterialThemeVars,
-  type WorkbenchThemeVars
-} from "../theme";
-import { createInitialWorkbenchPreferences, createWorkbenchBrowserTabsConfig } from "./workbench-shell-defaults";
+import { useWorkbenchShellPreferences } from "./workbench-shell-defaults";
 import { WorkbenchShellStage } from "./workbench-shell-stage";
-import { useParkedAgentBrowserPages } from "./use-parked-agent-browser-pages";
+import { useWorkbenchGlobalDialog } from "./use-browser-modal-occlusion";
 import { useThemeTransition } from "./use-theme-transition";
 import { useWorkbenchChromeLabels } from "./use-workbench-chrome-labels";
 
@@ -108,81 +83,36 @@ const WORKBENCH_BROWSER_LAYOUT_ANIMATION_SYNC_INTERVAL_MS = 33;
 const AGENT_HISTORY_BROWSER_PREVIEW_TAB_ID = "lyra-agent-history-browser-preview";
 
 type WorkbenchShellProps = {
+  readonly desktopApi?: LyraDesktopApi | null;
   readonly onSignedOut?: () => void;
 };
 
-export const WorkbenchShell = ({ onSignedOut = () => undefined }: WorkbenchShellProps) => {
-  const desktopApi = getDesktopApi();
+export const WorkbenchShell = ({
+  desktopApi = null,
+  onSignedOut = () => undefined
+}: WorkbenchShellProps) => {
   useAgentProtocolContractCheck(desktopApi);
 
-  const preferencesModel = useWorkbenchPreferencesModel(createInitialWorkbenchPreferences());
-  const { locale, revision: localeRevision } = useWorkbenchLocaleSnapshot();
+  const preferencesModel = useWorkbenchShellPreferences();
+  const { locale, t, labels } = useWorkbenchLocalization();
   const { jsReplEnabled, updateJsReplSetting } = useWorkbenchJsReplSetting(desktopApi);
-  const [settingsFocusRequest, setSettingsFocusRequest] =
-    useState<BrowserSettingsCategoryFocusRequest | null>(null);
 
   const { isMaximized, isFullScreen } = useWorkbenchWindowState(desktopApi);
   const aiSessionTabsModel = useWorkbenchAiSessionTabs(desktopApi);
-  const [agentHistoryRefreshRequestKey, setAgentHistoryRefreshRequestKey] = useState(0);
-  const [agentHistoryLocateRequest, setAgentHistoryLocateRequest] =
-    useState<AgentSessionHistoryLocateRequest | null>(null);
-  const [agentHistoryBrowserPreviewPage, setAgentHistoryBrowserPreviewPage] =
-    useState<AgentSessionHistoryBrowserPreviewPage | null>(null);
-  const [browserHistoryEntries, setBrowserHistoryEntries] = useState(() =>
-    readBrowserHistoryEntries()
-  );
+  const {
+    agentHistoryRefreshRequestKey, setAgentHistoryRefreshRequestKey,
+    agentHistoryLocateRequest, setAgentHistoryLocateRequest,
+    browserHistoryEntries, refreshBrowserHistoryEntries
+  } = useWorkbenchHistory();
 
-  const t = useMemo(
-    () => createTranslator(locale),
-    // Language bundles arrive asynchronously. Rebuild derived chrome labels
-    // when resources change even if the selected language stays the same.
-    [locale, localeRevision]
-  );
-  const labels = useWorkbenchLabels(t);
   const rootRef = useRef<HTMLElement | null>(null);
-  const browserTabsConfig = useMemo(() => createWorkbenchBrowserTabsConfig(t), [t]);
-  const browserTabsOptions = useMemo(() => ({
-    splitOverflowPolicy: preferencesModel.preferences.splitOverflowPolicy,
-    onCommitPageNavigation: (request: { readonly tabId: string; readonly address: string }) =>
-      void desktopApi?.browser.navigate({
-        tabId: request.tabId,
-        address: request.address
-      })
-  }), [desktopApi, preferencesModel.preferences.splitOverflowPolicy]);
-  const tabsModel = useWorkspaceTabsModel(browserTabsConfig, browserTabsOptions);
-  const tabsModelRef = useRef(tabsModel);
-  tabsModelRef.current = tabsModel;
-  const { parkedAgentBrowserPages, parkedAgentBrowserPagesRef } =
-    useParkedAgentBrowserPages(tabsModelRef);
-  const activeTab = tabsModel.activeTab;
-  const activeTabPageKind = activeTab?.pageKind ?? "search";
-  const activePageTabId = activeTab?.pageKind === "page" ? activeTab.id : "";
-  const activeBrowserTabId = activeTab?.pageKind === "page" ? activeTab.id : null;
-  const visibleWorkspaceLayout = tabsModel.getVisibleWorkspaceLayout();
-  const terminalModel = useTerminalDockModel();
-  const onOpenTerminalAtDirectory = useCallback((cwd: string): void => {
-    const normalizedCwd = cwd.trim();
-    if (normalizedCwd.length === 0) {
-      return;
-    }
-    const slashIndex = Math.max(normalizedCwd.lastIndexOf("/"), normalizedCwd.lastIndexOf("\\"));
-    const title = slashIndex >= 0 ? normalizedCwd.slice(slashIndex + 1) || normalizedCwd : normalizedCwd;
-    const { tab } = terminalModel.openTabWithPlacement({
-      placement: "workspace",
-      cwd: normalizedCwd,
-      title
-    });
-    tabsModel.openTerminalTab(tab.id, tab.title);
-  }, [tabsModel, terminalModel]);
-  useTerminalSessionRestore({
+  const { tabsModel, activeTab, activeTabPageKind, activeBrowserTabId, activePageTabId } = useWorkbenchBrowserTabs(
     desktopApi,
-    terminalModel
-  });
-  const terminalIdentityByTabId = useTerminalIdentityProjection({
-    desktopApi,
-    terminalModel,
-    aiSessionTabs: aiSessionTabsModel.tabs
-  });
+    preferencesModel.preferences.splitOverflowPolicy,
+    t
+  );
+  const { terminalModel, onOpenTerminalAtDirectory, terminalIdentityByTabId } =
+    useWorkbenchTerminalDock(desktopApi, tabsModel, aiSessionTabsModel.tabs);
   const workspaceAppIdentityByTabId = useWorkspaceAppIdentityProjection({
     desktopApi,
     tabs: tabsModel.tabs
@@ -196,52 +126,14 @@ resolvedThemeId,
   } = useWorkbenchThemeRuntime(
     preferencesModel.preferences.theme,
   );
-  const previousThemeVarsRef = useRef(themeVars);
-  const isThemeTransitioning = useThemeTransition(themeVars, previousThemeVarsRef, rootRef);
+  const isThemeTransitioning = useThemeTransition(themeVars, rootRef);
 
   const { workbenchChromeLabels, historyAppSuggestionLabels } =
     useWorkbenchChromeLabels(t, labels);
-  const refreshBrowserHistoryEntries = useCallback((): void => {
-    setBrowserHistoryEntries(readBrowserHistoryEntries());
-  }, []);
-  const agentSessionHistoryTabVisible = useMemo(
-    () => visibleWorkspaceLayout.visibleTabIds.some((tabId) => {
-      const tab = tabsModel.tabs.find((candidate) => candidate.id === tabId);
-      return tab?.pageKind === "app"
-        && tab.appId !== undefined
-        && isAgentSessionHistoryAppId(tab.appId);
-    }),
-    [tabsModel.tabs, visibleWorkspaceLayout.visibleTabIds]
-  );
-  const embeddedBrowserPages = useMemo(
-    () => {
-      const historyPages = agentHistoryBrowserPreviewPage === null
-        || agentSessionHistoryTabVisible === false
-        ? []
-        : [
-            {
-              tabId: agentHistoryBrowserPreviewPage.tabId,
-              address: agentHistoryBrowserPreviewPage.url,
-              titleHint: agentHistoryBrowserPreviewPage.title
-            }
-          ];
-      const byId = new Map<string, EmbeddedBrowserPageDescriptor>();
-      for (const page of parkedAgentBrowserPages) {
-        byId.set(page.tabId, page);
-      }
-      for (const page of historyPages) {
-        byId.set(page.tabId, page);
-      }
-      return [...byId.values()];
-    },
-    [agentHistoryBrowserPreviewPage, agentSessionHistoryTabVisible, parkedAgentBrowserPages]
-  );
-  useEffect(() => {
-    if (agentSessionHistoryTabVisible || agentHistoryBrowserPreviewPage === null) {
-      return;
-    }
-    setAgentHistoryBrowserPreviewPage(null);
-  }, [agentHistoryBrowserPreviewPage, agentSessionHistoryTabVisible]);
+  const {
+    embeddedBrowserPages, setAgentHistoryBrowserPreviewPage, visibleWorkspaceLayout,
+    closeEmbeddedBrowserTab, activateEmbeddedBrowserTab, parkedAgentBrowserPages
+  } = useWorkbenchEmbeddedPages(tabsModel);
   const {
     activePageRuntimeState,
     browserAgentVisualState,
@@ -276,7 +168,7 @@ resolvedThemeId,
   });
   useWorkbenchAppUpdateNotifications({ desktopApi, publishNotification, t });
   useWorkbenchCredentialStorageNotifications({ desktopApi, publishNotification, t });
-  useWorkbenchProviderFaultNotifications({
+  const onProviderRouteAdjusted = useWorkbenchProviderFaultNotifications({
     desktopApi,
     notificationModel,
     publishNotification,
@@ -320,13 +212,8 @@ resolvedThemeId,
     contextMenuModel,
     t
   });
-  const openSettingsSectionFromCapability = useCallback((categoryId: BrowserSettingsCategoryFocusRequest["categoryId"]): void => {
-    setSettingsFocusRequest((current) => ({
-      categoryId,
-      requestId: (current?.requestId ?? 0) + 1
-    }));
-    tabsModel.openSettingsTab();
-  }, [tabsModel]);
+  const { settingsFocusRequest, openSettingsSectionFromCapability, onOpenAgentModelSettings } =
+    useWorkbenchSettingsNavigation(tabsModel.openSettingsTab);
   const {
     fileManagerModel,
     fileEditorModel,
@@ -385,14 +272,6 @@ resolvedThemeId,
     locale,
     resolvedThemeId
   });
-  const closeEmbeddedBrowserTab = useCallback((tabId: string): boolean => {
-    const parked = parkedAgentBrowserPagesRef.current.some((entry) => entry.tabId === tabId);
-    if (!parked) {
-      return false;
-    }
-    destroyAgentBrowserPreviewWatch([tabId]);
-    return true;
-  }, []);
   useWorkbenchObservationBridge({
     desktopApi,
     tabsModel,
@@ -401,23 +280,17 @@ resolvedThemeId,
     imageViewerModel,
     terminalModel,
     embeddedBrowserPages: parkedAgentBrowserPages,
-    activateEmbeddedBrowserTab: promoteAgentBrowserPreviewTab,
+    activateEmbeddedBrowserTab,
     closeEmbeddedBrowserTab
   });
   useWorkbenchSystemNotificationPermissionGuard({
     desktopApi,
     preferencesModel
   });
-  const globalDialogDefaults = useMemo(
-    () => ({
-      copyActionLabel: t("dialog.copyAction"),
-      copiedActionLabel: t("dialog.copiedAction")
-    }),
-    [t]
-  );
-  const globalDialogModel = useGlobalDialogModel(globalDialogDefaults);
+  const globalDialogModel = useWorkbenchGlobalDialog(desktopApi, t);
   const {
     onOpenFileFromManager,
+    onOpenAgentConfigFile,
     onRevealPathInFileManager,
     openDirectoryFromNavigation
   } = useWorkbenchFileActions({
@@ -444,6 +317,7 @@ resolvedThemeId,
     toggleLeftPanel: panelLayoutModel.toggleLeftPanel
   });
   useWorkspaceCoreCommandBus({
+    desktopApi,
     tabsModel,
     notificationModel,
     imageViewerModel,
@@ -458,13 +332,11 @@ resolvedThemeId,
     onRequestClearNotifications: notificationNavigation.onRequestClearNotifications
   });
   useWorkspaceAgentCommandBus({
+    desktopApi,
     tabsModel,
     agentProjectTreeModel,
     agentPlanBoardModel
   });
-  const onOpenAgentConfigFile = useCallback((filePath: string): void => {
-    onOpenFileFromManager(filePath, undefined, { forceReloadIfOpen: true });
-  }, [onOpenFileFromManager]);
   const {
     activeFileManagerState,
     activeFileEditorState,
@@ -477,21 +349,9 @@ resolvedThemeId,
     labels,
     onOpenAgentConfigFile,
     onOpenSite: tabsModel.openPageInNewTab,
-    onProviderRouteAdjusted: (adjustment) => {
-      publishNotification(buildProviderRouteNotification(adjustment, t));
-    },
+    onProviderRouteAdjusted,
   });
-  const selectProjectDirectory = useCallback(async (): Promise<string | null> => {
-    const api = desktopApi;
-    if (api === null) {
-      return null;
-    }
-    const directories = await api.files.selectDirectories();
-    if (directories.length === 0) {
-      return null;
-    }
-    return directories[0]?.path ?? null;
-  }, [desktopApi]);
+  const selectProjectDirectory = useSelectNativeDirectory(desktopApi);
   const { requestDirectory: requestDownloadDirectory, resolveFileManagerChooser: resolveDownloadsDirectoryChooser } =
     useWorkbenchDirectoryChooser({
       fileManagerModel,
@@ -502,10 +362,6 @@ resolvedThemeId,
       selectPlaceholder: labels.fileManager.chooserSelectAnyDirectoryPlaceholder,
       selectDirectory: selectProjectDirectory
     });
-  const chooseDownloadDirectory = useCallback(
-    (): Promise<string | null> => requestDownloadDirectory(),
-    [requestDownloadDirectory]
-  );
   const settingsSurfaceProps = useWorkbenchSettingsSurfaceProps({
     labels,
     desktopApi,
@@ -518,7 +374,7 @@ resolvedThemeId,
     publishNotification,
     onOpenSoftwareStoreBuiltinApp,
     onOpenSettingsSection: openSettingsSectionFromCapability,
-    onChooseDownloadDirectory: chooseDownloadDirectory,
+    onChooseDownloadDirectory: requestDownloadDirectory,
     onOpenDocs: workbenchActions.openDocs,
     onJsReplChange: updateJsReplSetting,
     onSignedOut
@@ -547,25 +403,20 @@ resolvedThemeId,
       promptLabel: t("ai.attachFileLabel"),
       selectPlaceholder: t("ai.attachFileSelectPlaceholder")
     });
-  const resolveFileManagerChooser = useCallback(
-    (instanceId: string) =>
-      resolveProjectBindChooser(instanceId)
-      ?? resolveDownloadsDirectoryChooser(instanceId)
-      ?? resolveFileAttachChooser(instanceId),
-    [resolveDownloadsDirectoryChooser, resolveFileAttachChooser, resolveProjectBindChooser]
+  const resolveFileManagerChooser = useResolveWorkbenchFileChooser(
+    resolveProjectBindChooser,
+    resolveDownloadsDirectoryChooser,
+    resolveFileAttachChooser
   );
-  const listWorkspaceTabs = useCallback(() => tabsModel.tabs, [tabsModel.tabs]);
-  const listTerminalTabs = useCallback(
-    () => [...terminalModel.dockTabs, ...terminalModel.workspaceTabs],
-    [terminalModel.dockTabs, terminalModel.workspaceTabs]
-  );
+  const sidebarAiTabQueries = useSidebarAiTabQueries(tabsModel, terminalModel);
   const {
     onOpenAgentProjectTree,
     onOpenAgentGit,
     onOpenAgentPlanBoard,
     onOpenAgentProjectPlanManager,
     onRevealAgentProjectPath,
-    onOpenAgentSubagent
+    onOpenAgentSubagent,
+    onOpenAgentUrlInWorkbench
   } = useWorkbenchAgentAppOpeners({
     desktopApi,
     tabsModel,
@@ -573,42 +424,16 @@ resolvedThemeId,
     agentPlanBoardModel,
     agentSubagentModel
   });
-  const onOpenAgentModelSettings = useCallback((): void => {
-    setSettingsFocusRequest((current) => ({
-      categoryId: "models",
-      requestId: (current?.requestId ?? 0) + 1
-    }));
-    tabsModel.openSettingsTab();
-  }, [tabsModel]);
-  const onOpenAgentUrlInWorkbench = useCallback((request: {
-    readonly url: string;
-    readonly title?: string;
-  }): void => {
-    tabsModel.openPageInNewTab(request.url, request.title ?? request.url);
-  }, [tabsModel]);
-  const onRunTerminalCommand = useCallback((command: string): void => {
-    const trimmed = command.trim();
-    if (trimmed.length === 0) {
-      return;
-    }
-    const { tab } = terminalModel.openTabWithPlacement({
-      placement: "workspace",
-      title: trimmed,
-      mode: "command",
-      command: trimmed
-    });
-    tabsModel.openTerminalTab(tab.id, tab.title);
-  }, [tabsModel, terminalModel]);
+  const onRunTerminalCommand = useOpenTerminalCommand(tabsModel, terminalModel);
   const onOpenTerminalLiveSession = useOpenTerminalLiveSession({
     terminalModel,
     terminalWorkspaceActions
   });
-  const onFocusTerminalTabInDock = useCallback((tabId: string): void => {
-    terminalModel.setActiveTab(tabId);
-    if (!panelLayoutModel.isBottomPanelVisible) {
-      panelLayoutModel.toggleBottomPanel();
-    }
-  }, [terminalModel, panelLayoutModel]);
+  const onFocusTerminalTabInDock = useFocusTerminalTabInDock(
+    terminalModel.setActiveTab,
+    panelLayoutModel.isBottomPanelVisible,
+    panelLayoutModel.toggleBottomPanel
+  );
   const sidebarAiSurfaceProps = useWorkbenchSidebarAiSurfaceProps({
     desktopApi,
     preferences: preferencesModel.preferences,
@@ -630,10 +455,8 @@ resolvedThemeId,
     onOpenTerminalLiveSession,
     onOpenFile: onOpenFileFromManager,
     onRevealPathInWorkbench: onRevealPathInFileManager,
-    resolveActiveWorkspaceTab: () => tabsModel.activeTab,
+    ...sidebarAiTabQueries,
     onPickFileFromFileManager: requestFileAttach,
-    listWorkspaceTabs,
-    listTerminalTabs,
     getTerminalTabPanes: terminalModel.getTabPanes,
     onCloseTerminalTab: terminalWorkspaceActions.closeTerminalTabEverywhere,
     onFocusTerminalTabInDock,
@@ -648,55 +471,23 @@ resolvedThemeId,
     }
   }, [uiRuntime.interactions.workbenchDrag]);
 
-  const windowMaterialMode = desktopApi?.appMeta.windowMaterialMode ?? "opaque";
-  const materialThemeEnabled =
-    windowMaterialMode === "native"
-    && preferencesModel.preferences.windowMaterialEnabled;
-  const rootVars = useMemo(
-    () => {
-      const mergedThemeVars: WorkbenchThemeVars = { ...themeVars };
-      for (const [name, value] of Object.entries(uiRuntime.vars)) {
-        if (value !== undefined) {
-          mergedThemeVars[name as keyof WorkbenchThemeVars] = value;
-        }
-      }
-      return {
-        ...resolveMaterialThemeVars(
-          mergedThemeVars,
-          materialThemeEnabled,
-          resolvedThemeId.endsWith("-dark") ? "dark" : "light"
-        ),
-        "--lyra-ui-font-size": `${normalizeUiFontSizePx(preferencesModel.preferences.uiFontSizePx)}px`
-      };
-    },
-    [
-      materialThemeEnabled,
-      preferencesModel.preferences.uiFontSizePx,
-      resolvedThemeId,
-      themeVars,
-      uiRuntime.vars
-    ]
+  const { windowMaterialMode, materialThemeEnabled, isMac } = resolveWorkbenchWindowAppearance(
+    desktopApi, preferencesModel.preferences.windowMaterialEnabled
+  );
+  const rootVars = useWorkbenchRootThemeVars(
+    themeVars, uiRuntime.vars, materialThemeEnabled, resolvedThemeId,
+    preferencesModel.preferences.uiFontSizePx
   );
   const rootStyle = rootVars as CSSProperties;
 
-  useLayoutEffect(() => {
-    applyPanelLayoutCssVars(rootRef.current, panelLayoutModel.cssVars);
-  }, [panelLayoutModel.cssVars]);
-
-  useEffect(() => {
-    syncCssVarsToDocumentRoot(rootVars);
-    syncWindowThemeSource(desktopApi, preferencesModel.preferences.theme);
-    syncDocumentThemeTone(resolvedThemeId);
-    document.documentElement.dataset.lyraWindowMaterial = windowMaterialMode;
-    document.documentElement.dataset.lyraMaterialEnabled =
-      preferencesModel.preferences.windowMaterialEnabled ? "true" : "false";
-  }, [
+  useWorkbenchThemeSync(
     desktopApi,
     preferencesModel.preferences.theme,
-    preferencesModel.preferences.windowMaterialEnabled,
     resolvedThemeId,
-    rootVars
-  ]);
+    rootVars,
+    preferencesModel.preferences.windowMaterialEnabled,
+    windowMaterialMode
+  );
 
   useWorkbenchAppRestoration({
     activeTab,
@@ -738,6 +529,8 @@ resolvedThemeId,
       composerCitationSinkRef={composerCitationSinkRef}
       contextMenuModel={contextMenuModel}
       desktopApi={desktopApi}
+      windowMaterialMode={windowMaterialMode}
+      isMac={isMac}
       fileEditorModel={fileEditorModel}
       fileManagerModel={fileManagerModel}
       globalDialogModel={globalDialogModel}

@@ -8,6 +8,7 @@ import {
   scanInlineStyleLiterals,
   scanLegacyVisualTokenConsumers,
   scanUiImportBoundaries,
+  scanUiServiceLocatorBoundaries,
   validateGlobalPatterns,
   scanWorkbenchShellEntrypointSize,
   scanWorkbenchUiComposition,
@@ -431,5 +432,138 @@ describe("workbench UI guard", () => {
     );
     expect(violations).toHaveLength(1);
     expect(violations[0]).toContain("keep WorkbenchShell as a composition layer");
+  });
+
+  test("keeps shared renderer/ui modules independent from workbench business modules", () => {
+    const aliasViolation = scanUiImportBoundaries(
+      "apps/desktop/src/renderer/ui/components/app-status-host.tsx",
+      `import { t } from "@workbench/i18n";\nexport const demo = () => t("appStatus.operationFailed");`
+    );
+    expect(aliasViolation).toHaveLength(1);
+    expect(aliasViolation[0]).toContain("must not import from workbench business modules");
+
+    const relativeViolation = scanUiImportBoundaries(
+      "apps/desktop/src/renderer/ui/components/app-demo.tsx",
+      `import { demo } from "../../../modules/workbench/demo";\nexport const value = demo;`
+    );
+    expect(relativeViolation).toHaveLength(1);
+    expect(relativeViolation[0]).toContain("must not import from workbench business modules");
+
+    const dynamicViolation = scanUiImportBoundaries(
+      "apps/desktop/src/renderer/ui/components/app-lazy.tsx",
+      `export const load = () => import("@workbench/i18n");`
+    );
+    expect(dynamicViolation).toHaveLength(1);
+    expect(dynamicViolation[0]).toContain("must not import from workbench business modules");
+  });
+
+  test("keeps workbench service modules free of JSX and UI imports", () => {
+    const iconViolation = scanWorkbenchUiComposition(
+      "apps/desktop/src/modules/workbench/demo/service.tsx",
+      `import { Store } from "@lyra/icons";\nexport const renderIcon = () => <Store size={15} />;`
+    );
+    expect(iconViolation).toHaveLength(2);
+    expect(iconViolation[0]).toContain("must stay UI-free");
+    expect(iconViolation[1]).toContain("must not render JSX");
+
+    const uiImportViolation = scanWorkbenchUiComposition(
+      "apps/desktop/src/modules/workbench/demo/service.ts",
+      `import { AppButton } from "@renderer/ui/components";\nexport const button = AppButton;`
+    );
+    expect(uiImportViolation).toHaveLength(1);
+    expect(uiImportViolation[0]).toContain("must stay UI-free");
+
+    const registryViolation = scanWorkbenchUiComposition(
+      "apps/desktop/src/modules/workbench/workspace-apps/service.ts",
+      `import { renderFileEditorAppIcon } from "../file-editor/icon-registry";\nexport const render = renderFileEditorAppIcon;`
+    );
+    expect(registryViolation).toHaveLength(1);
+    expect(registryViolation[0]).toContain("must stay UI-free");
+  });
+
+  test("blocks non-shell UI components and transitive dependencies from shell/service, getDesktopApi, and executeWorkspaceAppCommand", () => {
+    const violations = scanUiServiceLocatorBoundaries(new Map([
+      [
+        "apps/desktop/src/modules/workbench/file-editor/surface-view.tsx",
+        `const Pane = () => import("../file-preview/preview-pane");\nexport const View = () => <div data-loader={String(Pane)} />;`
+      ],
+      [
+        "apps/desktop/src/modules/workbench/file-preview/preview-pane.tsx",
+        `import { useHtmlPreview } from "./use-html-preview";\nexport const PreviewPane = () => <div>{useHtmlPreview()}</div>;`
+      ],
+      [
+        "apps/desktop/src/modules/workbench/file-preview/use-html-preview.ts",
+        `import { detect } from "./detect-html-preview";\nexport const useHtmlPreview = () => detect();`
+      ],
+      [
+        "apps/desktop/src/modules/workbench/file-preview/detect-html-preview.ts",
+        `import { getDesktopApi } from "../shell/service";\nexport const detect = () => getDesktopApi();`
+      ],
+      [
+        "apps/desktop/src/modules/workbench/software-store/view.tsx",
+        `import { useStore } from "./use-store";\nexport const StoreView = () => <div>{useStore()}</div>;`
+      ],
+      [
+        "apps/desktop/src/modules/workbench/software-store/use-store.ts",
+        `import { executeWorkspaceAppCommand as runCmd } from "../workspace-apps";\nexport const useStore = () => runCmd("demo", {});`
+      ],
+      [
+        "apps/desktop/src/modules/workbench/workspace-apps/index.ts",
+        `export { renderWorkspaceAppIcon } from "./icon-registry";\nexport { executeWorkspaceAppCommand } from "./registry";`
+      ],
+      [
+        "apps/desktop/src/modules/workbench/workspace-apps/icon-registry.tsx",
+        `export const renderWorkspaceAppIcon = () => <span />;`
+      ],
+      [
+        "apps/desktop/src/modules/workbench/workspace-apps/registry.ts",
+        `export const executeWorkspaceAppCommand = async (_id: string, _input: unknown) => null;`
+      ],
+      [
+        "apps/desktop/src/modules/workbench/browser-tabs/tab-strip-view.tsx",
+        `import { renderWorkspaceAppIcon } from "../workspace-apps";\nexport const TabStrip = () => <div>{renderWorkspaceAppIcon()}</div>;`
+      ],
+      [
+        "apps/desktop/src/modules/workbench/shell/workbench-chrome-ui.tsx",
+        `import { executeWorkspaceAppCommand } from "../workspace-apps";\nexport const Slot = () => <div onClick={() => void executeWorkspaceAppCommand("bad", {})} />;`
+      ],
+      [
+        "apps/desktop/src/modules/workbench/shell/index.tsx",
+        `import { LOGO_URL } from "./service";\nimport { executeWorkspaceAppCommand } from "../workspace-apps";\nexport const Shell = () => <div data-logo={LOGO_URL} onClick={() => void executeWorkspaceAppCommand("ok", {})} />;`
+      ],
+      [
+        "apps/desktop/src/modules/workbench/shell/workbench-shell-stage.tsx",
+        `import { executeWorkspaceAppCommand } from "../workspace-apps";\nexport const Stage = () => <div onClick={() => void executeWorkspaceAppCommand("ok", {})} />;`
+      ],
+      [
+        "apps/desktop/src/renderer/main.tsx",
+        `export const loadShell = () => import("@workbench/shell");`
+      ]
+    ]));
+
+    expect(violations.some((v) =>
+      v.startsWith("apps/desktop/src/modules/workbench/file-editor/surface-view.tsx:")
+      && v.includes("shell/service")
+    )).toBe(true);
+    expect(violations.some((v) =>
+      v.startsWith("apps/desktop/src/modules/workbench/file-editor/surface-view.tsx:")
+      && v.includes("getDesktopApi")
+    )).toBe(true);
+    expect(violations.some((v) =>
+      v.startsWith("apps/desktop/src/modules/workbench/file-preview/preview-pane.tsx:")
+      && v.includes("shell/service")
+    )).toBe(true);
+    expect(violations.some((v) =>
+      v.startsWith("apps/desktop/src/modules/workbench/software-store/view.tsx:")
+      && v.includes("executeWorkspaceAppCommand")
+    )).toBe(true);
+    expect(violations.some((v) =>
+      v.startsWith("apps/desktop/src/modules/workbench/shell/workbench-chrome-ui.tsx:")
+      && v.includes("executeWorkspaceAppCommand")
+    )).toBe(true);
+    expect(violations.some((v) => v.includes("tab-strip-view.tsx"))).toBe(false);
+    expect(violations.some((v) => v.includes("shell/index.tsx"))).toBe(false);
+    expect(violations.some((v) => v.includes("shell/workbench-shell-stage.tsx"))).toBe(false);
+    expect(violations.some((v) => v.includes("renderer/main.tsx"))).toBe(false);
   });
 });

@@ -163,5 +163,18 @@ export const readImageAttachmentsFromClipboardData = async (
   clipboardData: DataTransfer
 ): Promise<readonly AgentImageAttachment[]> => readImageAttachmentsFromDataTransfer(clipboardData);
 
+export const handleClipboardImageAttachments = (
+  clipboardData: DataTransfer,
+  onAccepted?: (attachments: readonly AgentImageAttachment[]) => void
+): boolean => {
+  if (!Array.from(clipboardData.items).some((item) => item.type.startsWith("image/"))) return false;
+  if (onAccepted !== undefined) {
+    void readImageAttachmentsFromClipboardData(clipboardData).then((attachments) => {
+      if (attachments.length > 0) onAccepted(attachments);
+    });
+  }
+  return true;
+};
+
 export const isLikelyScreenshotFilename = (fileName: string): boolean =>
   /^(screen(?: |-)?shot|screenshot|截屏|屏幕快照|屏幕截图)/i.test(fileName);

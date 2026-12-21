@@ -1,9 +1,12 @@
 import { WORKBENCH_CONFIG } from "../config";
 import type { I18nKey } from "../i18n";
-import type { WorkbenchPreferences } from "../preferences";
+import { useWorkbenchPreferencesModel, type WorkbenchPreferences } from "../preferences";
 import type { WorkspaceTabsConfig } from "../workspace-tabs";
 
 type WorkbenchTranslator = (key: I18nKey) => string;
+
+export const useWorkbenchShellPreferences = () =>
+  useWorkbenchPreferencesModel(createInitialWorkbenchPreferences());
 
 export const createInitialWorkbenchPreferences = (): WorkbenchPreferences => ({
   locale: WORKBENCH_CONFIG.locale,

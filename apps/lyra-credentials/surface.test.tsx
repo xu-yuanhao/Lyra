@@ -4,25 +4,34 @@ import { isValidElement, type ReactElement, type ReactNode } from "react";
 
 import { enUS } from "./src/l10n/en-US.ts";
 import { CredentialsEmbeddedChrome } from "./src/surface.tsx";
-import type { CredentialSession, CredentialsSection, StoredCredential } from "./src/types.ts";
+import type { CredentialsSection } from "./src/types.ts";
+type ViewProps = Parameters<typeof CredentialsEmbeddedChrome>[0];
+const noop = () => undefined;
 
-const session: CredentialSession = {
+const session: ViewProps["sessions"][number] = {
   id: "session-1",
-  origin: "https://example.com",
   hostname: "example.com",
-  authMethod: { kind: "password", label: "Password", source: "observed" },
-  authMethodSource: "observed",
-  lastSeenAt: "2026-07-31T00:00:00.000Z"
+  methodKind: "password",
+  faviconUrl: undefined,
+  timeLabel: "",
+  logoutDisabled: false,
+  onOpenSite: noop,
+  onLogout: noop
 };
 
-const credential: StoredCredential = {
+const credential: ViewProps["credentials"][number] = {
   id: "credential-1",
-  origin: "https://example.com",
   hostname: "example.com",
-  username: "pete@example.com",
-  authMethod: { kind: "password", label: "Password", source: "observed" },
-  passwordAvailable: true,
-  updatedAt: "2026-07-31T00:00:00.000Z"
+  methodKind: "password",
+  faviconUrl: undefined,
+  timeLabel: "",
+  fillDisabled: false,
+  copyDisabled: false,
+  deleteDisabled: false,
+  onOpenSite: noop,
+  onFill: noop,
+  onCopy: noop,
+  onDelete: noop
 };
 
 const walk = (node: ReactNode, visit: (element: ReactElement) => void): void => {
@@ -47,20 +56,13 @@ const inspect = (
 ): { readonly classes: string; readonly text: string; readonly labels: string } => {
   const tree = CredentialsEmbeddedChrome({
     labels: enUS,
-    locale: "en-US",
     section,
     sessions: [session],
     reviewSessions: [session],
     credentials: [credential],
     query: "",
     error: null,
-    busyKey: null,
-    onQueryChange: () => undefined,
-    onOpenSite: () => undefined,
-    onLogoutSite: () => undefined,
-    onFillCredential: () => undefined,
-    onCopyCredential: () => undefined,
-    onDeleteCredential: () => undefined
+    onQueryChange: noop
   });
   const classes: string[] = [];
   const text: string[] = [];
@@ -119,20 +121,13 @@ test("each section renders only its own list", () => {
 test("an empty section renders the shared empty state", () => {
   const tree = CredentialsEmbeddedChrome({
     labels: enUS,
-    locale: "en-US",
     section: "credentials",
     sessions: [],
     reviewSessions: [],
     credentials: [],
     query: "",
     error: null,
-    busyKey: null,
-    onQueryChange: () => undefined,
-    onOpenSite: () => undefined,
-    onLogoutSite: () => undefined,
-    onFillCredential: () => undefined,
-    onCopyCredential: () => undefined,
-    onDeleteCredential: () => undefined
+    onQueryChange: noop
   });
   const classes: string[] = [];
   const text: string[] = [];

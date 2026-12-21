@@ -5,6 +5,7 @@ import type { SessionMeta, ToolCall, ToolGroup } from "../../core/types";
 import { createDataProviderValue } from "../../data/createDataProviderValue";
 import { DataContextProvider } from "../../data/DataProvider";
 import { ToolGroupBlock } from "./ToolGroup";
+import { resolveArtifactMedia } from "./artifact-preview-model";
 
 const session: SessionMeta = {
   id: "session-1",
@@ -25,6 +26,20 @@ const agentCall: ToolCall = {
   subagentId: "worker-1",
   details: { type: "text", body: "Worker report" }
 };
+
+test("artifact preview only exposes local media sources", () => {
+  const media = resolveArtifactMedia({
+    ...agentCall,
+    artifactTargets: [
+      { kind: "url", label: "Remote", value: "https://example.test/image.png", mediaType: "image/png" },
+      { kind: "file", label: "Local", value: "/tmp/image.png", mediaType: "image/png" }
+    ]
+  });
+
+  expect(media.map(({ source }) => source)).toEqual([
+    "lyra-file://preview?path=%2Ftmp%2Fimage.png&contentType=image%2Fpng"
+  ]);
+});
 
 const group: ToolGroup = {
   id: "group-1",

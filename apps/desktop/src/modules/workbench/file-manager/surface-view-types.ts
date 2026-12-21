@@ -14,7 +14,6 @@ import type { FileManagerSurfaceRenderModel } from "./surface-model";
 import type {
   FileManagerCreateDraftKind,
   FileManagerPresentationMode,
-  FileManagerSelectionMode,
   FileManagerSurfaceLabels
 } from "./types";
 
@@ -63,11 +62,15 @@ export type FileManagerSurfaceActions = {
     anchorX: number,
     anchorY: number
   ) => void;
-  readonly onContentContextMenu: (anchorX: number, anchorY: number) => void;
+  readonly onContentContextMenu?: (anchorX: number, anchorY: number) => void;
   readonly onDraftValueChange: (value: string) => void;
   readonly onCommitCreateDraft: () => void;
   readonly onCancelCreateDraft: () => void;
-  readonly onSelectEntry: (entryId: string, mode?: FileManagerSelectionMode) => void;
+  readonly onSelectEntry: (entryId: string, modifiers: {
+    readonly shiftKey: boolean;
+    readonly metaKey: boolean;
+    readonly ctrlKey: boolean;
+  }) => void;
   readonly onOpenEntry: (entry: FileManagerEntry) => void;
   readonly onEntryContextMenu: (
     entryId: string,

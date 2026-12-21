@@ -1,15 +1,12 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-
 import { AppEmptyState, AppLoadingState } from "@renderer/ui/components";
 import { t } from "@workbench/i18n";
 import { LyraMarkdown } from "../ai-panel/lyra-agents/features/rich-text/LyraMarkdown";
-import {
-  detectHtmlPreviewPlan,
-  fileExists,
-  startHtmlPreviewCommand,
-  type HtmlPreviewPlan
-} from "./detect-html-preview";
-import { filePreviewUrl, type FilePreviewKind } from "./kinds";
+import type { FilePreviewHost } from "./detect-html-preview";
+import { useHtmlPreview } from "./use-html-preview";
+import type { FilePreviewKind } from "./kinds";
+
+import { useImageFilePreview } from "./use-image-file-preview";
+import { usePaperPreview } from "./use-paper-preview";
 
 const mermaidDocument = (content: string): string => {
   const trimmed = content.trim();
@@ -36,44 +33,23 @@ const MarkdownPreview = ({
 
 const HtmlPreview = ({
   filePath,
-  content
+  content,
+  host
 }: {
   readonly filePath: string;
   readonly content: string;
+  readonly host?: FilePreviewHost | undefined;
 }) => {
-  const [plan, setPlan] = useState<HtmlPreviewPlan | null>(null);
-  const [frameUrl, setFrameUrl] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    setPlan(null);
-    setFrameUrl(null);
-    void detectHtmlPreviewPlan(filePath).then((next) => {
-      if (cancelled) {
-        return;
-      }
-      setPlan(next);
-      if (next.kind === "command") {
-        void startHtmlPreviewCommand(next);
-        setFrameUrl(next.url);
-        return;
-      }
-      setFrameUrl(null);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [filePath]);
-
-  if (plan === null) {
+  const preview = useHtmlPreview(filePath, host);
+  if (preview.kind === "loading") {
     return <AppLoadingState title={t("editor.viewPreview")} />;
   }
-  if (plan.kind === "command" && frameUrl !== null) {
+  if (preview.kind === "frame") {
     return (
       <iframe
         className="lyra-file-preview-frame"
         title={t("editor.viewPreview")}
-        src={frameUrl}
+        src={preview.url}
       />
     );
   }
@@ -87,20 +63,11 @@ const HtmlPreview = ({
   );
 };
 
-const siblingWithExtension = (filePath: string, extension: string): string => {
-  const slash = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
-  const dot = filePath.lastIndexOf(".");
-  if (dot <= slash) {
-    return `${filePath}.${extension}`;
-  }
-  return `${filePath.slice(0, dot)}.${extension}`;
-};
-
-const PdfFrame = ({ filePath }: { readonly filePath: string }) => (
+const PdfFrame = ({ src }: { readonly src: string }) => (
   <iframe
     className="lyra-file-preview-frame"
     title={t("editor.viewPreview")}
-    src={`lyra-file://preview?path=${encodeURIComponent(filePath)}`}
+    src={src}
   />
 );
 
@@ -111,83 +78,7 @@ const ImageFilePreview = ({
   readonly filePath: string;
   readonly contentType?: string;
 }) => {
-  const stageRef = useRef<HTMLDivElement | null>(null);
-  const viewRef = useRef({ zoom: 1, offsetX: 0, offsetY: 0 });
-  const dragRef = useRef<{
-    readonly x: number;
-    readonly y: number;
-    readonly offsetX: number;
-    readonly offsetY: number;
-  } | null>(null);
-  const [view, setView] = useState(viewRef.current);
-  const src = filePreviewUrl(filePath, contentType);
-
-  useEffect(() => {
-    viewRef.current = { zoom: 1, offsetX: 0, offsetY: 0 };
-    setView(viewRef.current);
-  }, [filePath]);
-
-  useEffect(() => {
-    const stage = stageRef.current;
-    if (stage === null) {
-      return undefined;
-    }
-    const handleWheel = (event: WheelEvent): void => {
-      const current = viewRef.current;
-      event.preventDefault();
-      event.stopPropagation();
-      const nextZoom = Math.max(
-        0.02,
-        Math.min(64, current.zoom * Math.exp(Math.max(-120, Math.min(120, -event.deltaY)) * 0.002))
-      );
-      const factor = nextZoom / current.zoom;
-      const rect = stage.getBoundingClientRect();
-      const anchorX = event.clientX - rect.left - rect.width / 2;
-      const anchorY = event.clientY - rect.top - rect.height / 2;
-      const next = {
-        zoom: nextZoom,
-        offsetX: anchorX - (anchorX - current.offsetX) * factor,
-        offsetY: anchorY - (anchorY - current.offsetY) * factor
-      };
-      viewRef.current = next;
-      setView(next);
-    };
-    stage.addEventListener("wheel", handleWheel, { passive: false });
-    return () => {
-      stage.removeEventListener("wheel", handleWheel);
-    };
-  }, [filePath]);
-
-  const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
-    if (event.button !== 0) {
-      return;
-    }
-    event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
-    dragRef.current = {
-      x: event.clientX,
-      y: event.clientY,
-      offsetX: viewRef.current.offsetX,
-      offsetY: viewRef.current.offsetY
-    };
-  };
-  const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>): void => {
-    const start = dragRef.current;
-    if (start === null) {
-      return;
-    }
-    event.preventDefault();
-    const next = {
-      ...viewRef.current,
-      offsetX: start.offsetX + event.clientX - start.x,
-      offsetY: start.offsetY + event.clientY - start.y
-    };
-    viewRef.current = next;
-    setView(next);
-  };
-  const onPointerEnd = (): void => {
-    dragRef.current = null;
-  };
+  const { stageRef, view, src, onPointerDown, onPointerMove, onPointerEnd } = useImageFilePreview(filePath, contentType);
 
   return (
     <div
@@ -214,44 +105,19 @@ const ImageFilePreview = ({
 const PaperPreview = ({
   filePath,
   content,
-  kindExtension
+  host
 }: {
   readonly filePath: string;
   readonly content: string;
-  readonly kindExtension: string;
+  readonly host?: FilePreviewHost | undefined;
 }) => {
-  const [compiledPdfPath, setCompiledPdfPath] = useState<string | null>(null);
-  const [resolved, setResolved] = useState(kindExtension === "pdf");
+  const preview = usePaperPreview(filePath, host);
 
-  useEffect(() => {
-    if (kindExtension === "pdf") {
-      setCompiledPdfPath(filePath);
-      setResolved(true);
-      return;
-    }
-    let cancelled = false;
-    const candidate = siblingWithExtension(filePath, "pdf");
-    setResolved(false);
-    void fileExists(candidate).then((exists) => {
-      if (cancelled) {
-        return;
-      }
-      setCompiledPdfPath(exists ? candidate : null);
-      setResolved(true);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [filePath, kindExtension]);
-
-  if (kindExtension === "pdf") {
-    return <PdfFrame filePath={filePath} />;
-  }
-  if (resolved === false) {
+  if (preview.kind === "loading") {
     return <AppLoadingState title={t("editor.viewPreview")} />;
   }
-  if (compiledPdfPath !== null) {
-    return <PdfFrame filePath={compiledPdfPath} />;
+  if (preview.kind === "pdf") {
+    return <PdfFrame src={preview.url} />;
   }
   return <MarkdownPreview content={content} documentKey={filePath} />;
 };
@@ -259,11 +125,13 @@ const PaperPreview = ({
 export const FilePreviewPane = ({
   kind,
   filePath,
-  content
+  content,
+  host
 }: {
   readonly kind: FilePreviewKind;
   readonly filePath: string;
   readonly content: string;
+  readonly host?: FilePreviewHost | undefined;
 }) => {
   if (kind === "svg") {
     return <ImageFilePreview filePath={filePath} contentType="image/svg+xml" />;
@@ -272,15 +140,14 @@ export const FilePreviewPane = ({
     return <ImageFilePreview filePath={filePath} />;
   }
   if (kind === "html") {
-    return <HtmlPreview filePath={filePath} content={content} />;
+    return <HtmlPreview filePath={filePath} content={content} host={host} />;
   }
   if (kind === "paper") {
-    const extension = filePath.toLowerCase().endsWith(".pdf") ? "pdf" : "tex";
     return (
       <PaperPreview
         filePath={filePath}
         content={content}
-        kindExtension={extension}
+        host={host}
       />
     );
   }

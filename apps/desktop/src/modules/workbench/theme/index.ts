@@ -10,7 +10,10 @@ export {
   resolveMaterialThemeVars,
   resolveWorkbenchNativeThemeSource,
   resolveThemeVars,
-  resolveWorkbenchThemeId
+  resolveWorkbenchThemeId,
+  syncCssVarsToDocumentRoot,
+  syncDocumentThemeTone,
+  syncWindowThemeSource
 } from "./service";
 export {
   DEFAULT_UI_FONT_SIZE_PX,

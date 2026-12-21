@@ -32,6 +32,7 @@ type UseWorkbenchFileActionsParams = {
 
 export type WorkbenchFileActions = {
   readonly onOpenFileFromManager: WorkbenchOpenFileFromManager;
+  readonly onOpenAgentConfigFile: (filePath: string) => void;
   readonly onRevealPathInFileManager: (filePath: string) => Promise<void>;
   readonly openDirectoryFromNavigation: (path: string) => Promise<void>;
 };
@@ -287,6 +288,9 @@ export const useWorkbenchFileActions = ({
   return useMemo(
     () => ({
       onOpenFileFromManager,
+      onOpenAgentConfigFile: (filePath: string): void => {
+        onOpenFileFromManager(filePath, undefined, { forceReloadIfOpen: true });
+      },
       onRevealPathInFileManager,
       openDirectoryFromNavigation
     }),

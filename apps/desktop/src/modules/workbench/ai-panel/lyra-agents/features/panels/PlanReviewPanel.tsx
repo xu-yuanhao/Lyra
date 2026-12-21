@@ -5,6 +5,7 @@ import type {
 } from "../../../../../../shared/agent";
 import { AppButton } from "@renderer/ui/components";
 import { t } from "@workbench/i18n";
+import { createPlanReviewModel } from "./plan-review-model";
 
 export function PlanReviewPanel({
   plan,
@@ -15,14 +16,26 @@ export function PlanReviewPanel({
   onReview: (plan: AgentPlanSnapshot) => void | Promise<void>;
   onRespond: (action: AgentPlanReviewRespondAction, feedback?: string | null) => void | Promise<void>;
 }) {
-  if (plan === null || plan.phase !== "reviewing") return null;
+  const model = createPlanReviewModel(plan);
+  if (model === null) return null;
+  return <PlanReviewView
+    title={model.plan.title}
+    summary={model.summary || t("planReview.ready")}
+    primaryLabel={t(model.primaryLabelKey)}
+    onReview={() => onReview(model.plan)}
+    onSetAside={() => onRespond("set_aside")}
+    onPrimary={() => onRespond(model.primaryAction)}
+  />;
+}
 
-  const summary = plan.review.summary?.trim() || plan.reason?.trim() || t("planReview.ready");
-  const primaryAction: AgentPlanReviewRespondAction =
-    plan.review.status === "changed" ? "request_revision" : "approve";
-  const primaryLabel =
-    plan.review.status === "changed" ? t("planReview.revise") : t("planReview.approve");
-
+function PlanReviewView({ title, summary, primaryLabel, onReview, onSetAside, onPrimary }: {
+  readonly title: string;
+  readonly summary: string;
+  readonly primaryLabel: string;
+  readonly onReview: () => void | Promise<void>;
+  readonly onSetAside: () => void | Promise<void>;
+  readonly onPrimary: () => void | Promise<void>;
+}) {
   return (
     <div className="lyra-agents-decision-panel lyra-agents-plan-review-panel">
       <div className="lyra-agents-decision-header">
@@ -30,7 +43,7 @@ export function PlanReviewPanel({
           <BookText size={14} strokeWidth={2} />
         </span>
         <div className="lyra-agents-decision-title-block">
-          <p className="lyra-agents-decision-question">{plan.title}</p>
+          <p className="lyra-agents-decision-question">{title}</p>
           <p className="lyra-agents-decision-detail">{summary}</p>
         </div>
       </div>
@@ -40,7 +53,7 @@ export function PlanReviewPanel({
           size="sm"
           type="button"
           className="lyra-agents-plan-review-btn"
-          onClick={() => { void onReview(plan); }}
+          onClick={() => { void onReview(); }}
         >
           <Eye size={13} strokeWidth={2.1} />
           {t("planReview.review")}
@@ -50,7 +63,7 @@ export function PlanReviewPanel({
           size="sm"
           type="button"
           className="lyra-agents-plan-review-btn lyra-agents-plan-review-btn-set-aside"
-          onClick={() => { void onRespond("set_aside"); }}
+          onClick={() => { void onSetAside(); }}
         >
           <Archive size={13} strokeWidth={2.1} />
           {t("planReview.setAside")}
@@ -60,7 +73,7 @@ export function PlanReviewPanel({
           size="sm"
           type="button"
           className="lyra-agents-plan-review-btn lyra-agents-plan-review-btn-approve"
-          onClick={() => { void onRespond(primaryAction); }}
+          onClick={() => { void onPrimary(); }}
         >
           <Check size={13} strokeWidth={2.1} />
           {primaryLabel}

@@ -33,6 +33,9 @@ fn supervise_exec(own_socket: &Path) {
                 .arg(&exec_socket)
                 .env_remove("LYRA_EXEC_SOCKET")
                 .env("LYRA_HOST_ROLE", "exec")
+                // Tether the exec child to this agent host: when the agent
+                // host dies, the supervised exec must not linger either.
+                .env("LYRA_DAEMON_HOST_PID", std::process::id().to_string())
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::inherit());

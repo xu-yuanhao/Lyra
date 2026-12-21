@@ -1,10 +1,24 @@
 import { useMemo } from "react";
-import { useContextUsage } from "../../hooks/use-context-usage";
+import type { LyraDesktopApi } from "../../../../../../shared/desktop-bridge";
+import { useContextUsage, type ContextUsageStatus } from "../../hooks/use-context-usage";
 import { RING_CIRCUMFERENCE, RING_RADIUS, ringColorClass, ringDashOffset } from "./context-ring-logic";
 
-export const ContextRing = (): React.ReactElement | null => {
-  const { rate, status } = useContextUsage();
+export const ContextRing = ({
+  desktopApi = null
+}: {
+  readonly desktopApi?: LyraDesktopApi | null;
+}): React.ReactElement | null => {
+  const { rate, status } = useContextUsage(desktopApi);
+  return <ContextRingView rate={rate} status={status} />;
+};
 
+const ContextRingView = ({
+  rate,
+  status
+}: {
+  readonly rate: number;
+  readonly status: ContextUsageStatus;
+}): React.ReactElement => {
   const dashOffset = useMemo(
     () => ringDashOffset(rate),
     [rate]

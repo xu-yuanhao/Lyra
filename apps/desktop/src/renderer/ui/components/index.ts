@@ -79,9 +79,11 @@ export { AppSettingsSection, type AppSettingsSectionProps } from "./app-settings
 export { AppStatusMessage, type AppStatusMessageProps, type AppStatusMessageTone } from "./app-status-message";
 export {
   AppStatusProvider,
-  isIgnoredWorkbenchWindowError,
   reportWorkbenchError,
-  reportWorkbenchStatus
+  reportWorkbenchStatus,
+  type AppStatusProviderProps,
+  type AppStatusText,
+  type AppStatusWindowErrorEvent
 } from "./app-status-host";
 export { AppSurfaceHeader, type AppSurfaceHeaderProps } from "./app-surface-header";
 export { AppSwitch, type AppSwitchProps } from "./app-switch";

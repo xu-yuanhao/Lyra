@@ -35,6 +35,8 @@ test("Files chrome keeps the Classic class tree and nested Downloads slot", () =
     error: null,
     createKind: null,
     createName: "",
+    sidebarLocations: [],
+    canCreate: false,
     destructiveAction: null,
     currentFavorite: false,
     state: {
@@ -100,6 +102,8 @@ test("nested Downloads slot id stays in the Core identifier alphabet", () => {
     error: null,
     createKind: null,
     createName: "",
+    sidebarLocations: [],
+    canCreate: false,
     destructiveAction: null,
     currentFavorite: false,
     state: {

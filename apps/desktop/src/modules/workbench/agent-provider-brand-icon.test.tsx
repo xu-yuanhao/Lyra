@@ -2,14 +2,16 @@ import { render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { AgentProviderBrandIcon } from "./agent-provider-brand-icon";
+import { ProviderIconResolverProvider } from "./use-provider-site-icon";
 
-const resolveProviderIconMock = vi.hoisted(() => vi.fn());
+const resolveProviderIconMock = vi.fn();
 
-vi.mock("./shell/service", () => ({
-  getDesktopApi: () => ({
-    agent: { resolveProviderIcon: resolveProviderIconMock }
-  })
-}));
+const renderWithResolver = (ui: React.ReactElement) =>
+  render(
+    <ProviderIconResolverProvider value={resolveProviderIconMock}>
+      {ui}
+    </ProviderIconResolverProvider>
+  );
 
 afterEach(() => {
   resolveProviderIconMock.mockReset();
@@ -17,7 +19,7 @@ afterEach(() => {
 
 describe("AgentProviderBrandIcon", () => {
   test("marks dark mono brand colors so theme CSS can invert them", () => {
-    const { container } = render(<AgentProviderBrandIcon provider="openai" label="GPT" />);
+    const { container } = renderWithResolver(<AgentProviderBrandIcon provider="openai" label="GPT" />);
     const icon = container.querySelector(".lyra-agent-provider-brand-icon");
     const svg = icon?.querySelector("svg");
 
@@ -26,7 +28,7 @@ describe("AgentProviderBrandIcon", () => {
   });
 
   test("marks light mono brand colors so theme CSS can invert them", () => {
-    const { container } = render(<AgentProviderBrandIcon provider="xai" label="Grok" />);
+    const { container } = renderWithResolver(<AgentProviderBrandIcon provider="xai" label="Grok" />);
     const icon = container.querySelector(".lyra-agent-provider-brand-icon");
     const svg = icon?.querySelector("svg");
 
@@ -35,7 +37,7 @@ describe("AgentProviderBrandIcon", () => {
   });
 
   test("uses the bundled official OpenCode mark instead of resolving a site icon", () => {
-    const { container } = render(
+    const { container } = renderWithResolver(
       <AgentProviderBrandIcon
         baseUrl="https://opencode.ai/zen/v1"
         providerId="opencode_zen"
@@ -53,7 +55,7 @@ describe("AgentProviderBrandIcon", () => {
     resolveProviderIconMock.mockResolvedValue({
       iconUrl: "lyra-file://preview?path=%2Fx&contentType=image/png"
     });
-    const { container } = render(
+    const { container } = renderWithResolver(
       <AgentProviderBrandIcon
         baseUrl="https://api.example.com/v1"
         providerId="custom_endpoint"
@@ -79,7 +81,7 @@ describe("AgentProviderBrandIcon", () => {
     resolveProviderIconMock.mockResolvedValue({
       iconUrl: "lyra-file://preview?path=%2Fmcp.ico&contentType=image/x-icon"
     });
-    const { container } = render(
+    const { container } = renderWithResolver(
       <AgentProviderBrandIcon
         baseUrl="https://mcp.example.com/sse"
         providerId="remote-tools"
@@ -104,7 +106,7 @@ describe("AgentProviderBrandIcon", () => {
   });
 
   test("does not probe a site icon for a stdio-style MCP server", () => {
-    const { container } = render(
+    const { container } = renderWithResolver(
       <AgentProviderBrandIcon
         baseUrl={null}
         providerId="local-tools"
@@ -121,7 +123,7 @@ describe("AgentProviderBrandIcon", () => {
 
   test("falls back to a model brand when the custom provider icon cannot be resolved", async () => {
     resolveProviderIconMock.mockResolvedValue({ iconUrl: null });
-    const { container } = render(
+    const { container } = renderWithResolver(
       <AgentProviderBrandIcon
         baseUrl="https://api.example.com/v1"
         providerId="custom_endpoint"
@@ -144,7 +146,7 @@ describe("AgentProviderBrandIcon", () => {
 
   test("falls back to initials when neither site nor model brand can be resolved", async () => {
     resolveProviderIconMock.mockResolvedValue({ iconUrl: null });
-    const { container } = render(
+    const { container } = renderWithResolver(
       <AgentProviderBrandIcon
         baseUrl="http://23.95.18.10:22217/v1"
         providerId="custom_endpoint"

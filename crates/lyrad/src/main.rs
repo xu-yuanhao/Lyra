@@ -154,6 +154,17 @@ fn main() {
         std::process::exit(code);
     }
 
+    // Tether the daemon to the process that spawned it. The spawner passes
+    // its pid in LYRA_DAEMON_HOST_PID (set by the desktop's runtime client
+    // for the Electron/utility layer, and by the agent host for the exec
+    // child it supervises). Without this, a crashed or force-killed spawner
+    // left role daemons holding the runtime pipes and locks for hours; on
+    // Windows nothing else ends this process when its host dies.
+    #[cfg(any(unix, windows))]
+    {
+        let _ = lyra_process_lifecycle_core::tether_daemon_to_host_from_env();
+    }
+
     // Bind the daemon's life to its spawner (the Electron main process) before
     // entering the accept loop. Without this, a frozen or force-killed desktop
     // left lyrad — and every PTY session it hosted — running for hours; the

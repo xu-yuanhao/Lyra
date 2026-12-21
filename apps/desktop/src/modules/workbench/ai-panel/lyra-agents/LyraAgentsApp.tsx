@@ -1,4 +1,5 @@
-import { type ReactNode, useEffect, useState } from "react";
+import { createDismissScreenshotPreview } from "./features/chat/screenshot-preview-actions";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 
 import { APP_CONFIG } from "./core/config";
 import type { LyraDesktopApi } from "../../../../shared/desktop-bridge";
@@ -10,6 +11,7 @@ import {
 } from "./data/DataProvider";
 import { Header } from "./features/header";
 import { PillsRail } from "./features/pills";
+import { summarizeDiffFiles } from "./features/pills/diff-summary";
 import { ChatView } from "./features/chat";
 import { AiPanelDragAttachSurface } from "./features/chat/AiPanelDragAttachSurface";
 import { DebugPanel } from "./features/debug";
@@ -29,17 +31,22 @@ export function LyraAgentsShell({
 }: LyraAgentsShellProps) {
   const [showDecisions, setShowDecisions] = useState(true);
   const [showPermission, setShowPermission] = useState(true);
-  const { isMock } = useData();
+  const { isMock, diffFiles } = useData();
 
   useEffect(() => {
     assertUsingRealData(isMock);
     document.title = APP_CONFIG.name;
   }, [isMock]);
 
+  const onDismissScreenshotPreview = useMemo(
+    () => createDismissScreenshotPreview(desktopApi),
+    [desktopApi]
+  );
+
   return (
-    <AiPanelDragAttachSurface>
+    <AiPanelDragAttachSurface onDismissScreenshotPreview={onDismissScreenshotPreview}>
       {headerSlot ?? (showHeader ? <Header /> : null)}
-      <PillsRail />
+      <PillsRail summary={summarizeDiffFiles(diffFiles)} />
       <ChatView
         showDecisions={showDecisions}
         showPermission={showPermission}

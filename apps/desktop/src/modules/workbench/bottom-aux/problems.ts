@@ -159,6 +159,8 @@ export const collectBoundProjectRoots = (
 
 const EMPTY_PROBLEMS: readonly LspDiagnostic[] = Object.freeze([]);
 
+const PROBLEM_PATH_COLLATOR = new Intl.Collator(undefined);
+
 const flattenWorkspaceProblems = (
   byFile: ReadonlyMap<string, readonly LspDiagnostic[]>
 ): readonly LspDiagnostic[] => {
@@ -166,7 +168,7 @@ const flattenWorkspaceProblems = (
     if (left.severity !== right.severity) {
       return left.severity - right.severity;
     }
-    const byPath = left.filePath.localeCompare(right.filePath);
+    const byPath = PROBLEM_PATH_COLLATOR.compare(left.filePath, right.filePath);
     if (byPath !== 0) {
       return byPath;
     }

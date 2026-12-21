@@ -26,7 +26,9 @@ export type FileManagerFileActionsController = {
   readonly cancelCreateDraft: (instanceId: string) => void;
   readonly commitCreateDraft: (instanceId: string) => Promise<void>;
   readonly moveSelectionToTrash: (instanceId: string) => Promise<void>;
+  readonly movePathsToTrash: (instanceId: string, paths: readonly string[]) => Promise<void>;
   readonly restoreSelectionFromTrash: (instanceId: string) => Promise<void>;
+  readonly restoreTrashEntry: (instanceId: string, entryId: string) => Promise<void>;
   readonly emptyTrash: (instanceId: string) => Promise<void>;
   readonly ejectDisk: (instanceId: string, disk: FileManagerDisk) => Promise<void>;
   readonly ejectDevice: (instanceId: string, device: FileManagerDevice) => Promise<void>;
@@ -178,27 +180,29 @@ export const useFileManagerFileActionsController = ({
     await loadDirectory(instanceId, state.currentLocation.path, false);
   }, [desktopApi, loadDirectory, statesRef]);
 
+  const movePathsToTrash = useCallback(async (instanceId: string, paths: readonly string[]) => {
+    if (desktopApi === null || paths.length === 0) return;
+    await desktopApi.files.moveToTrash({ paths });
+    await refresh(instanceId);
+  }, [desktopApi, refresh]);
+
   const moveSelectionToTrash = useCallback(async (instanceId: string) => {
     const state = statesRef.current[instanceId];
     const targets = state === undefined ? [] : findSelectedEntries(state);
-    if (desktopApi === null || targets.length === 0) {
-      return;
-    }
+    await movePathsToTrash(instanceId, targets.map((target) => target.path));
+  }, [movePathsToTrash, statesRef]);
 
-    await desktopApi.files.moveToTrash({ paths: targets.map((target) => target.path) });
-    await refresh(instanceId);
-  }, [desktopApi, refresh, statesRef]);
+  const restoreTrashEntry = useCallback(async (instanceId: string, entryId: string) => {
+    if (desktopApi === null) return;
+    await desktopApi.files.restoreFromTrash({ itemIds: [entryId] });
+    await loadTrash(instanceId, false);
+  }, [desktopApi, loadTrash]);
 
   const restoreSelectionFromTrash = useCallback(async (instanceId: string) => {
     const state = statesRef.current[instanceId];
     const target = state === undefined ? null : findSelectedTrashEntry(state);
-    if (desktopApi === null || target === null) {
-      return;
-    }
-
-    await desktopApi.files.restoreFromTrash({ itemIds: [target.id] });
-    await loadTrash(instanceId, false);
-  }, [desktopApi, loadTrash, statesRef]);
+    if (target !== null) await restoreTrashEntry(instanceId, target.id);
+  }, [restoreTrashEntry, statesRef]);
 
   const emptyTrash = useCallback(async (instanceId: string) => {
     if (desktopApi === null) {
@@ -292,7 +296,9 @@ export const useFileManagerFileActionsController = ({
     cancelCreateDraft,
     commitCreateDraft,
     moveSelectionToTrash,
+    movePathsToTrash,
     restoreSelectionFromTrash,
+    restoreTrashEntry,
     emptyTrash,
     ejectDisk,
     ejectDevice,

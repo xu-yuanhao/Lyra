@@ -1,6 +1,6 @@
-import { useProjects } from "../../../../settings-projects";
+import { useProjectDirActions } from "./use-project-dir-actions";
 import { ChevronDown, Folder } from "@lyra/icons";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   AppButton,
   AppMenu,
@@ -10,28 +10,17 @@ import {
   AppMenuSub,
   AppMenuSubContent,
   AppMenuSubTrigger,
-  AppMenuTrigger,
-  reportWorkbenchError
+  AppMenuTrigger
 } from "@renderer/ui/components";
 import { LyraLogo } from "@renderer/ui/app";
-import type { DetectedEditor, LyraDesktopApi } from "../../../../../../shared/desktop-bridge";
-import { IdentityIconView, useSessionIdentityIcon } from "../../../../identity";
+import type { LyraDesktopApi } from "../../../../../../shared/desktop-bridge";
+import { IdentityIconView } from "../../../../identity";
 import { formatMessage, t } from "@workbench/i18n";
 
 const ICON_SIZE = 13;
 const ICON_STROKE_WIDTH = 2;
 
-export function ProjectDirChip({
-  desktopApi,
-  projectName,
-  workingDir,
-  isHome,
-  canOpenProjectTree,
-  onChooseProject,
-  onSelectProject,
-  onOpenProjectTree,
-  onOpenInFileManager,
-}: {
+type ProjectDirChipProps = {
   desktopApi?: LyraDesktopApi | null;
   sessionId?: string | null | undefined;
   projectName: string | null;
@@ -42,19 +31,22 @@ export function ProjectDirChip({
   onSelectProject?: (path: string) => Promise<void> | void;
   onOpenProjectTree: () => Promise<void> | void;
   onOpenInFileManager: (path: string) => Promise<void> | void;
-}) {
-  const icon = useSessionIdentityIcon(desktopApi ?? null, workingDir);
+};
+
+export function ProjectDirChip({ desktopApi, sessionId: _sessionId, ...props }: ProjectDirChipProps) {
+  const actions = useProjectDirActions(desktopApi ?? null, props.workingDir, props.canOpenProjectTree);
+  return <ProjectDirChipView {...props} {...actions} />;
+}
+
+function ProjectDirChipView({
+  projectName, workingDir, isHome, canOpenProjectTree,
+  onChooseProject, onSelectProject, onOpenProjectTree, onOpenInFileManager,
+  icon, editors, knownProjects, reveal, openEditor
+}: Omit<ProjectDirChipProps, "desktopApi" | "sessionId"> & ReturnType<typeof useProjectDirActions>) {
   const label = isHome || projectName === null || projectName.trim().length === 0
     ? t("lyra-agents-composer.workingDirHome")
     : projectName.trim();
-  const [editors, setEditors] = useState<DetectedEditor[]>([]);
-  const { projects: knownProjects } = useProjects(desktopApi ?? null);
   const [chooseOpen, setChooseOpen] = useState(false);
-
-  useEffect(() => {
-    if (!canOpenProjectTree || !desktopApi?.detectEditors) return;
-    void desktopApi.detectEditors().then(setEditors).catch(() => undefined);
-  }, [canOpenProjectTree, desktopApi]);
 
   const chipContent = (
     <>
@@ -141,21 +133,6 @@ export function ProjectDirChip({
       </AppMenu>
     );
   }
-
-  const reveal = () => {
-    if (workingDir) {
-      void desktopApi?.revealInFolder(workingDir).catch((error: unknown) => {
-        reportWorkbenchError(error, t("appStatus.revealPathFailed"));
-      });
-    }
-  };
-  const openEditor = (editorId: string) => {
-    if (workingDir) {
-      void desktopApi?.openInEditor({ editorId, path: workingDir }).catch((error: unknown) => {
-        reportWorkbenchError(error, t("appStatus.openEditorFailed"));
-      });
-    }
-  };
 
   return (
     <AppMenu>

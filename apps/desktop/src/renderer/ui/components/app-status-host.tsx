@@ -1,11 +1,10 @@
 import {
   useCallback,
   useEffect,
+  useRef,
   useState,
   type ReactNode
 } from "react";
-
-import { t } from "@workbench/i18n";
 
 import { AppToast, AppToastProvider, AppToastViewport, type AppToastTone } from "./app-toast";
 
@@ -16,10 +15,29 @@ type AppStatusNotice = {
   readonly tone: AppToastTone;
 };
 
-type AppStatusListener = (notice: AppStatusNotice) => void;
+type QueuedStatusNotice = Omit<AppStatusNotice, "title"> & {
+  readonly title?: string;
+};
+
+type AppStatusListener = (notice: QueuedStatusNotice) => void;
+
+export type AppStatusText = string | (() => string);
+
+export type AppStatusWindowErrorEvent = Pick<ErrorEvent, "error" | "message">;
+
+export type AppStatusProviderProps = {
+  readonly children: ReactNode;
+  readonly captureWindowErrors?: boolean;
+  readonly defaultErrorTitle?: AppStatusText;
+  readonly unexpectedErrorTitle?: AppStatusText;
+  readonly shouldIgnoreWindowError?: (event: AppStatusWindowErrorEvent) => boolean;
+};
+
+const DEFAULT_ERROR_TITLE = "Operation failed";
+const DEFAULT_UNEXPECTED_ERROR_TITLE = "Interface error";
 
 const listeners = new Set<AppStatusListener>();
-const pending: AppStatusNotice[] = [];
+const pending: QueuedStatusNotice[] = [];
 
 const nextId = () =>
   typeof crypto !== "undefined" && "randomUUID" in crypto
@@ -34,32 +52,12 @@ const errorMessage = (error: unknown): string | undefined => {
   return message.trim().length === 0 ? undefined : message;
 };
 
-const RESIZE_OBSERVER_LOOP_RE =
-  /ResizeObserver loop (completed with undelivered notifications|limit exceeded)/i;
+const resolveStatusText = (
+  value: AppStatusText | undefined,
+  fallback: string
+): string => (typeof value === "function" ? value() : (value ?? fallback));
 
-export const isIgnoredWorkbenchWindowError = (
-  event: Pick<ErrorEvent, "error" | "message">
-): boolean => {
-  // ponytail: React commit 抛 NotFoundError DOMException（removeChild/insertBefore
-  // "not a child"）归 AppErrorBoundary 管。此处转 toast → setNotices →
-  // AppStatusProvider 重渲染 → 再次进入损坏子树抛同错 → 无限刷屏。跳过断循环。
-  // 代价：漏报罕见非 render 期 NotFoundError。诊断由 boundary componentDidCatch 兜底。
-  if (event.error instanceof DOMException && event.error.name === "NotFoundError") {
-    return true;
-  }
-  const message = [
-    event.message,
-    event.error instanceof Error ? event.error.message : "",
-    typeof event.error === "string" ? event.error : ""
-  ].join(" ");
-  // Chromium reports this when a ResizeObserver callback mutates layout in the
-  // same frame. It is not an app crash; toasting it as "Interface error" is the bug.
-  return RESIZE_OBSERVER_LOOP_RE.test(message);
-};
-
-export const reportWorkbenchStatus = (
-  notice: Omit<AppStatusNotice, "id">
-): void => {
+const emitStatusNotice = (notice: Omit<QueuedStatusNotice, "id">): void => {
   const next = { ...notice, id: nextId() };
   if (listeners.size === 0) {
     pending.push(next);
@@ -70,15 +68,21 @@ export const reportWorkbenchStatus = (
   });
 };
 
+export const reportWorkbenchStatus = (
+  notice: Omit<AppStatusNotice, "id">
+): void => {
+  emitStatusNotice(notice);
+};
+
 export const reportWorkbenchError = (
   error: unknown,
-  title = t("appStatus.operationFailed")
+  title?: string
 ): void => {
-  console.warn(`[lyra] ${title}`, error);
+  console.warn(`[lyra] ${title ?? DEFAULT_ERROR_TITLE}`, error);
   const description = errorMessage(error);
-  reportWorkbenchStatus({
-    title,
+  emitStatusNotice({
     tone: "error",
+    ...(title === undefined ? {} : { title }),
     ...(description === undefined ? {} : { description })
   });
 };
@@ -96,22 +100,48 @@ const subscribe = (listener: AppStatusListener): (() => void) => {
   };
 };
 
-export function AppStatusProvider({ children }: { readonly children: ReactNode }) {
+export function AppStatusProvider({
+  children,
+  captureWindowErrors = false,
+  defaultErrorTitle,
+  unexpectedErrorTitle,
+  shouldIgnoreWindowError
+}: AppStatusProviderProps) {
   const [notices, setNotices] = useState<readonly AppStatusNotice[]>([]);
+  const optionsRef = useRef({
+    defaultErrorTitle,
+    unexpectedErrorTitle,
+    shouldIgnoreWindowError
+  });
+  optionsRef.current = {
+    defaultErrorTitle,
+    unexpectedErrorTitle,
+    shouldIgnoreWindowError
+  };
+
   const dismiss = useCallback((id: string) => {
     setNotices((current) => current.filter((notice) => notice.id !== id));
   }, []);
 
   useEffect(() => subscribe((notice) => {
-    setNotices((current) => [...current.slice(-3), notice]);
+    const title = notice.title
+      ?? resolveStatusText(optionsRef.current.defaultErrorTitle, DEFAULT_ERROR_TITLE);
+    setNotices((current) => [...current.slice(-3), { ...notice, title }]);
   }), []);
 
   useEffect(() => {
+    if (captureWindowErrors === false) {
+      return undefined;
+    }
     const onError = (event: ErrorEvent) => {
-      if (isIgnoredWorkbenchWindowError(event)) {
+      if (optionsRef.current.shouldIgnoreWindowError?.(event) === true) {
         return;
       }
-      reportWorkbenchError(event.error ?? event.message, t("appStatus.unexpectedErrorTitle"));
+      const title = resolveStatusText(
+        optionsRef.current.unexpectedErrorTitle ?? optionsRef.current.defaultErrorTitle,
+        DEFAULT_UNEXPECTED_ERROR_TITLE
+      );
+      reportWorkbenchError(event.error ?? event.message, title);
     };
     const onUnhandledRejection = (event: PromiseRejectionEvent) => {
       reportWorkbenchError(event.reason);
@@ -122,7 +152,7 @@ export function AppStatusProvider({ children }: { readonly children: ReactNode }
       window.removeEventListener("error", onError);
       window.removeEventListener("unhandledrejection", onUnhandledRejection);
     };
-  }, []);
+  }, [captureWindowErrors]);
 
   return (
     <AppToastProvider duration={5_000}>

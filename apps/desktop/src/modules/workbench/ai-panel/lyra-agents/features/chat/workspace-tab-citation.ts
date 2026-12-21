@@ -42,6 +42,13 @@ export const citedImageViewerAttachment = (
   };
 };
 
+export const resolveWorkspaceTabAttachment = (tab: WorkspaceTab) => {
+  const image = citedImageViewerAttachment(tab);
+  return image === null
+    ? { kind: "page" as const, citation: buildWorkspaceTabPageCitation(tab) }
+    : { kind: "image" as const, image };
+};
+
 export const buildWorkspaceTabPageCitation = (tab: WorkspaceTab): AgentPageCitation => {
   const pageUrl = workspaceTabPageUrl(tab);
   const title = tab.title.trim() || pageUrl;

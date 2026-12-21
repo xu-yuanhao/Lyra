@@ -601,20 +601,33 @@ export const useWorkbenchBrowserRuntime = ({
 
   useEffect(() => {
     if (activePageTabId.length === 0) {
-      setPageNavigationState(DEFAULT_PAGE_NAVIGATION_STATE);
+      setPageNavigationState((current) =>
+        current.canGoBack === false && current.canGoForward === false
+          ? current
+          : DEFAULT_PAGE_NAVIGATION_STATE
+      );
       return;
     }
 
     const runtimeState = pageRuntimeStateByTabId[activePageTabId];
     if (runtimeState === undefined) {
-      setPageNavigationState(DEFAULT_PAGE_NAVIGATION_STATE);
+      setPageNavigationState((current) =>
+        current.canGoBack === false && current.canGoForward === false
+          ? current
+          : DEFAULT_PAGE_NAVIGATION_STATE
+      );
       return;
     }
 
-    setPageNavigationState({
-      canGoBack: runtimeState.canGoBack,
-      canGoForward: runtimeState.canGoForward
-    });
+    setPageNavigationState((current) =>
+      current.canGoBack === runtimeState.canGoBack
+      && current.canGoForward === runtimeState.canGoForward
+        ? current
+        : {
+            canGoBack: runtimeState.canGoBack,
+            canGoForward: runtimeState.canGoForward
+          }
+    );
   }, [activePageTabId, pageRuntimeStateByTabId]);
 
   useEffect(() => {

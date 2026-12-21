@@ -10,9 +10,7 @@ import {
   type KeyboardEvent
 } from "react";
 import { isAiPanelAttachDrag, resolveAiPanelDropEffect } from "./ai-panel-drag-attach";
-import { hydrateActivePageDragCitationFromMain } from "../../../../browser-tabs/page-drag-transfer";
-import { isPageDragCitationSessionActive } from "../../../../browser-tabs/page-drag-citation-session";
-import { readImageAttachmentsFromClipboardData } from "./image-drop";
+import { handleClipboardImageAttachments } from "./image-drop";
 import type { AgentPageCitation, AgentTranscriptCitation } from "../../../../../../shared/agent";
 import type { AgentImageAttachment } from "../../core/types";
 import { normalizeInlineImageAttachment } from "./composer-image";
@@ -23,6 +21,7 @@ import { normalizeFileAttachment } from "./composer-file";
 import type { ComposerInsertableCitation, ComposerSegment } from "./message-citation";
 import { normalizePageCitation } from "./page-citation";
 import type { WorkspaceTab } from "../../../../workspace-tabs/types";
+import { useProviderIconResolver, type ProviderIconResolver } from "../../../../use-provider-site-icon";
 import { createComposerLinkSegment, websiteLinkLabel } from "./web-link";
 import { selectedWebLinkText, useWebLinkClipboard } from "./web-link-clipboard";
 import { splitMessageWebLinks } from "./message-web-links";
@@ -225,7 +224,11 @@ export const parseEditorSegments = (
   return segments;
 };
 
-const renderSegments = (root: HTMLElement, segments: readonly ComposerSegment[]) => {
+const renderSegments = (
+  root: HTMLElement,
+  segments: readonly ComposerSegment[],
+  resolveProviderIcon?: ProviderIconResolver | null
+) => {
   root.replaceChildren();
   segments.forEach((segment) => {
     if (segment.type === "text") {
@@ -240,7 +243,7 @@ const renderSegments = (root: HTMLElement, segments: readonly ComposerSegment[])
       });
       return;
     }
-    root.appendChild(createComposerChipElement(segment));
+    root.appendChild(createComposerChipElement(segment, resolveProviderIcon));
   });
 };
 
@@ -292,6 +295,7 @@ export const CitationComposerInput = forwardRef<CitationComposerInputHandle, Cit
     onEditorKeyDown
   }, ref) {
     useWebLinkClipboard();
+    const resolveProviderIcon = useProviderIconResolver();
     const editorRef = useRef<HTMLDivElement>(null);
     const [dropActive, setDropActive] = useState(false);
     const segmentsRef = useRef(segments);
@@ -311,21 +315,21 @@ export const CitationComposerInput = forwardRef<CitationComposerInputHandle, Cit
           ? { type: "pageCitation", citation: citation.citation } as const
           : { type: "citation", citation: citation.citation } as const;
         const nextKnownSegments = [...segmentsRef.current, segment];
-        insertComposerContent(editor, createComposerChipElement(segment), nextKnownSegments, onSegmentsChange);
+        insertComposerContent(editor, createComposerChipElement(segment, resolveProviderIcon), nextKnownSegments, onSegmentsChange);
       },
       insertImage(image: AgentImageAttachment) {
         const editor = editorRef.current;
         if (editor === null) return;
         const segment = { type: "image", image } as const;
         const nextKnownSegments = [...segmentsRef.current, segment];
-        insertComposerContent(editor, createComposerChipElement(segment), nextKnownSegments, onSegmentsChange);
+        insertComposerContent(editor, createComposerChipElement(segment, resolveProviderIcon), nextKnownSegments, onSegmentsChange);
       },
       insertFile(file: AgentFileAttachment) {
         const editor = editorRef.current;
         if (editor === null) return;
         const segment = { type: "file", file } as const;
         const nextKnownSegments = [...segmentsRef.current, segment];
-        insertComposerContent(editor, createComposerChipElement(segment), nextKnownSegments, onSegmentsChange);
+        insertComposerContent(editor, createComposerChipElement(segment, resolveProviderIcon), nextKnownSegments, onSegmentsChange);
       },
       readSegments() {
         const editor = editorRef.current;
@@ -343,7 +347,7 @@ export const CitationComposerInput = forwardRef<CitationComposerInputHandle, Cit
         editor.replaceChildren();
         onSegmentsChange([]);
       }
-    }), [onSegmentsChange, syncFromEditor]);
+    }), [onSegmentsChange, resolveProviderIcon, syncFromEditor]);
 
     useEffect(() => {
       const editor = editorRef.current;
@@ -352,9 +356,9 @@ export const CitationComposerInput = forwardRef<CitationComposerInputHandle, Cit
       const serializedCurrent = JSON.stringify(current);
       const serializedNext = JSON.stringify(segments);
       if (serializedCurrent !== serializedNext) {
-        renderSegments(editor, segments);
+        renderSegments(editor, segments, resolveProviderIcon);
       }
-    }, [segments]);
+    }, [resolveProviderIcon, segments]);
 
     useEffect(() => {
       const clearDropActive = () => setDropActive(false);
@@ -370,29 +374,13 @@ export const CitationComposerInput = forwardRef<CitationComposerInputHandle, Cit
       editor.focus();
     };
 
-    const acceptImageAttachments = useCallback(async (
-      readAttachments: () => Promise<readonly AgentImageAttachment[]>
-    ): Promise<boolean> => {
-      if (disabled === true || onImageAttachmentsAccepted === undefined) {
-        return false;
-      }
-      const attachments = await readAttachments();
-      if (attachments.length === 0) {
-        return false;
-      }
-      onImageAttachmentsAccepted(attachments);
-      return true;
-    }, [disabled, onImageAttachmentsAccepted]);
-
     const handlePaste = useCallback((event: ClipboardEvent<HTMLDivElement>) => {
       const clipboardData = event.clipboardData;
       if (clipboardData === null) {
         return;
       }
-      const hasImage = Array.from(clipboardData.items).some((item) => item.type.startsWith("image/"));
-      if (hasImage) {
+      if (handleClipboardImageAttachments(clipboardData, disabled ? undefined : onImageAttachmentsAccepted)) {
         event.preventDefault();
-        void acceptImageAttachments(() => readImageAttachmentsFromClipboardData(clipboardData));
         return;
       }
 
@@ -415,11 +403,11 @@ export const CitationComposerInput = forwardRef<CitationComposerInputHandle, Cit
             content.appendChild(document.createTextNode(line));
           });
         } else {
-          content.appendChild(createComposerChipElement(part));
+          content.appendChild(createComposerChipElement(part, resolveProviderIcon));
         }
       }
       insertComposerContent(editor, content, [...segmentsRef.current, ...parts], onSegmentsChange);
-    }, [acceptImageAttachments, disabled, onSegmentsChange, workspaceTabs]);
+    }, [disabled, onImageAttachmentsAccepted, onSegmentsChange, resolveProviderIcon, workspaceTabs]);
 
     const handleCut = (event: ClipboardEvent<HTMLDivElement>) => {
       if (disabled) return;
@@ -440,8 +428,7 @@ export const CitationComposerInput = forwardRef<CitationComposerInputHandle, Cit
       if (disabled === true) {
         return;
       }
-      hydrateActivePageDragCitationFromMain();
-      if (!isPageDragCitationSessionActive() && !isAiPanelAttachDrag(event.dataTransfer)) {
+      if (!isAiPanelAttachDrag(event.dataTransfer)) {
         return;
       }
       event.preventDefault();
@@ -463,8 +450,7 @@ export const CitationComposerInput = forwardRef<CitationComposerInputHandle, Cit
       if (disabled === true) {
         return;
       }
-      hydrateActivePageDragCitationFromMain();
-      if (!isPageDragCitationSessionActive() && !isAiPanelAttachDrag(event.dataTransfer)) {
+      if (!isAiPanelAttachDrag(event.dataTransfer)) {
         return;
       }
       event.preventDefault();
@@ -498,7 +484,7 @@ export const CitationComposerInput = forwardRef<CitationComposerInputHandle, Cit
             range.setEnd(textNode, textOffset);
             range.deleteContents();
 
-            const chip = createComposerChipElement(link);
+            const chip = createComposerChipElement(link, resolveProviderIcon);
             const spacer = document.createTextNode(" ");
             const fragment = document.createDocumentFragment();
             fragment.append(chip, spacer);

@@ -269,7 +269,15 @@ export const useWorkbenchAgentAppOpeners = ({
     );
   }, [agentSubagentModel, tabsModel]);
 
+  const onOpenAgentUrlInWorkbench = useCallback(({ url, title }: {
+    readonly url: string;
+    readonly title?: string;
+  }): void => {
+    tabsModel.openPageInNewTab(url, title ?? url);
+  }, [tabsModel]);
+
   return {
+    onOpenAgentUrlInWorkbench,
     onOpenAgentProjectTree,
     onOpenAgentGit,
     onOpenAgentPlanBoard,

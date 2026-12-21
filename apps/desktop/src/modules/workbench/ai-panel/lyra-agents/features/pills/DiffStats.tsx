@@ -3,11 +3,8 @@ import { GitBranch } from "@lyra/icons";
 import { FileTypeIcon } from "../../components/FileTypeIcon";
 import { AppButton } from "@renderer/ui/components";
 
-export interface DiffFileEntry {
-  file: string;
-  additions: number;
-  deletions: number;
-}
+import type { summarizeDiffFiles } from "./diff-summary";
+export type { DiffFileEntry } from "./diff-summary";
 
 /**
  * Floating diff stats pill — same style as TodoBar.
@@ -16,15 +13,12 @@ export interface DiffFileEntry {
  */
 export function DiffStats({
   files,
-}: {
-  files: DiffFileEntry[];
-}) {
+  additions,
+  deletions,
+  fileCount
+}: NonNullable<ReturnType<typeof summarizeDiffFiles>>) {
   const [open, setOpen] = useState(false);
 
-  if (files.length === 0) return null;
-
-  const totalAdd = files.reduce((s, f) => s + f.additions, 0);
-  const totalDel = files.reduce((s, f) => s + f.deletions, 0);
 
   return (
     <div className={`lyra-agents-diff-stats-pill ${open ? "open" : ""}`}>
@@ -36,10 +30,10 @@ export function DiffStats({
       >
         <GitBranch size={14} strokeWidth={2} />
         <span className="lyra-agents-diff-stats-summary">
-          <span className="lyra-agents-diff-add">+{totalAdd}</span>
-          <span className="lyra-agents-diff-del">-{totalDel}</span>
+          <span className="lyra-agents-diff-add">+{additions}</span>
+          <span className="lyra-agents-diff-del">-{deletions}</span>
         </span>
-        <span className="lyra-agents-diff-stats-count">{files.length} files</span>
+        <span className="lyra-agents-diff-stats-count">{fileCount} files</span>
       </AppButton>
 
       <div className="lyra-agents-diff-stats-collapse" data-open={open}>

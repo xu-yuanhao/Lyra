@@ -377,7 +377,7 @@ export const lyraAgentDataProviderReducer = (
         ...current,
         messages,
         tools: mergeEarlierById(action.snapshot.tools, current.tools),
-        messageWindow: action.snapshot.messageWindow ?? current.messageWindow
+        ...(action.snapshot.messageWindow === undefined ? {} : { messageWindow: action.snapshot.messageWindow })
       }
     };
   }

@@ -31,31 +31,28 @@ import {
   Zhipu,
   type IconType
 } from "@lyra/icons/brands";
-import { useEffect, useState } from "react";
 import type { SVGProps } from "react";
 
 import openCodeIconUrl from "@renderer/assets/provider-icons/opencode.svg";
-import { getDesktopApi } from "./shell/service";
+import {
+  getProviderInitials,
+  isCustomProvider,
+  resolveAgentProviderBrandId,
+  resolveBrandLuma,
+  resolveSpecialBrand,
+  type AgentProviderBrandQuery,
+  type ProviderBrandId
+} from "./agent-provider-brand-icon-model";
+import { useProviderSiteIcon, type ProviderIconResolver } from "./use-provider-site-icon";
 
-type AgentProviderBrandIconProps = {
+type AgentProviderBrandIconProps = AgentProviderBrandQuery & {
   readonly baseUrl?: string | null | undefined;
   readonly className?: string;
-  readonly label?: string | null | undefined;
-  readonly modelId?: string | null | undefined;
   readonly resolveSiteIcon?: boolean;
-  readonly provider?: string | null | undefined;
-  readonly providerId?: string | null | undefined;
-  readonly routeId?: string | null | undefined;
+  readonly resolveProviderIcon?: ProviderIconResolver | null | undefined;
   readonly imageUrl?: string | null | undefined;
   readonly size?: number;
 };
-
-type BrandMatcher = {
-  readonly icon: AgentProviderBrandIconSource;
-  readonly match: readonly string[];
-};
-
-type SpecialBrand = "mimo" | "opencode";
 
 type AgentProviderBrandIconSource = IconType & {
   readonly BrandColor?: IconType;
@@ -63,7 +60,6 @@ type AgentProviderBrandIconSource = IconType & {
   readonly colorPrimary?: string;
 };
 
-type BrandLuma = "dark" | "light" | "unknown";
 const XIAOMI_MIMO_NAME = "XiaomiMiMo";
 
 // Mirrors the XiaomiMiMo Mono icon from @lobehub/icons 5.x. The current desktop
@@ -86,120 +82,44 @@ const XiaomiMiMoIcon = ({
   </svg>
 );
 
-const BRAND_MATCHERS: readonly BrandMatcher[] = [
-  { icon: OpenAI, match: ["openai", "gpt", "chatgpt"] },
-  { icon: Anthropic, match: ["anthropic"] },
-  { icon: Claude, match: ["claude"] },
-  { icon: Gemini, match: ["gemini", "vertex"] },
-  { icon: Google, match: ["google"] },
-  { icon: Ollama, match: ["ollama"] },
-  { icon: LmStudio, match: ["lmstudio", "lm-studio", "lm studio"] },
-  { icon: Bedrock, match: ["bedrock", "aws"] },
-  { icon: Azure, match: ["azure"] },
-  { icon: OpenRouter, match: ["openrouter", "open-router"] },
-  { icon: DeepSeek, match: ["deepseek", "deep-seek"] },
-  { icon: Qwen, match: ["qwen", "tongyi"] },
-  { icon: Alibaba, match: ["alibaba", "aliyun", "bailian", "百炼", "通义"] },
-  { icon: Baidu, match: ["baidu", "百度"] },
-  { icon: Wenxin, match: ["wenxin", "文心"] },
-  { icon: Moonshot, match: ["moonshot", "kimi", "月之暗面"] },
-  { icon: Mistral, match: ["mistral"] },
-  { icon: Groq, match: ["groq"] },
-  { icon: Perplexity, match: ["perplexity", "sonar"] },
-  { icon: SiliconCloud, match: ["siliconcloud", "silicon-cloud", "硅基"] },
-  { icon: ByteDance, match: ["bytedance", "byte-dance", "字节"] },
-  { icon: Doubao, match: ["doubao", "豆包", "volcengine", "火山"] },
-  { icon: Zhipu, match: ["zhipu", "glm", "智谱"] },
-  { icon: Spark, match: ["spark", "讯飞", "iflytek"] },
-  { icon: Rwkv, match: ["rwkv"] },
-  { icon: SenseNova, match: ["sensenova", "sense nova", "商汤"] },
-  { icon: Stepfun, match: ["stepfun", "step", "阶跃"] },
-  { icon: Xuanyuan, match: ["xuanyuan", "轩辕", "度小满"] },
-  { icon: Yi, match: ["yi", "01ai", "01.ai", "零一", "零一万物"] },
-  { icon: XAI, match: ["xai", "grok"] },
-];
-
-const SPECIAL_BRAND_MATCHERS: readonly {
-  readonly brand: SpecialBrand;
-  readonly match: readonly string[];
-}[] = [
-  { brand: "opencode", match: ["opencode"] },
-  { brand: "mimo", match: ["mimo", "xiaomi", "xiaomimimo", "小米"] },
-];
-
-const normalize = (value: string): string =>
-  value
-    .trim()
-    .toLocaleLowerCase()
-    .replaceAll(/[\s._-]+/gu, "");
-
-const getSearchText = ({
-  label,
-  modelId,
-  provider,
-  providerId,
-  routeId
-}: AgentProviderBrandIconProps): string => [
-  providerId,
-  provider,
-  routeId,
-  label,
-  modelId,
-].flatMap((value) => {
-  const trimmed = value?.trim() ?? "";
-  return trimmed.length === 0 ? [] : [trimmed, normalize(trimmed)];
-}).join(" ");
-
-const getInitials = (label: string | null | undefined): string => {
-  const trimmed = label?.trim() ?? "";
-  if (trimmed.length === 0) {
-    return "AI";
-  }
-  const asciiWords = trimmed.match(/[A-Za-z0-9]+/gu);
-  if (asciiWords !== null && asciiWords.length > 0) {
-    return asciiWords
-      .slice(0, 2)
-      .map((word) => word.at(0) ?? "")
-      .join("")
-      .toLocaleUpperCase();
-  }
-  return [...trimmed].slice(0, 2).join("");
+const BRAND_ICON_BY_ID: Readonly<Record<ProviderBrandId, AgentProviderBrandIconSource>> = {
+  openai: OpenAI,
+  anthropic: Anthropic,
+  claude: Claude,
+  gemini: Gemini,
+  google: Google,
+  ollama: Ollama,
+  lmstudio: LmStudio,
+  bedrock: Bedrock,
+  azure: Azure,
+  openrouter: OpenRouter,
+  deepseek: DeepSeek,
+  qwen: Qwen,
+  alibaba: Alibaba,
+  baidu: Baidu,
+  wenxin: Wenxin,
+  moonshot: Moonshot,
+  mistral: Mistral,
+  groq: Groq,
+  perplexity: Perplexity,
+  siliconcloud: SiliconCloud,
+  bytedance: ByteDance,
+  doubao: Doubao,
+  zhipu: Zhipu,
+  spark: Spark,
+  rwkv: Rwkv,
+  sensenova: SenseNova,
+  stepfun: Stepfun,
+  xuanyuan: Xuanyuan,
+  yi: Yi,
+  xai: XAI,
 };
-
-const isCustomProvider = ({
-  provider,
-  providerId,
-  routeId
-}: Pick<AgentProviderBrandIconProps, "provider" | "providerId" | "routeId">): boolean =>
-  [provider, providerId, routeId].some((value) =>
-    value?.toLocaleLowerCase().includes("custom") === true
-  );
 
 export const resolveAgentProviderBrandIcon = (
-  props: AgentProviderBrandIconProps
+  props: AgentProviderBrandQuery
 ): AgentProviderBrandIconSource | null => {
-  const searchText = getSearchText(props);
-  const tokens = searchText.split(/\s+/u).map(normalize).filter((value) => value.length > 0);
-  return BRAND_MATCHERS.find((matcher) =>
-    matcher.match.some((keyword) => {
-      const needle = normalize(keyword);
-      if (needle.length === 0) {
-        return false;
-      }
-      // Short keys like "yi" must be whole tokens so "bai" does not inherit 零一.
-      if (needle.length <= 2) {
-        return tokens.includes(needle);
-      }
-      return searchText.includes(needle);
-    })
-  )?.icon ?? null;
-};
-
-const resolveSpecialBrand = (props: AgentProviderBrandIconProps): SpecialBrand | null => {
-  const searchText = getSearchText(props);
-  return SPECIAL_BRAND_MATCHERS.find((matcher) =>
-    matcher.match.some((keyword) => searchText.includes(normalize(keyword)))
-  )?.brand ?? null;
+  const brandId = resolveAgentProviderBrandId(props);
+  return brandId === null ? null : BRAND_ICON_BY_ID[brandId];
 };
 
 const resolveRenderableBrandIcon = (Icon: AgentProviderBrandIconSource): IconType =>
@@ -213,35 +133,19 @@ const resolveMonoBrandColor = (Icon: AgentProviderBrandIconSource): string | und
   return color === undefined || color.length === 0 ? undefined : color;
 };
 
-const resolveBrandLuma = (color: string | undefined): BrandLuma => {
-  const match = color?.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/iu);
-  if (match === null || match === undefined) {
-    return "unknown";
-  }
-  const hex = match[1] ?? "";
-  const normalized = hex.length === 3
-    ? [...hex].map((value) => `${value}${value}`).join("")
-    : hex;
-  const [red, green, blue] = [0, 2, 4].map((offset) =>
-    Number.parseInt(normalized.slice(offset, offset + 2), 16) / 255
-  );
-  const luma = 0.2126 * (red ?? 0) + 0.7152 * (green ?? 0) + 0.0722 * (blue ?? 0);
-  return luma < 0.5 ? "dark" : "light";
-};
-
 export const AgentProviderBrandIcon = ({
   baseUrl,
   className,
   label,
   modelId,
   resolveSiteIcon = false,
+  resolveProviderIcon,
   provider,
   providerId,
   routeId,
   imageUrl,
   size = 16,
 }: AgentProviderBrandIconProps) => {
-  const [siteIconUrl, setSiteIconUrl] = useState<string | null>(null);
   const customProvider = isCustomProvider({ provider, providerId, routeId });
   const shouldResolveSiteIcon = customProvider || resolveSiteIcon;
   const specialBrand = resolveSpecialBrand({
@@ -251,30 +155,11 @@ export const AgentProviderBrandIcon = ({
     providerId,
     routeId,
   });
-  useEffect(() => {
-    setSiteIconUrl(null);
-    if (
-      !shouldResolveSiteIcon
-      || (baseUrl?.trim() ?? "").length === 0
-    ) {
-      return;
-    }
-    let cancelled = false;
-    void getDesktopApi()?.agent?.resolveProviderIcon({ baseUrl: baseUrl! })
-      .then((response) => {
-        if (!cancelled) {
-          setSiteIconUrl(response.iconUrl);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setSiteIconUrl(null);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [baseUrl, shouldResolveSiteIcon]);
+  const { siteIconUrl, clearSiteIcon } = useProviderSiteIcon(
+    baseUrl ?? undefined,
+    shouldResolveSiteIcon,
+    resolveProviderIcon
+  );
   const modelIcon = customProvider && (modelId?.trim() ?? "").length > 0
     ? resolveAgentProviderBrandIcon({ modelId })
     : null;
@@ -307,7 +192,7 @@ export const AgentProviderBrandIcon = ({
           alt=""
           aria-hidden="true"
           className="lyra-agent-provider-brand-icon-image"
-          onError={() => setSiteIconUrl(null)}
+          onError={clearSiteIcon}
           src={siteIconUrl}
         />
       </span>
@@ -357,7 +242,7 @@ export const AgentProviderBrandIcon = ({
   return (
     <span className={classNames} title={label ?? provider ?? providerId ?? undefined}>
       <span className="lyra-agent-provider-brand-icon-initials" aria-hidden="true">
-        {getInitials(label ?? provider ?? providerId ?? modelId)}
+        {getProviderInitials(label ?? provider ?? providerId ?? modelId)}
       </span>
     </span>
   );

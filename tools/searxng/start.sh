@@ -1,6 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [[ "${1:-}" == "--wsl-supervised" ]]; then
+  # A Windows process-tree kill does not reach Linux processes. Watch the parent's pipe.
+  exec 3<&0
+  setsid bash "$0" </dev/null &
+  server=$!
+  (read -r || kill -- "-$server" 2>/dev/null || kill "$server" 2>/dev/null) <&3 &
+  watcher=$!
+  trap 'kill "$watcher" 2>/dev/null || true' EXIT
+  wait "$server"
+  exit
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 DATA="${LYRA_SEARXNG_HOME:-$HOME/.lyra/searxng}"
 PORT="${LYRA_SEARXNG_PORT:-8888}"
@@ -12,6 +24,19 @@ SECRET_FILE="$DATA/secret"
 SETTINGS="${LYRA_SEARXNG_SETTINGS:-$SCRIPT_DIR/settings.yml}"
 
 mkdir -p "$DATA/cache"
+HEALTH_URL="http://127.0.0.1:${PORT}/healthz"
+# Reuse an existing service without touching its checkout or running an upstream query.
+if [[ "$(curl -fsS --max-time 2 "$HEALTH_URL" 2>/dev/null)" == OK ]]; then
+  echo "SearXNG already running on 127.0.0.1:$PORT"
+  exit 0
+fi
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$DATA/startup.lock"
+  if ! flock -n 9; then
+    echo "SearXNG startup is already in progress for $DATA" >&2
+    exit 75
+  fi
+fi
 # SearXNG engine tokens live in SQLite under tempfile.gettempdir().
 # Keep that off /tmp: a full tmpfs makes Google CSE crash and the whole
 # general category return empty.
@@ -32,18 +57,19 @@ if [[ -z "$SRC" ]]; then
   else
     SRC="$DATA/src"
     if [[ ! -d "$SRC/searx" ]]; then
-      git clone --depth 1 https://github.com/searxng/searxng.git "$SRC"
+      staged="$(mktemp -d "$DATA/.src-clone.XXXXXX")"
+      if ! git clone --depth 1 https://github.com/searxng/searxng.git "$staged"; then
+        rmdir "$staged" 2>/dev/null || true
+        exit 1
+      fi
+      if [[ -e "$SRC" ]]; then
+        backup="$(mktemp -d "$DATA/src-incomplete.XXXXXX")"
+        mv "$SRC" "$backup/src"
+      fi
+      mv "$staged" "$SRC"
     fi
   fi
 fi
-
-# HTTP is the source of truth. A leftover pid file must not block startup.
-if command -v curl >/dev/null 2>&1 \
-  && curl -fsS --max-time 2 "http://127.0.0.1:${PORT}/search?q=lyra&format=json" >/dev/null 2>&1; then
-  echo "SearXNG already running on 127.0.0.1:$PORT"
-  exit 0
-fi
-rm -f "$PID_FILE"
 
 if [[ -x "$MISE" ]]; then
   PY="$("$MISE" exec python@3.12 -- python -c 'import sys; print(sys.executable)')"
@@ -56,7 +82,7 @@ if [[ -x "$DATA/.venv/bin/python" ]]; then
 elif [[ -x "$DATA/.venv/Scripts/python.exe" ]]; then
   VENV_PY="$DATA/.venv/Scripts/python.exe"
 else
-  "$PY" -m venv "$DATA/.venv"
+  "$PY" -m venv --without-pip "$DATA/.venv"
   if [[ -x "$DATA/.venv/bin/python" ]]; then
     VENV_PY="$DATA/.venv/bin/python"
   else
@@ -64,13 +90,27 @@ else
   fi
 fi
 
+if ! "$VENV_PY" -m pip --version >/dev/null 2>&1; then
+  # Ubuntu can create an isolated venv without shipping the ensurepip module.
+  if ! "$VENV_PY" -m ensurepip --upgrade; then
+    bootstrap="$(mktemp "$DATA/cache/get-pip.XXXXXX")"
+    trap 'rm -f "$bootstrap"' EXIT
+    curl -fsSL --max-time 60 https://bootstrap.pypa.io/get-pip.py -o "$bootstrap"
+    "$VENV_PY" "$bootstrap"
+    rm -f "$bootstrap"
+    trap - EXIT
+  fi
+fi
+
 if ! "$VENV_PY" -c "import flask, msgspec, lxml, yaml" 2>/dev/null; then
-  "$VENV_PY" -m pip install -q -U pip wheel
   "$VENV_PY" -m pip install -q -r "$SRC/requirements.txt"
 fi
 
 if [[ ! -f "$SECRET_FILE" ]]; then
   "$VENV_PY" -c 'import secrets; print(secrets.token_hex(32))' >"$SECRET_FILE"
+fi
+if command -v flock >/dev/null 2>&1; then
+  exec 9>&-
 fi
 
 export SEARXNG_SETTINGS_PATH="$SETTINGS"
@@ -93,7 +133,7 @@ fi
 echo $! >"$PID_FILE"
 
 for _ in $(seq 1 90); do
-  if curl -fsS "http://127.0.0.1:${PORT}/search?q=lyra&format=json" >/dev/null; then
+  if [[ "$(curl -fsS --max-time 2 "$HEALTH_URL" 2>/dev/null)" == OK ]]; then
     echo "SearXNG ready at http://127.0.0.1:${PORT}/search"
     exit 0
   fi

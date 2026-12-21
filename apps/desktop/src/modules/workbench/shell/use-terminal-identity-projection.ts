@@ -7,7 +7,21 @@ import {
   type ResolvedIdentityIcon,
   type TerminalIdentityRequest
 } from "../identity";
-import type { TerminalDockModel } from "../terminal-dock";
+import { useTerminalDockModel, useTerminalSessionRestore, type TerminalDockModel } from "../terminal-dock";
+import type { WorkspaceTabsModel } from "../workspace-tabs/types";
+import { useOpenTerminalAtDirectory } from "./use-open-terminal-at-directory";
+
+export const useWorkbenchTerminalDock = (
+  desktopApi: LyraDesktopApi | null,
+  tabsModel: WorkspaceTabsModel,
+  aiSessionTabs: readonly AiPanelSessionTab[]
+) => {
+  const terminalModel = useTerminalDockModel();
+  const onOpenTerminalAtDirectory = useOpenTerminalAtDirectory(tabsModel, terminalModel);
+  useTerminalSessionRestore({ desktopApi, terminalModel });
+  const terminalIdentityByTabId = useTerminalIdentityProjection({ desktopApi, terminalModel, aiSessionTabs });
+  return { terminalModel, onOpenTerminalAtDirectory, terminalIdentityByTabId };
+};
 
 export const useTerminalIdentityProjection = ({
   desktopApi,

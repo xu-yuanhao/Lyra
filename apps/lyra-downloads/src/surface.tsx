@@ -17,38 +17,14 @@ import {
   X
 } from "@lyra/icons";
 
-import {
-  formatDownloadBytes,
-  formatDownloadEta,
-  formatDownloadSpeed,
-  getDownloadProgressRatio,
-  resolveDownloadPriorityLabel,
-  resolveDownloadSourceLabel,
-  resolveDownloadStateLabel,
-  resolveDownloadStateTone
-} from "./format";
+import { resolveDownloadPriorityLabel } from "./format";
 import type {
   DownloadPriority,
-  DownloadTask,
   DownloadsMessages
 } from "./types";
 
 const PRIORITIES: readonly DownloadPriority[] = ["high", "normal", "low"];
-
-const isPausableDownload = (task: DownloadTask): boolean =>
-  task.state === "queued" || task.state === "downloading";
-
-const isResumableDownload = (task: DownloadTask): boolean =>
-  task.state === "paused";
-
-const isCancelableDownload = (task: DownloadTask): boolean =>
-  task.state === "queued" || task.state === "downloading" || task.state === "paused";
-
-const formatTaskSize = (task: DownloadTask, labels: DownloadsMessages): string => {
-  const received = formatDownloadBytes(task.receivedBytes, labels);
-  const total = formatDownloadBytes(task.totalBytes, labels);
-  return task.totalBytes > 0 ? `${received} / ${total}` : received;
-};
+type DownloadRow = ReturnType<typeof import("./use-downloads").useDownloads>["tasks"][number];
 
 const IconButton = ({
   label,
@@ -83,7 +59,7 @@ const PrioritySelect = ({
   labels,
   onChange
 }: {
-  readonly task: DownloadTask;
+  readonly task: Pick<DownloadRow, "priority" | "fileName">;
   readonly labels: DownloadsMessages;
   readonly onChange: (priority: DownloadPriority) => void;
 }): ReactNode => {
@@ -145,7 +121,6 @@ const PrioritySelect = ({
 const DownloadTaskActions = ({
   task,
   labels,
-  busyKey,
   onPause,
   onResume,
   onCancel,
@@ -154,9 +129,8 @@ const DownloadTaskActions = ({
   onOpen,
   onReveal
 }: {
-  readonly task: DownloadTask;
+  readonly task: DownloadRow;
   readonly labels: DownloadsMessages;
-  readonly busyKey: string | null;
   readonly onPause: (taskId: string) => void;
   readonly onResume: (taskId: string) => void;
   readonly onCancel: (taskId: string) => void;
@@ -166,44 +140,44 @@ const DownloadTaskActions = ({
   readonly onReveal: (taskId: string) => void;
 }): ReactNode => (
   <div className="lyra-file-manager-download-actions">
-    {task.state === "downloading" ? (
+    {task.actions.canPause ? (
       <IconButton
         label={labels.downloadPause}
-        disabled={busyKey === task.id}
+        disabled={task.actions.busy}
         onClick={() => onPause(task.id)}
       >
         <Pause size={14} aria-hidden="true" />
       </IconButton>
     ) : null}
-    {task.state === "paused" ? (
+    {task.actions.canResume ? (
       <IconButton
         label={labels.downloadResume}
-        disabled={busyKey === task.id}
+        disabled={task.actions.busy}
         onClick={() => onResume(task.id)}
       >
         <Play size={14} aria-hidden="true" />
       </IconButton>
     ) : null}
-    {task.state === "queued" || task.state === "downloading" || task.state === "paused" ? (
+    {task.actions.canCancel ? (
       <IconButton
         label={labels.downloadCancel}
         tone="danger"
-        disabled={busyKey === task.id}
+        disabled={task.actions.busy}
         onClick={() => onCancel(task.id)}
       >
         <X size={14} aria-hidden="true" />
       </IconButton>
     ) : null}
-    {task.state === "failed" || task.state === "canceled" ? (
+    {task.actions.canRetry ? (
       <IconButton
         label={labels.downloadRetry}
-        disabled={busyKey === task.id}
+        disabled={task.actions.busy}
         onClick={() => onRetry(task.id)}
       >
         <RotateCcw size={14} aria-hidden="true" />
       </IconButton>
     ) : null}
-    {task.state === "completed" ? (
+    {task.actions.canOpen ? (
       <>
         <IconButton label={labels.downloadOpenFile} onClick={() => onOpen(task.id)}>
           <ExternalLink size={14} aria-hidden="true" />
@@ -213,11 +187,11 @@ const DownloadTaskActions = ({
         </IconButton>
       </>
     ) : null}
-    {task.state === "completed" || task.state === "failed" || task.state === "canceled" ? (
+    {task.actions.canRemove ? (
       <IconButton
         label={labels.downloadRemove}
         tone="danger"
-        disabled={busyKey === task.id}
+        disabled={task.actions.busy}
         onClick={() => onRemove(task.id)}
       >
         <Trash2 size={14} aria-hidden="true" />
@@ -230,8 +204,11 @@ export const DownloadsEmbeddedChrome = ({
   labels,
   tasks,
   urlDraft,
+  canEnqueue,
+  canPauseAll,
+  canResumeAll,
+  canCancelAll,
   error,
-  busyKey,
   onUrlDraftChange,
   onSubmitUrl,
   onPause,
@@ -247,10 +224,13 @@ export const DownloadsEmbeddedChrome = ({
   onSetPriority
 }: {
   readonly labels: DownloadsMessages;
-  readonly tasks: readonly DownloadTask[];
+  readonly tasks: readonly DownloadRow[];
   readonly urlDraft: string;
+  readonly canEnqueue: boolean;
+  readonly canPauseAll: boolean;
+  readonly canResumeAll: boolean;
+  readonly canCancelAll: boolean;
   readonly error: string | null;
-  readonly busyKey: string | null;
   readonly onUrlDraftChange: (value: string) => void;
   readonly onSubmitUrl: () => void;
   readonly onPause: (taskId: string) => void;
@@ -265,9 +245,6 @@ export const DownloadsEmbeddedChrome = ({
   readonly onReveal: (taskId: string) => void;
   readonly onSetPriority: (taskId: string, priority: DownloadPriority) => void;
 }): ReactNode => {
-  const canPauseAll = tasks.some(isPausableDownload);
-  const canResumeAll = tasks.some(isResumableDownload);
-  const canCancelAll = tasks.some(isCancelableDownload);
   const onSubmit = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
     onSubmitUrl();
@@ -313,7 +290,7 @@ export const DownloadsEmbeddedChrome = ({
             <IconButton
               type="submit"
               label={labels.downloadAddUrl}
-              disabled={urlDraft.trim().length === 0}
+              disabled={!canEnqueue}
             >
               <Plus size={14} aria-hidden="true" />
             </IconButton>
@@ -337,30 +314,23 @@ export const DownloadsEmbeddedChrome = ({
       ) : (
         <div className="lyra-app-group lyra-app-row-list lyra-file-manager-download-list">
           {tasks.map((task) => {
-            const progressRatio = getDownloadProgressRatio(task);
-            const progressLabel = `${Math.round(progressRatio * 100)}%`;
-            const etaLabel = formatDownloadEta(task.estimatedRemainingMs, labels);
+            const { progressRatio, progressPercent, etaLabel } = task;
             return (
               <div key={task.id} className="lyra-file-manager-download-row">
                 <div className="lyra-file-manager-download-main">
                   <div className="lyra-file-manager-download-name-line">
                     <strong title={task.fileName}>{task.fileName}</strong>
                     <span
-                      className={`lyra-app-badge lyra-app-badge-${resolveDownloadStateTone(task.state)} lyra-file-manager-download-state`}
+                      className={`lyra-app-badge lyra-app-badge-${task.stateTone} lyra-file-manager-download-state`}
                     >
-                      {resolveDownloadStateLabel(task.state, labels)}
+                      {task.stateLabel}
                     </span>
                   </div>
                   <div className="lyra-file-manager-download-meta">
-                    <span title={task.url}>{resolveDownloadSourceLabel(task.source, labels)}</span>
-                    <span>
-                      {labels.downloadConnections.replace(
-                        "{count}",
-                        String(Math.max(task.connectionsActive, task.connectionsRequested))
-                      )}
-                    </span>
-                    <span>{formatTaskSize(task, labels)}</span>
-                    <span>{formatDownloadSpeed(task.speedBytesPerSecond, labels)}</span>
+                    <span title={task.url}>{task.sourceLabel}</span>
+                    <span>{task.connectionsLabel}</span>
+                    <span>{task.sizeLabel}</span>
+                    <span>{task.speedLabel}</span>
                     {etaLabel === null ? null : <span>{etaLabel}</span>}
                   </div>
                   <div
@@ -368,8 +338,8 @@ export const DownloadsEmbeddedChrome = ({
                     role="progressbar"
                     aria-valuemin={0}
                     aria-valuemax={100}
-                    aria-valuenow={Math.round(progressRatio * 100)}
-                    aria-label={`${task.fileName} ${progressLabel}`}
+                    aria-valuenow={progressPercent}
+                    aria-label={`${task.fileName} ${progressPercent}%`}
                   >
                     <div
                       className="lyra-file-manager-download-progress-fill"
@@ -388,7 +358,6 @@ export const DownloadsEmbeddedChrome = ({
                 <DownloadTaskActions
                   task={task}
                   labels={labels}
-                  busyKey={busyKey}
                   onPause={onPause}
                   onResume={onResume}
                   onCancel={onCancel}

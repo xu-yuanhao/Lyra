@@ -477,51 +477,61 @@ export const reduceWorkspaceTabsState = (
       );
     }
 
-    case "update-app-tab-meta":
+    case "update-app-tab-meta": {
+      let didChange = false;
+      const nextTabs = state.tabs.map((tab) => {
+        if (
+          tab.pageKind !== "app" ||
+          tab.appId !== action.request.appId ||
+          tab.appInstanceId !== action.request.appInstanceId
+        ) {
+          return tab;
+        }
+
+        if (
+          tab.title === action.request.title
+          && tab.appIconKey === action.request.iconKey
+          && (action.request.filePath === undefined || tab.filePath === action.request.filePath)
+          && (action.request.fileSessionId === undefined
+            || tab.fileSessionId === action.request.fileSessionId)
+          && (action.request.isDirty === undefined || tab.isDirty === action.request.isDirty)
+          && (action.request.route === undefined || tab.appRoute === action.request.route)
+          && (action.request.opaqueState === undefined
+            || tab.appOpaqueState === action.request.opaqueState)
+        ) {
+          return tab;
+        }
+
+        didChange = true;
+        return {
+          ...tab,
+          title: action.request.title,
+          appIconKey: action.request.iconKey,
+          ...(action.request.route === undefined
+            ? {}
+            : { appRoute: action.request.route }),
+          ...(action.request.opaqueState === undefined
+            ? {}
+            : { appOpaqueState: action.request.opaqueState }),
+          ...(action.request.filePath === undefined
+            ? {}
+            : { filePath: action.request.filePath }),
+          ...(action.request.fileSessionId === undefined
+            ? {}
+            : { fileSessionId: action.request.fileSessionId }),
+          ...(action.request.isDirty === undefined
+            ? {}
+            : { isDirty: action.request.isDirty })
+        };
+      });
+      if (didChange === false) {
+        return unchanged(state);
+      }
       return changed({
         ...state,
-        tabs: state.tabs.map((tab) => {
-          if (
-            tab.pageKind !== "app" ||
-            tab.appId !== action.request.appId ||
-            tab.appInstanceId !== action.request.appInstanceId
-          ) {
-            return tab;
-          }
-
-          if (
-            tab.title === action.request.title
-            && tab.appIconKey === action.request.iconKey
-            && (action.request.filePath === undefined || tab.filePath === action.request.filePath)
-            && (action.request.route === undefined || tab.appRoute === action.request.route)
-            && (action.request.opaqueState === undefined
-              || tab.appOpaqueState === action.request.opaqueState)
-          ) {
-            return tab;
-          }
-
-          return {
-            ...tab,
-            title: action.request.title,
-            appIconKey: action.request.iconKey,
-            ...(action.request.route === undefined
-              ? {}
-              : { appRoute: action.request.route }),
-            ...(action.request.opaqueState === undefined
-              ? {}
-              : { appOpaqueState: action.request.opaqueState }),
-            ...(action.request.filePath === undefined
-              ? {}
-              : { filePath: action.request.filePath }),
-            ...(action.request.fileSessionId === undefined
-              ? {}
-              : { fileSessionId: action.request.fileSessionId }),
-            ...(action.request.isDirty === undefined
-              ? {}
-              : { isDirty: action.request.isDirty })
-          };
-        })
+        tabs: nextTabs
       });
+    }
 
     case "close-tab": {
       const nextTabId = toNonEmptyTrimmed(action.tabId);

@@ -29,6 +29,7 @@ import type {
 import type {
   SettingsAiLabels,
   SettingsAiModel,
+  SettingsAiSubscriptionLoginBridge,
 } from "./types";
 
 type UseSettingsAiModelOptions = {
@@ -652,6 +653,18 @@ export const useSettingsAiModel = ({
     [agentProviderCatalog],
   );
 
+  const subscriptionLogin = useMemo<SettingsAiSubscriptionLoginBridge | null>(() => {
+    const agent = desktopApi?.agent;
+    if (desktopApi === null || agent === undefined) {
+      return null;
+    }
+    return {
+      startAccountLogin: (request) => agent.startAccountLogin(request),
+      completeAccountLogin: (request) => agent.completeAccountLogin(request),
+      openExternal: (url) => desktopApi.openExternal(url),
+    };
+  }, [desktopApi]);
+
   return {
     isSaving,
     errorMessage,
@@ -701,6 +714,7 @@ export const useSettingsAiModel = ({
     disconnectAgentMcpServer,
     switchAgentAccount,
     removeAgentAccount,
+    subscriptionLogin,
     ...(onOpenSite === undefined ? {} : { openPageInNewTab: onOpenSite }),
   };
 };

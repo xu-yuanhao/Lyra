@@ -11,11 +11,11 @@ import {
 import { FileTypeIcon } from "../../components/FileTypeIcon";
 import { ToolDetails } from "./ToolDetails";
 import { useFoldAnchorVisible } from "../../hooks/useFoldAnchorVisible";
-import { languageFromPath, looksLikeUnifiedDiff } from "@workbench/syntax/language-from-path";
+import { languageFromPath } from "@workbench/syntax/language-from-path";
 import { HighlightedSource } from "@workbench/syntax/highlighted-source";
 import { t } from "@workbench/i18n";
 import { AppButton, AppShimmer } from "@renderer/ui/components";
-import { useData } from "../../data/DataProvider";
+import { useToolWorkbenchActions } from "./use-tool-workbench-actions";
 import {
   ActionTargetList,
   ClickableImage,
@@ -28,7 +28,7 @@ import {
 import { useToolAccordion } from "./tool-accordion";
 import { useFollowBottomUntilHover } from "./use-follow-bottom-until-hover";
 import { VirtualizedDiffView } from "./VirtualizedDiffView";
-import { parseUnifiedDiff } from "@workbench/agent-session-view-model/tool-parsing/diff";
+import { createArtifactPreviewModel, resolveArtifactMedia, resolveArtifactTargets } from "./artifact-preview-model";
 import { splitDisplayPath } from "../chat/changed-files";
 
 export type ThinkingEntry = { id: string; body: string; status: "running" | "done" };
@@ -52,6 +52,7 @@ export function ToolGroupBlock({
   thinkingEntries?: ThinkingEntry[];
   activityEntries?: readonly ToolGroupActivityEntry[];
 }) {
+  const { openSubagent, openFile: onOpenFile } = useToolWorkbenchActions();
   const isRunning = group.status === "running";
   const isSuspended = group.status === "suspended";
   const activityRows = activityEntries ?? [
@@ -151,6 +152,8 @@ export function ToolGroupBlock({
               ) : (
                 <ToolCallRow
                   call={row.call}
+                  openSubagent={openSubagent}
+                  onOpenFile={onOpenFile}
                   groupId={group.id}
                   groupOpen={open}
                 />
@@ -171,14 +174,17 @@ const editFileLabel = (filePath: string): string => {
 function ToolCallRow({
   call,
   groupId,
-  groupOpen
+  groupOpen,
+  openSubagent,
+  onOpenFile
 }: {
   call: ToolCall;
   groupId: string;
   groupOpen: boolean;
+  openSubagent: ReturnType<typeof useToolWorkbenchActions>["openSubagent"];
+  onOpenFile: (path: string) => void;
 }) {
   const accordion = useToolAccordion();
-  const { openSubagent } = useData();
   const subagentId = call.subagentId?.trim() ?? "";
   const isSubagent = subagentId.length > 0;
   const open = groupOpen && accordion.isEntryOpen(call.id, false);
@@ -243,6 +249,7 @@ function ToolCallRow({
           disabled={!hasDetails && !isSubagent}
         >
           <ToolCallHeadLabel
+            onOpenFile={onOpenFile}
             call={call}
             shimmer={groupOpen && call.status === "running"}
           />
@@ -286,35 +293,12 @@ function ToolCallRow({
   );
 }
 
-const artifactMediaSource = (
-  target: NonNullable<ToolCall["artifactTargets"]>[number]
-): string | null => {
-  if (/^lyra-file:\/\//iu.test(target.value)) {
-    return target.value;
-  }
-  // Generated media is downloaded into the local Artifact store before it is
-  // shown. Do not auto-load arbitrary remote targets while rendering history:
-  // that would disclose message-view activity to a third party.
-  if (/^[a-z][a-z\d+.-]*:\/\//iu.test(target.value)) return null;
-  return `lyra-file://preview?path=${encodeURIComponent(target.value)}&contentType=${encodeURIComponent(target.mediaType ?? "application/octet-stream")}`;
-};
-
 function ToolArtifacts({ call }: { readonly call: ToolCall }) {
-  const detailPreviewSource = call.details?.type === "lumen" || call.details?.type === "web"
-    ? call.details.screenshot
-    : undefined;
-  const artifactTargets = (call.artifactTargets ?? []).filter(
-    (target) => target.value !== detailPreviewSource
-  );
-  const mediaTargets = artifactTargets.filter((target) =>
-    /^(?:image|audio|video)\//iu.test(target.mediaType ?? "")
-  );
+  const artifactTargets = resolveArtifactTargets(call);
+  const mediaTargets = resolveArtifactMedia(call, artifactTargets);
   return (
     <div className="lyra-agents-tool-artifacts">
-      {mediaTargets.map((target) => {
-        const mediaType = target.mediaType?.toLowerCase() ?? "";
-        const source = artifactMediaSource(target);
-        if (source === null) return null;
+      {mediaTargets.map(({ target, mediaType, source }) => {
         if (mediaType.startsWith("image/")) {
           return (
             <ClickableImage
@@ -352,9 +336,7 @@ function ToolArtifacts({ call }: { readonly call: ToolCall }) {
         && !(call.details?.type === "edit" && call.details.hunks.length > 0) ? (
         <div className="lyra-agents-tool-artifact-preview-list">
           {call.artifactPreviews?.map((preview, index) => {
-            const unified = looksLikeUnifiedDiff(preview.text)
-              ? parseUnifiedDiff(preview.text)
-              : null;
+            const { unified, onCopy } = createArtifactPreviewModel(preview.text);
             return (
               <div className="lyra-agents-tool-artifact-preview" key={`${preview.path ?? preview.label}:${index}`}>
                 <div className="lyra-agents-tool-artifact-preview-head">
@@ -363,7 +345,7 @@ function ToolArtifacts({ call }: { readonly call: ToolCall }) {
                     variant="ghost"
                     size="sm"
                     type="button"
-                    onClick={() => void navigator.clipboard.writeText(preview.text)}
+                    onClick={onCopy}
                   >
                     {t("dialog.copyAction")}
                   </AppButton>
@@ -388,19 +370,20 @@ function ToolArtifacts({ call }: { readonly call: ToolCall }) {
 
 function ToolCallHeadLabel({
   call,
+  onOpenFile,
   shimmer = false
 }: {
   readonly call: ToolCall;
+  readonly onOpenFile: (path: string) => void;
   readonly shimmer?: boolean;
 }) {
   const targetFile = call.details?.type === "edit" || call.details?.type === "read"
     ? call.details.file
     : undefined;
-  const { openFileInWorkbench } = useData();
   const openTargetFile = (event: { stopPropagation: () => void }) => {
     if (targetFile === undefined) return;
     event.stopPropagation();
-    void openFileInWorkbench(targetFile).catch(() => undefined);
+    onOpenFile(targetFile);
   };
 
   return (

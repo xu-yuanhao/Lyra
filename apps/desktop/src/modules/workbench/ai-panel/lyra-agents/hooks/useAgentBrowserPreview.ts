@@ -60,6 +60,23 @@ export type AgentBrowserPreviewView = {
   readonly dismiss: () => void;
 };
 
+export const useAgentBrowserCapsule = (
+  input: Parameters<typeof useAgentBrowserPreview>[0],
+  targets: Parameters<typeof openAgentBrowserPreviewTarget>[1]
+) => {
+  const { items, promote, dismiss } = useAgentBrowserPreview(input);
+  const page = items[0];
+  if (page === undefined) return null;
+  return {
+    page,
+    onDismiss: input.isTurnRunning ? null : dismiss,
+    onOpen: () => {
+      promote(page.tabId);
+      openAgentBrowserPreviewTarget(page, targets);
+    }
+  };
+};
+
 export const useAgentBrowserPreview = ({
   desktopApi,
   isTurnRunning

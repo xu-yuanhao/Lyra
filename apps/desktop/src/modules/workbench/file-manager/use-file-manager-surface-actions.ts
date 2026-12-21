@@ -82,7 +82,9 @@ export const useFileManagerSurfaceActions = ({
     }
 
     const instanceId = state.instanceId;
-    const viewKind = state.viewKind;
+    const openContentContextMenu = renderModel.viewKind === "directory"
+      ? model.openDirectoryContextMenu
+      : renderModel.viewKind === "trash" ? model.openTrashContextMenu : undefined;
     const chooserCanConfirm = renderModel.chooserBar?.canConfirm === true;
     const chooserOnConfirm = chooser?.onConfirm;
 
@@ -208,15 +210,11 @@ export const useFileManagerSurfaceActions = ({
       onRecentLocationContextMenu: (recent, anchorX, anchorY) => {
         model.openRecentLocationContextMenu(instanceId, recent, anchorX, anchorY);
       },
-      onContentContextMenu: (anchorX, anchorY) => {
-        if (viewKind === "directory") {
-          model.openDirectoryContextMenu(instanceId, anchorX, anchorY);
-          return;
+      ...(openContentContextMenu === undefined ? {} : {
+        onContentContextMenu: (anchorX: number, anchorY: number) => {
+          openContentContextMenu(instanceId, anchorX, anchorY);
         }
-        if (viewKind === "trash") {
-          model.openTrashContextMenu(instanceId, anchorX, anchorY);
-        }
-      },
+      }),
       onDraftValueChange: (value) => {
         model.updateCreateDraft(instanceId, value);
       },
@@ -226,7 +224,8 @@ export const useFileManagerSurfaceActions = ({
       onCancelCreateDraft: () => {
         model.cancelCreateDraft(instanceId);
       },
-      onSelectEntry: (entryId, mode) => {
+      onSelectEntry: (entryId, { shiftKey, metaKey, ctrlKey }) => {
+        const mode = shiftKey ? "range" : metaKey || ctrlKey ? "toggle" : "replace";
         model.selectEntry(instanceId, entryId, mode);
       },
       onOpenEntry: (entry) => {

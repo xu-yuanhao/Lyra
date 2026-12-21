@@ -3,7 +3,6 @@ import { useCallback, useMemo } from "react";
 import { AppButton, AppLoadingState } from "@renderer/ui/components";
 import { useWorkbenchTitlebarContribution } from "../shell/titlebar-context";
 import type { SearchEngineDefinition } from "../browser-search/types";
-import { resolveNextSearchEngineSelection } from "../browser-search/service";
 
 export type BrowserPageSurfaceProps = {
   readonly tabId: string;
@@ -15,12 +14,7 @@ export type BrowserPageSurfaceProps = {
   readonly sourceFilterLabel?: string;
   readonly autoSearchLabel?: string;
   readonly webTabLabel?: string;
-  readonly onSearchEngineSelectionChange?: (
-    selection: {
-      readonly mode: "auto" | "manual";
-      readonly engineIds: readonly string[];
-    }
-  ) => void;
+  readonly onSelectSearchEngine?: (engineId: string | "auto") => void;
   readonly isLoading?: boolean;
   readonly loadingLabel: string;
   readonly onHostChange?: (tabId: string, element: HTMLElement | null) => void;
@@ -36,7 +30,7 @@ export const BrowserPageSurface = ({
   sourceFilterLabel,
   autoSearchLabel,
   webTabLabel,
-  onSearchEngineSelectionChange,
+  onSelectSearchEngine,
   isLoading = false,
   loadingLabel,
   onHostChange
@@ -72,7 +66,7 @@ export const BrowserPageSurface = ({
               }
               aria-label={`${sourceFilterLabel}: ${autoSearchLabel}`}
               onClick={() => {
-                onSearchEngineSelectionChange?.({ mode: "auto", engineIds: [] });
+                onSelectSearchEngine?.("auto");
               }}
             >
               {autoSearchLabel}
@@ -90,13 +84,7 @@ export const BrowserPageSurface = ({
                 }
                 aria-label={`${sourceFilterLabel}: ${engine.label}`}
                 onClick={() => {
-                  onSearchEngineSelectionChange?.(
-                    resolveNextSearchEngineSelection({
-                      currentMode: searchEngineSelectionMode ?? "auto",
-                      currentEngineIds: searchSelectedEngineIds,
-                      clickedEngineId: engine.id
-                    })
-                  );
+                  onSelectSearchEngine?.(engine.id);
                 }}
               >
                 {engine.label}
@@ -108,7 +96,7 @@ export const BrowserPageSurface = ({
     };
   }, [
     autoSearchLabel,
-    onSearchEngineSelectionChange,
+    onSelectSearchEngine,
     searchEngineSelectionMode,
     searchEngines,
     searchSelectedEngineIds,

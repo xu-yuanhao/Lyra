@@ -1,10 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { LyraDesktopApi } from "../../../shared/desktop-bridge";
 
 import type {
   FileManagerChooserMode,
   FileManagerModel
 } from "../file-manager";
 import type { WorkspaceTabsModel } from "../workspace-tabs";
+
+export const useSelectNativeDirectory = (desktopApi: LyraDesktopApi | null) => {
+  const files = desktopApi?.files;
+  return useCallback(async (): Promise<string | null> => {
+    const directories = await files?.selectDirectories();
+    return directories?.[0]?.path ?? null;
+  }, [files]);
+};
 
 type UseWorkbenchDirectoryChooserParams = {
   readonly fileManagerModel: FileManagerModel;
@@ -22,6 +31,17 @@ type WorkbenchDirectoryChooserModel = {
     instanceId: string
   ) => FileManagerChooserMode | null;
 };
+
+type ResolveChooser = WorkbenchDirectoryChooserModel["resolveFileManagerChooser"];
+
+export const useResolveWorkbenchFileChooser = (
+  resolveProject: ResolveChooser,
+  resolveDownloads: ResolveChooser,
+  resolveAttachment: ResolveChooser
+): ResolveChooser => useCallback(
+  (instanceId) => resolveProject(instanceId) ?? resolveDownloads(instanceId) ?? resolveAttachment(instanceId),
+  [resolveProject, resolveDownloads, resolveAttachment]
+);
 
 export const useWorkbenchDirectoryChooser = ({
   fileManagerModel,

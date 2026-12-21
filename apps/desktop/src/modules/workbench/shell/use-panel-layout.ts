@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -451,6 +452,10 @@ export const usePanelLayoutModel = (
       }),
     [appSidebarWidth, bottomHeight, isBottomPanelVisible, isLeftPanelVisible, leftWidth]
   );
+
+  useLayoutEffect(() => {
+    applyPanelLayoutCssVars(shellRootRef?.current, cssVars);
+  }, [shellRootRef, cssVars]);
 
   const toggleLeftPanel = useCallback(() => {
     setIsLeftPanelVisible((current) => !current);

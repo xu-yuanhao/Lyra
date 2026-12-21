@@ -2,34 +2,59 @@ import { getWorkbenchLocale } from "./locale-state";
 
 // Formatters read the locale store rather than i18next.language, which makes
 // formatting follow the same source of truth as React and preferences.
+// Cache Intl formatter instances per locale (same pattern as VS Code safeIntl)
+// so hot render paths like chat timestamps and file lists never reconstruct ICU formatters.
+let cachedLocale: string | null = null;
+let cachedTimeFormatter: Intl.DateTimeFormat | null = null;
+let cachedShortDateTimeFormatter: Intl.DateTimeFormat | null = null;
+let cachedMediumDateTimeFormatter: Intl.DateTimeFormat | null = null;
+let cachedNumberFormatter: Intl.NumberFormat | null = null;
+
+const ensureLocaleCache = (): string => {
+  const locale = getWorkbenchLocale();
+  if (cachedLocale !== locale) {
+    cachedLocale = locale;
+    cachedTimeFormatter = null;
+    cachedShortDateTimeFormatter = null;
+    cachedMediumDateTimeFormatter = null;
+    cachedNumberFormatter = null;
+  }
+  return locale;
+};
 
 /** Format timestamp as time-only (HH:mm, 24h) */
 export function formatTime(timestamp: number): string {
-  return new Intl.DateTimeFormat(getWorkbenchLocale(), {
+  const locale = ensureLocaleCache();
+  cachedTimeFormatter ??= new Intl.DateTimeFormat(locale, {
     hour: "2-digit",
     minute: "2-digit",
     hour12: false,
-  }).format(timestamp);
+  });
+  return cachedTimeFormatter.format(timestamp);
 }
 
 /** Format timestamp as short date+time (MM-dd HH:mm) */
 export function formatShortDateTime(timestamp: number): string {
-  return new Intl.DateTimeFormat(getWorkbenchLocale(), {
+  const locale = ensureLocaleCache();
+  cachedShortDateTimeFormatter ??= new Intl.DateTimeFormat(locale, {
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
-  }).format(timestamp);
+  });
+  return cachedShortDateTimeFormatter.format(timestamp);
 }
 
 /** Format timestamp as medium date+time (MMM dd, HH:mm) */
 export function formatMediumDateTime(timestamp: number): string {
-  return new Intl.DateTimeFormat(getWorkbenchLocale(), {
+  const locale = ensureLocaleCache();
+  cachedMediumDateTimeFormatter ??= new Intl.DateTimeFormat(locale, {
     month: "short",
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
-  }).format(timestamp);
+  });
+  return cachedMediumDateTimeFormatter.format(timestamp);
 }
 
 // ponytail: formatBytes 用二进制前缀 (KiB/MiB) — 代码库中最常见约定；toFixed 不走 locale 分组以保持原有行为
@@ -47,5 +72,7 @@ export function formatBytes(bytes: number): string {
 
 /** Format number with locale-aware digit grouping */
 export function formatNumber(n: number): string {
-  return n.toLocaleString(getWorkbenchLocale());
+  const locale = ensureLocaleCache();
+  cachedNumberFormatter ??= new Intl.NumberFormat(locale);
+  return cachedNumberFormatter.format(n);
 }

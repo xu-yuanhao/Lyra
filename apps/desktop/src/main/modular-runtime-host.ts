@@ -290,7 +290,8 @@ export const createModularRuntimeHost = async ({
   const runtimeUpdateCoordinator = createRuntimeUpdateCoordinator();
   const runtimeActivityTracker = createRuntimeActivityTrackingClient(
     restartableRuntime.client,
-    runtimeUpdateCoordinator
+    runtimeUpdateCoordinator,
+    storageRoots.modules.downloadManager
   );
   const runtimeClient = runtimeActivityTracker.client;
   const aria2ResourceLeases = createAria2ResourceLeaseHostService({

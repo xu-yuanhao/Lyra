@@ -28,9 +28,8 @@ export const FileManagerSurfaceView = ({
       />
     </section>
     <FileManagerChooserBar
-      renderModel={renderModel}
-      labels={labels}
-      actions={actions}
+      chooserBar={renderModel.chooserBar}
+      onConfirm={actions.onConfirmChooser}
     />
   </section>
 );

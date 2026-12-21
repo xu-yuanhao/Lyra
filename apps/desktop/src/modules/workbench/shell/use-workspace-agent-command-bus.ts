@@ -2,11 +2,11 @@ import { useEffect } from "react";
 
 import type { JsonValue } from "@lyra/app-runtime";
 
+import type { LyraDesktopApi } from "../../../shared/desktop-bridge";
 import type { AgentPlanBoardModel } from "../agent-plan-board";
 import type { AgentProjectTreeModel } from "../agent-project-tree";
 import { registerWorkspaceCoreCommand } from "../workspace-apps";
 import type { WorkspaceTab, WorkspaceTabsModel } from "../workspace-tabs";
-import { getDesktopApi } from "./service";
 
 export const AGENT_CORE_HOST_COMMANDS = {
   readSession: "lyra.core.agent.session.read",
@@ -130,8 +130,8 @@ const projectSession = (snapshot: {
   updatedAt: snapshot.updatedAt
 });
 
-const requireAgent = () => {
-  const agent = getDesktopApi()?.agent;
+const requireAgent = (desktopApi: LyraDesktopApi | null) => {
+  const agent = desktopApi?.agent;
   if (agent === undefined) {
     throw new Error("Lyra Agent runtime is unavailable.");
   }
@@ -170,10 +170,12 @@ const gitContext = (
 };
 
 export const useWorkspaceAgentCommandBus = ({
+  desktopApi,
   tabsModel,
   agentProjectTreeModel,
   agentPlanBoardModel
 }: {
+  readonly desktopApi: LyraDesktopApi | null;
   readonly tabsModel: WorkspaceTabsModel;
   readonly agentProjectTreeModel: AgentProjectTreeModel;
   readonly agentPlanBoardModel: AgentPlanBoardModel;
@@ -183,7 +185,7 @@ export const useWorkspaceAgentCommandBus = ({
       registerWorkspaceCoreCommand(AGENT_CORE_HOST_COMMANDS.readSession, async (value) => {
         const input = asRecord(value);
         const sessionId = sessionIdFromInput(tabsModel, input);
-        const snapshot = await requireAgent().readSession(
+        const snapshot = await requireAgent(desktopApi).readSession(
           sessionId === undefined ? {} : { sessionId }
         );
         return projectSession(snapshot);
@@ -192,7 +194,7 @@ export const useWorkspaceAgentCommandBus = ({
         const input = asRecord(value);
         const title = optionalString(input, "title");
         const workingDir = optionalString(input, "workingDir");
-        const snapshot = await requireAgent().createSession({
+        const snapshot = await requireAgent(desktopApi).createSession({
           ...(title === undefined ? {} : { title }),
           ...(workingDir === undefined ? {} : { workingDir })
         });
@@ -201,16 +203,16 @@ export const useWorkspaceAgentCommandBus = ({
       registerWorkspaceCoreCommand(AGENT_CORE_HOST_COMMANDS.sendTurn, async (value) => {
         const input = asRecord(value);
         const sessionId = requiredString(input, "sessionId");
-        await requireAgent().sendTurn({
+        await requireAgent(desktopApi).sendTurn({
           sessionId,
           text: requiredString(input, "text")
         });
-        return projectSession(await requireAgent().readSession({ sessionId }));
+        return projectSession(await requireAgent(desktopApi).readSession({ sessionId }));
       }, "agent:write"),
       registerWorkspaceCoreCommand(AGENT_CORE_HOST_COMMANDS.cancelTurn, async (value) => {
         const sessionId = requiredString(asRecord(value), "sessionId");
-        await requireAgent().cancelTurn({ sessionId });
-        return projectSession(await requireAgent().readSession({ sessionId }));
+        await requireAgent(desktopApi).cancelTurn({ sessionId });
+        return projectSession(await requireAgent(desktopApi).readSession({ sessionId }));
       }, "agent:write"),
       registerWorkspaceCoreCommand(AGENT_CORE_HOST_COMMANDS.listHistory, async (value) => {
         const input = asRecord(value);
@@ -218,15 +220,15 @@ export const useWorkspaceAgentCommandBus = ({
         const limit = typeof rawLimit === "number" && Number.isFinite(rawLimit)
           ? Math.max(1, Math.min(1_000, Math.floor(rawLimit)))
           : 200;
-        return toJsonValue(await requireAgent().listSessions({ limit }));
+        return toJsonValue(await requireAgent(desktopApi).listSessions({ limit }));
       }, "agent:read"),
       registerWorkspaceCoreCommand(AGENT_CORE_HOST_COMMANDS.readHistorySession, async (value) => {
         const sessionId = requiredString(asRecord(value), "sessionId");
-        return projectSession(await requireAgent().readSession({ sessionId }));
+        return projectSession(await requireAgent(desktopApi).readSession({ sessionId }));
       }, "agent:read"),
       registerWorkspaceCoreCommand(AGENT_CORE_HOST_COMMANDS.renameHistorySession, async (value) => {
         const input = asRecord(value);
-        return toJsonValue(await requireAgent().renameSession({
+        return toJsonValue(await requireAgent(desktopApi).renameSession({
           sessionId: requiredString(input, "sessionId"),
           title: optionalString(input, "title") ?? null
         }));
@@ -234,7 +236,7 @@ export const useWorkspaceAgentCommandBus = ({
       registerWorkspaceCoreCommand(AGENT_CORE_HOST_COMMANDS.saveHistorySession, async (value) => {
         const input = asRecord(value);
         const saved = input.saved !== false;
-        const agent = requireAgent();
+        const agent = requireAgent(desktopApi);
         return toJsonValue(saved
           ? await agent.saveSession({
               sessionId: requiredString(input, "sessionId"),
@@ -244,13 +246,13 @@ export const useWorkspaceAgentCommandBus = ({
       }, "agent:write"),
       registerWorkspaceCoreCommand(AGENT_CORE_HOST_COMMANDS.archiveHistorySession, async (value) => {
         const input = asRecord(value);
-        return toJsonValue(await requireAgent().archiveSession({
+        return toJsonValue(await requireAgent(desktopApi).archiveSession({
           sessionId: requiredString(input, "sessionId"),
           archived: input.archived === true
         }));
       }, "agent:write"),
       registerWorkspaceCoreCommand(AGENT_CORE_HOST_COMMANDS.deleteHistorySession, async (value) => {
-        return toJsonValue(await requireAgent().deleteSession({
+        return toJsonValue(await requireAgent(desktopApi).deleteSession({
           sessionId: requiredString(asRecord(value), "sessionId")
         }));
       }, "agent:write"),
@@ -258,7 +260,7 @@ export const useWorkspaceAgentCommandBus = ({
         const instanceId = requiredString(asRecord(value), "instanceId");
         const state = agentProjectTreeModel.getState(instanceId);
         if (state === null) return null;
-        const directory = await getDesktopApi()?.files.readDirectory({ path: state.rootPath });
+        const directory = await desktopApi?.files.readDirectory({ path: state.rootPath });
         return toJsonValue({
           ...state,
           entries: directory?.entries ?? []
@@ -266,7 +268,7 @@ export const useWorkspaceAgentCommandBus = ({
       }, "agent:read"),
       registerWorkspaceCoreCommand(AGENT_CORE_HOST_COMMANDS.readProjectDirectory, async (value) => {
         const path = requiredString(asRecord(value), "path");
-        const files = getDesktopApi()?.files;
+        const files = desktopApi?.files;
         if (files === undefined) {
           throw new Error("Lyra file service is unavailable.");
         }
@@ -324,7 +326,7 @@ export const useWorkspaceAgentCommandBus = ({
       }, "agent:write"),
       registerWorkspaceCoreCommand(AGENT_CORE_HOST_COMMANDS.readGit, async (value) => {
         const context = gitContext(tabsModel, asRecord(value));
-        return toJsonValue(await requireAgent().readGitStatus({
+        return toJsonValue(await requireAgent(desktopApi).readGitStatus({
           workingDir: context.workingDir
         }));
       }, "agent:git"),
@@ -335,7 +337,7 @@ export const useWorkspaceAgentCommandBus = ({
         if (scope !== undefined && scope !== "auto" && scope !== "staged" && scope !== "unstaged") {
           throw new Error(`Agent Git diff scope is invalid: ${scope}`);
         }
-        return toJsonValue(await requireAgent().readGitDiff({
+        return toJsonValue(await requireAgent(desktopApi).readGitDiff({
           workingDir: context.workingDir,
           path: requiredString(input, "path"),
           ...(scope === undefined ? {} : { scope })
@@ -344,7 +346,7 @@ export const useWorkspaceAgentCommandBus = ({
       registerWorkspaceCoreCommand(AGENT_CORE_HOST_COMMANDS.stageGitFile, async (value) => {
         const input = asRecord(value);
         const context = gitContext(tabsModel, input);
-        return toJsonValue((await requireAgent().stageGitFile({
+        return toJsonValue((await requireAgent(desktopApi).stageGitFile({
           workingDir: context.workingDir,
           path: requiredString(input, "path")
         })).snapshot);
@@ -352,7 +354,7 @@ export const useWorkspaceAgentCommandBus = ({
       registerWorkspaceCoreCommand(AGENT_CORE_HOST_COMMANDS.unstageGitFile, async (value) => {
         const input = asRecord(value);
         const context = gitContext(tabsModel, input);
-        return toJsonValue((await requireAgent().unstageGitFile({
+        return toJsonValue((await requireAgent(desktopApi).unstageGitFile({
           workingDir: context.workingDir,
           path: requiredString(input, "path")
         })).snapshot);
@@ -360,7 +362,7 @@ export const useWorkspaceAgentCommandBus = ({
       registerWorkspaceCoreCommand(AGENT_CORE_HOST_COMMANDS.discardGitFile, async (value) => {
         const input = asRecord(value);
         const context = gitContext(tabsModel, input);
-        return toJsonValue((await requireAgent().discardGitFile({
+        return toJsonValue((await requireAgent(desktopApi).discardGitFile({
           workingDir: context.workingDir,
           path: requiredString(input, "path")
         })).snapshot);
@@ -369,5 +371,5 @@ export const useWorkspaceAgentCommandBus = ({
     return () => {
       for (const registration of registrations) registration.dispose();
     };
-  }, [agentPlanBoardModel, agentProjectTreeModel, tabsModel]);
+  }, [agentPlanBoardModel, agentProjectTreeModel, desktopApi, tabsModel]);
 };

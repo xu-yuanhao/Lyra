@@ -73,6 +73,7 @@ export type UseTitlebarNavigationModelOptions = {
 
 export type TitlebarNavigationModel = {
   readonly mode: "normal" | "page-find";
+  readonly browserChromePopoverBridge: LyraDesktopApi["browserShell"] | undefined;
   readonly value: string;
   readonly placeholder: string;
   readonly ariaLabel: string;

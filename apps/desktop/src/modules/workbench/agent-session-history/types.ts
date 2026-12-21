@@ -4,6 +4,7 @@ import type {
   LyraDesktopApi
 } from "../../../shared/desktop-bridge";
 import type { BrowserHistoryEntry } from "../browser-history/service";
+export type { BrowserHistoryEntry };
 import type { WorkbenchLocale } from "../i18n";
 import type { GlobalDialogModel } from "../global-dialog";
 

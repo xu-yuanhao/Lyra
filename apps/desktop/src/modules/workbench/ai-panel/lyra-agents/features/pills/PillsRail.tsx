@@ -3,16 +3,14 @@
 // ============================================================================
 
 import { DiffStats } from "./DiffStats";
-import { useData } from "../../data/DataProvider";
+import type { summarizeDiffFiles } from "./diff-summary";
 
-export function PillsRail() {
-  const { diffFiles } = useData();
-  const hasDiff = diffFiles.length > 0;
-  if (!hasDiff) return null;
+export function PillsRail({ summary }: { readonly summary: ReturnType<typeof summarizeDiffFiles> }) {
+  if (summary === null) return null;
 
   return (
     <div className="lyra-agents-pills-rail">
-      <DiffStats files={diffFiles} />
+      <DiffStats {...summary} />
     </div>
   );
 }

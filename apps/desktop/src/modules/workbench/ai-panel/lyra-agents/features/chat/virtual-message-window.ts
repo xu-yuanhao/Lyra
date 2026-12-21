@@ -74,10 +74,12 @@ export const messageVirtualizerOptions = (
     }
     return height > 0 ? height : MESSAGE_ROW_ESTIMATE_PX;
   },
-  rangeExtractor: (range: Range) => messageRangeExtractor(
-    count,
-    getScrollElement()?.clientHeight ?? 0
-  )(range)
+  rangeExtractor: (range: Range) => {
+    if (range.endIndex === 0 && count > 0) {
+      return messageRangeExtractor(count, getScrollElement()?.clientHeight ?? 0)(range);
+    }
+    return defaultRangeExtractor(range);
+  }
 });
 
 /** Width settles quickly once a splitter drag stops; keep the mute window short. */

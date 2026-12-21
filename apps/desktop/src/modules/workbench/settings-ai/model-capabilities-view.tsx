@@ -13,7 +13,8 @@ import type {
   AgentModelEntry,
   AgentReasoningReplayField,
 } from "../../../shared/desktop-bridge";
-import type { SettingsAiLabels, SettingsAiModel } from "./types";
+import type { SettingsAiLabels } from "./types";
+import type { ModelCapabilityChanges } from "./model-actions";
 
 export type { SettingsAiLabels, SettingsAiModel } from "./types";
 
@@ -158,32 +159,16 @@ const localizeOptions = <T,>(
 type SettingsAiModelCapabilitiesViewProps = {
   readonly entry: SettingsAiRenderedModelEntry;
   readonly labels: SettingsAiLabels;
-  readonly model: Pick<SettingsAiModel, "updateAgentModelCapabilities">;
+  readonly onUpdate: (values: ModelCapabilityChanges) => void;
   readonly onBack: () => void;
-  readonly provider: string;
 };
 
 export const SettingsAiModelCapabilitiesView = ({
   entry,
   labels,
-  model,
+  onUpdate: update,
   onBack,
-  provider,
 }: SettingsAiModelCapabilitiesViewProps) => {
-  const update = (
-    values: Omit<
-      Parameters<NonNullable<SettingsAiModel["updateAgentModelCapabilities"]>>[0],
-      "provider" | "model"
-    >
-  ): void => {
-    if (provider.length === 0) return;
-    void model.updateAgentModelCapabilities?.({
-      provider,
-      model: entry.model,
-      ...values,
-    });
-  };
-
   return (
     <div className="lyra-settings-ai-model-flow lyra-settings-ai-models-surface lyra-settings-ai-provider-drill-in">
       <AppSubPageBack

@@ -1,5 +1,5 @@
 import * as React from "react";
-import { lazy, Suspense, useLayoutEffect, useState } from "react";
+import { lazy, Suspense, useLayoutEffect } from "react";
 import * as ReactDomClient from "react-dom/client";
 import { createRoot } from "react-dom/client";
 import * as ReactJsxRuntime from "react/jsx-runtime";
@@ -11,6 +11,8 @@ import {
   synchronizeInstalledWorkspaceAppModules
 } from "@workbench/workspace-apps";
 import { WorkbenchI18nProvider, t } from "@workbench/i18n";
+import { ProviderIconResolverProvider } from "@workbench/use-provider-site-icon";
+import type { LyraDesktopApi } from "../shared/desktop-bridge";
 import { AppErrorBoundary, AppStatusProvider } from "@renderer/ui/components";
 import { InstallerGate } from "./startup/InstallerGate";
 import { UninstallerGate } from "./startup/UninstallerGate";
@@ -19,14 +21,8 @@ import {
   dismissLyraBootstrapScreen,
   revealLyraBootstrapScreen
 } from "./startup/bootstrap-screen";
-import {
-  hasCompletedInstaller,
-  hasInstalledRelease,
-  readInstallerForceFromSearch,
-  shouldRunInstaller
-} from "./startup/installer-copy";
-import { readUninstallerForceFromSearch } from "./startup/uninstaller-copy";
-import { clearLocalStartupComplete } from "./startup/startup-preferences";
+import { useRendererStartup } from "./use-renderer-startup";
+import { isIgnoredWorkbenchWindowError } from "./window-error-filter";
 
 import "@fontsource/geist-sans/latin.css";
 import "@fontsource/geist-mono/latin.css";
@@ -41,20 +37,28 @@ const WorkbenchShell = lazy(async () => {
 });
 
 const WorkbenchShellReady = ({
+  desktopApi,
   onSignedOut
 }: {
+  readonly desktopApi: LyraDesktopApi | null;
   readonly onSignedOut: () => void;
 }) => {
   useLayoutEffect(() => {
     dismissLyraBootstrapScreen();
   }, []);
-  return <WorkbenchShell onSignedOut={onSignedOut} />;
+  return <WorkbenchShell desktopApi={desktopApi} onSignedOut={onSignedOut} />;
 };
 
 const rootElement = document.getElementById("app");
 if (rootElement === null) {
   throw new Error("renderer root #app is missing");
 }
+
+const desktopApi: LyraDesktopApi | null = window.lyraDesktop ?? null;
+const resolveProviderIcon = desktopApi?.agent?.resolveProviderIcon === undefined
+  ? null
+  : (request: Parameters<NonNullable<LyraDesktopApi["agent"]>["resolveProviderIcon"]>[0]) =>
+      desktopApi.agent!.resolveProviderIcon(request);
 
 installFirstPartyUiRuntime({
   react: React,
@@ -65,73 +69,17 @@ installFirstPartyUiRuntime({
   }
 });
 
-const workspaceAppModulesReady = synchronizeInstalledWorkspaceAppModules({
-  components: window.lyraDesktop.components
-});
-
-type RendererPhase = "boot" | "uninstall" | "install" | "startup" | "ready";
+const workspaceAppModulesReady = desktopApi === null
+  ? Promise.resolve([])
+  : synchronizeInstalledWorkspaceAppModules({
+      components: desktopApi.components
+    });
 
 const RendererRoot = () => {
-  const [phase, setPhase] = useState<RendererPhase>("boot");
-  const handleStartupReady = (): void => {
-    void workspaceAppModulesReady
-      .then((issues) => {
-        for (const issue of issues) {
-          console.error(
-            `[lyra-workspace-apps] ${issue.componentId} could not be restored: ${issue.message}`
-          );
-        }
-      })
-      .catch((error: unknown) => {
-        console.error("[lyra-workspace-apps] component registry synchronization failed", error);
-      })
-      .finally(() => setPhase("ready"));
-  };
-  const handleSignedOut = (): void => {
-    clearLocalStartupComplete();
-    setPhase("startup");
-  };
-  useLayoutEffect(() => {
-    let cancelled = false;
-    const api = window.lyraDesktop;
-    const openUninstaller = (): void => {
-      if (!cancelled) {
-        setPhase("uninstall");
-      }
-    };
-    const unsubscribeOpen = api.productUninstall.onOpenRequested(openUninstaller);
-    void (async () => {
-      const forceUninstaller = api.appMeta.forceUninstaller === true
-        || readUninstallerForceFromSearch(window.location.search);
-      if (forceUninstaller) {
-        openUninstaller();
-        return;
-      }
-      const force = api.appMeta.forceInstaller === true
-        || readInstallerForceFromSearch(window.location.search);
-      let installed = false;
-      try {
-        installed = hasInstalledRelease(await api.components.list());
-      } catch {
-        installed = false;
-      }
-      if (cancelled) {
-        return;
-      }
-      setPhase(shouldRunInstaller({
-        isPackaged: api.appMeta.isPackaged,
-        force,
-        hasCompletedMarker: hasCompletedInstaller(),
-        hasInstalledRelease: installed
-      })
-        ? "install"
-        : "startup");
-    })();
-    return () => {
-      cancelled = true;
-      unsubscribeOpen();
-    };
-  }, []);
+  const { phase, handleStartupReady, handleSignedOut, handleInstallComplete } = useRendererStartup(
+    workspaceAppModulesReady,
+    desktopApi
+  );
   useLayoutEffect(() => {
     if (phase === "boot" || phase === "startup" || phase === "uninstall") {
       revealLyraBootstrapScreen();
@@ -139,28 +87,35 @@ const RendererRoot = () => {
   }, [phase]);
   return (
     <WorkbenchI18nProvider>
-      <AppStatusProvider>
-        <AppErrorBoundary
-          className="lyra-app-root-error"
-          title={t("appStatus.unexpectedErrorTitle")}
-          description={t("appStatus.unexpectedErrorDescription")}
-          onError={dismissLyraBootstrapScreen}
+      <ProviderIconResolverProvider value={resolveProviderIcon}>
+        <AppStatusProvider
+          captureWindowErrors
+          defaultErrorTitle={() => t("appStatus.operationFailed")}
+          unexpectedErrorTitle={() => t("appStatus.unexpectedErrorTitle")}
+          shouldIgnoreWindowError={isIgnoredWorkbenchWindowError}
         >
-          {phase === "ready"
-            ? (
-              <Suspense fallback={null}>
-                <WorkbenchShellReady onSignedOut={handleSignedOut} />
-              </Suspense>
-            )
-            : phase === "uninstall"
-              ? <UninstallerGate />
-              : phase === "install"
-                ? <InstallerGate onComplete={() => setPhase("startup")} />
-                : phase === "startup"
-                  ? <StartupGate onReady={handleStartupReady} />
-                  : null}
-        </AppErrorBoundary>
-      </AppStatusProvider>
+          <AppErrorBoundary
+            className="lyra-app-root-error"
+            title={t("appStatus.unexpectedErrorTitle")}
+            description={t("appStatus.unexpectedErrorDescription")}
+            onError={dismissLyraBootstrapScreen}
+          >
+            {phase === "ready"
+              ? (
+                <Suspense fallback={null}>
+                  <WorkbenchShellReady desktopApi={desktopApi} onSignedOut={handleSignedOut} />
+                </Suspense>
+              )
+              : phase === "uninstall"
+                ? <UninstallerGate desktopApi={desktopApi} />
+                : phase === "install"
+                  ? <InstallerGate desktopApi={desktopApi} onComplete={handleInstallComplete} />
+                  : phase === "startup"
+                    ? <StartupGate desktopApi={desktopApi} onReady={handleStartupReady} />
+                    : null}
+          </AppErrorBoundary>
+        </AppStatusProvider>
+      </ProviderIconResolverProvider>
     </WorkbenchI18nProvider>
   );
 };

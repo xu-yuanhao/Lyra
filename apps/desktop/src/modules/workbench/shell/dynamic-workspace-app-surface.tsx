@@ -1,10 +1,5 @@
-import { useEffect, useRef, useState } from "react";
 import { AppButton, AppErrorState } from "@renderer/ui/components";
-
-import {
-  mountWorkspaceAppInstance,
-  unmountWorkspaceAppInstance
-} from "../workspace-apps";
+import { useDynamicWorkspaceApp } from "./use-dynamic-workspace-app";
 
 export type DynamicWorkspaceAppSurfaceProps = {
   readonly instanceId: string;
@@ -21,33 +16,11 @@ export const DynamicWorkspaceAppSurface = ({
   startFailedDescription,
   onRepair
 }: DynamicWorkspaceAppSurfaceProps) => {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    const container = containerRef.current;
-    if (container === null) {
-      return undefined;
-    }
-    let disposed = false;
-    void mountWorkspaceAppInstance(instanceId, container)
-      .then(() => {
-        if (disposed) {
-          void unmountWorkspaceAppInstance(instanceId);
-        }
-      })
-      .catch((mountError: unknown) => {
-        if (!disposed) {
-          setError(mountError instanceof Error ? mountError.message : String(mountError));
-        }
-      });
-    return () => {
-      disposed = true;
-      void unmountWorkspaceAppInstance(instanceId).catch((unmountError: unknown) => {
-        console.error("[lyra-workspace-apps] failed to unmount app surface", unmountError);
-      });
-    };
-  }, [instanceId]);
+  const mount = useDynamicWorkspaceApp(instanceId);
+  return <DynamicWorkspaceAppView {...{ title, repairLabel, startFailedDescription, onRepair }} {...mount} />;
+};
 
+const DynamicWorkspaceAppView = ({ title, repairLabel, startFailedDescription, onRepair, containerRef, error }: Omit<DynamicWorkspaceAppSurfaceProps, "instanceId"> & ReturnType<typeof useDynamicWorkspaceApp>) => {
   if (error !== null) {
     return (
       <AppErrorState

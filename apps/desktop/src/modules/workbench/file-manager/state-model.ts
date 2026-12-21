@@ -179,6 +179,10 @@ export const findSelectedTrashEntry = (
   return state.trashEntries.find((entry) => entry.id === state.selectedTrashEntryId) ?? null;
 };
 
+const DIRECTORY_ENTRY_COLLATOR = new Intl.Collator(undefined, {
+  sensitivity: "base"
+});
+
 const compareDirectoryEntries = (
   left: FileManagerEntry,
   right: FileManagerEntry
@@ -189,7 +193,7 @@ const compareDirectoryEntries = (
   if (left.kind === "file" && right.kind === "directory") {
     return 1;
   }
-  return left.name.toLowerCase().localeCompare(right.name.toLowerCase());
+  return DIRECTORY_ENTRY_COLLATOR.compare(left.name, right.name);
 };
 
 export const sortDirectoryEntries = (

@@ -1,4 +1,4 @@
-export { renderSoftwareStoreAppIcon } from "./service";
+export { renderSoftwareStoreAppIcon } from "./icon-registry";
 export {
   SOFTWARE_STORE_APP_ID,
   SOFTWARE_STORE_ICON_KEY,

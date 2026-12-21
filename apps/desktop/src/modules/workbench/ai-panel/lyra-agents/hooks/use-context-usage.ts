@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo } from "react";
+import type { LyraDesktopApi } from "../../../../../shared/desktop-bridge";
 import { useData } from "../data/DataProvider";
-import { getDesktopApi } from "../../../shell/service";
 
 export type ContextUsageStatus = "idle" | "compressing" | "compressed" | "failed";
 
@@ -21,7 +21,9 @@ const FALLBACK_CONTEXT_WINDOW = 128_000;
 // mask live forever.
 const POST_COMPRESSION_FUZZ_RATIO = 0.05;
 
-export const useContextUsage = (): ContextUsageState => {
+export const useContextUsage = (
+  desktopApi: LyraDesktopApi | null = null
+): ContextUsageState => {
   const { session, modelControls } = useData();
 
   const contextWindow = useMemo(() => {
@@ -44,9 +46,8 @@ export const useContextUsage = (): ContextUsageState => {
   const [optimisticTokenAfter, setOptimisticTokenAfter] = useState<number | null>(null);
 
   useEffect(() => {
-    const api = getDesktopApi();
-    if (api?.agent === undefined) return;
-    const unsubscribe = api.agent.onEvent((event) => {
+    if (desktopApi?.agent === undefined) return;
+    const unsubscribe = desktopApi.agent.onEvent((event) => {
       if (event.kind !== "contextCompressionProgress") return;
       if (event.status === "started") {
         setStatus("compressing");
@@ -62,7 +63,7 @@ export const useContextUsage = (): ContextUsageState => {
       }
     });
     return unsubscribe;
-  }, []);
+  }, [desktopApi]);
 
   const derivedTokenEstimate = session.tokenEstimate ?? 0;
   const effectiveWindow = contextWindow ?? FALLBACK_CONTEXT_WINDOW;

@@ -13,7 +13,7 @@ import type {
   FileManagerReadTrashResponse
 } from "../../../../shared/file-manager";
 import type { FileManagerSurfaceLabels } from "../types";
-import { useFileManagerModel } from "../service";
+import { useFileManagerModel } from "../use-file-manager-model";
 
 const labels: FileManagerSurfaceLabels = {
   title: "文件管理",

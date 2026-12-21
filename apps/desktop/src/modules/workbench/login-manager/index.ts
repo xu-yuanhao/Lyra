@@ -1,9 +1,9 @@
+export { renderLoginManagerAppIcon } from "./icon-registry";
 export {
   LOGIN_MANAGER_APP_ID,
   LOGIN_MANAGER_ICON_KEY,
   LOGIN_MANAGER_INSTANCE_ID,
-  createLoginManagerAppRequest,
-  renderLoginManagerAppIcon
+  createLoginManagerAppRequest
 } from "./service";
 export { LoginManagerSettingsSlot, type LoginManagerSettingsSlotProps } from "./settings-slot";
 export type {

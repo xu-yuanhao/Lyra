@@ -11,7 +11,7 @@ import {
 
 import type { I18nKey } from "../i18n";
 import type { ContextMenuModel, ContextMenuItem } from "../context-menu";
-import { disposeTerminalRendererForSession } from "../terminal-dock/pane-surface";
+import { disposeTerminalRendererForSession } from "../terminal-dock/use-terminal-pane-renderer";
 import type { TerminalDockModel } from "../terminal-dock/types";
 import type { WorkspaceTabsModel } from "../workspace-tabs/types";
 import type { LyraDesktopApi } from "../../../shared/desktop-bridge";

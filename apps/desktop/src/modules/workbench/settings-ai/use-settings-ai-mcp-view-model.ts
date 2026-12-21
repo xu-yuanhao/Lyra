@@ -115,14 +115,15 @@ export const useSettingsAiMcpViewModel = (model: SettingsAiModel) => {
     }
   }, []);
 
+  const input = query.trim();
+  const canAddServer = input.length > 0;
   const addServer = useCallback((): void => {
-    const input = query.trim();
-    if (input.length === 0) return;
+    if (!canAddServer) return;
     void runMcpOperation("input", async () => {
       await model.upsertAgentMcpServer?.({ input });
       setQuery("");
     });
-  }, [model.upsertAgentMcpServer, query, runMcpOperation]);
+  }, [canAddServer, input, model.upsertAgentMcpServer, runMcpOperation]);
 
   const editServer = useCallback((server: AgentMcpServer): void => {
     setEditingServerId(server.id);
@@ -178,6 +179,8 @@ export const useSettingsAiMcpViewModel = (model: SettingsAiModel) => {
 
   return {
     addServer,
+    canAddServer,
+    canSaveDraft: editingDraft !== null && mcpDraftReady(editingDraft),
     cancelEditServer,
     editServer,
     editingDraft,

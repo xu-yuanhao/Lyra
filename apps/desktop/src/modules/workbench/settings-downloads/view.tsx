@@ -1,11 +1,5 @@
-import { useEffect, useState } from "react";
-
 import { FolderOpen } from "@lyra/icons";
 
-import type {
-  DownloadManagerSettings,
-  DownloadManagerUpdateSettingsRequest
-} from "../../../shared/download-manager";
 import type { LyraDesktopApi } from "../../../shared/desktop-bridge";
 import {
   AppIconButton,
@@ -16,6 +10,7 @@ import {
   AppSwitch,
   AppTextarea
 } from "@renderer/ui/components";
+import { useDownloadSettings } from "./use-download-settings";
 import type { SettingsDownloadsLabels } from "./types";
 
 type Props = {
@@ -24,107 +19,33 @@ type Props = {
   readonly onChooseDirectory: () => Promise<string | null>;
 };
 
-const parseNonNegativeInt = (value: string, fallback: number): number => {
-  const parsed = Number.parseInt(value.trim(), 10);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+export const SettingsDownloadsView = ({ desktopApi, labels, onChooseDirectory }: Props) => {
+  const model = useDownloadSettings(desktopApi, onChooseDirectory);
+  return <DownloadSettingsContent model={model} labels={labels} />;
 };
 
-export const SettingsDownloadsView = ({ desktopApi, labels, onChooseDirectory }: Props) => {
-  const downloads = desktopApi?.downloads;
-  const [settings, setSettings] = useState<DownloadManagerSettings | null>(null);
-  const [proxyUrlDraft, setProxyUrlDraft] = useState("");
-  const [seedTimeDraft, setSeedTimeDraft] = useState("0");
-  const [trackersDraft, setTrackersDraft] = useState("");
-
-  useEffect(() => {
-    if (downloads === undefined) {
-      return;
-    }
-    let cancelled = false;
-    downloads.readSettings()
-      .then((next) => {
-        if (cancelled) {
-          return;
-        }
-        setSettings(next);
-        setProxyUrlDraft(next.proxy.url ?? "");
-        setSeedTimeDraft(String(next.bt.seedTimeMinutes));
-        setTrackersDraft(next.bt.trackerUrls.join("\n"));
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setSettings(null);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [downloads]);
-
-  if (downloads === undefined) {
-    return (
-      <AppSettingsSection label={labels.title}>
-        <AppSettingsRow title={labels.unavailable} />
-      </AppSettingsSection>
-    );
-  }
-
-  const update = async (request: DownloadManagerUpdateSettingsRequest): Promise<void> => {
-    const next = await downloads.updateSettings(request);
-    setSettings(next);
-    setProxyUrlDraft(next.proxy.url ?? "");
-    setSeedTimeDraft(String(next.bt.seedTimeMinutes));
-    setTrackersDraft(next.bt.trackerUrls.join("\n"));
-  };
-
-  if (settings === null) {
-    return (
-      <AppSettingsSection label={labels.title}>
-        <AppSettingsRow title={labels.unavailable} />
-      </AppSettingsSection>
-    );
-  }
-
-  const chooseDefaultDirectory = (): void => {
-    void onChooseDirectory()
-      .then((path) => {
-        if (path !== null && path !== (settings.defaultDirectory ?? "")) {
-          void update({ defaultDirectory: path });
-        }
-      })
-      .catch(() => undefined);
-  };
-
-  const commitProxyUrl = (): void => {
-    const trimmed = proxyUrlDraft.trim();
-    if (trimmed !== (settings.proxy.url ?? "")) {
-      void update({ proxy: { ...settings.proxy, url: trimmed.length === 0 ? undefined : trimmed } });
-    }
-  };
-
-  const commitSeedTime = (): void => {
-    const next = parseNonNegativeInt(seedTimeDraft, settings.bt.seedTimeMinutes);
-    if (next !== settings.bt.seedTimeMinutes) {
-      void update({ bt: { ...settings.bt, seedTimeMinutes: next } });
-    }
-  };
-
-  const commitTrackers = (): void => {
-    const urls = trackersDraft
-      .split(/\r?\n/u)
-      .map((line) => line.trim())
-      .filter((line) => line.length > 0);
-    if (urls.join("\n") !== settings.bt.trackerUrls.join("\n")) {
-      void update({ bt: { ...settings.bt, trackerUrls: urls } });
-    }
-  };
+const DownloadSettingsContent = ({ model, labels }: {
+  readonly model: ReturnType<typeof useDownloadSettings>;
+  readonly labels: SettingsDownloadsLabels;
+}) => {
+  if (model === null) return (
+    <AppSettingsSection label={labels.title}>
+      <AppSettingsRow title={labels.unavailable} />
+    </AppSettingsSection>
+  );
+  const {
+    defaultDirectory, proxyMode, showProxyUrl, dhtEnabled, peerExchangeEnabled, localPeerDiscoveryEnabled,
+    proxyUrlDraft, setProxyUrlDraft, seedTimeDraft, setSeedTimeDraft, trackersDraft, setTrackersDraft,
+    chooseDefaultDirectory, commitProxyUrl, commitSeedTime, commitTrackers, changeProxyMode, changeDht,
+    changePeerExchange, changeLocalPeerDiscovery
+  } = model;
 
   return (
     <div className="lyra-settings-downloads">
       <AppSettingsSection label={labels.title}>
         <AppSettingsRow
           title={labels.defaultDirectory}
-          description={settings.defaultDirectory ?? labels.defaultDirectorySystem}
+          description={defaultDirectory ?? labels.defaultDirectorySystem}
           control={(
             <AppIconButton
               type="button"
@@ -145,22 +66,18 @@ export const SettingsDownloadsView = ({ desktopApi, labels, onChooseDirectory }:
               ariaLabel={labels.proxyMode}
               className="lyra-settings-select"
               contentClassName="lyra-settings-select-content"
-              value={settings.proxy.mode}
+              value={proxyMode}
               options={[
                 { value: "system", label: labels.proxyModeSystem },
                 { value: "direct", label: labels.proxyModeDirect },
                 { value: "http", label: labels.proxyModeHttp },
                 { value: "socks5", label: labels.proxyModeSocks5 }
               ]}
-              onValueChange={(mode) => {
-                if (mode !== settings.proxy.mode) {
-                  void update({ proxy: { mode, url: settings.proxy.url } });
-                }
-              }}
+              onValueChange={changeProxyMode}
             />
           )}
         />
-        {settings.proxy.mode === "http" || settings.proxy.mode === "socks5" ? (
+        {showProxyUrl ? (
           <AppSettingsRow
             title={labels.proxyUrl}
             control={(
@@ -183,11 +100,9 @@ export const SettingsDownloadsView = ({ desktopApi, labels, onChooseDirectory }:
           title={labels.btDht}
           control={(
             <AppSwitch
-              checked={settings.bt.dhtEnabled}
+              checked={dhtEnabled}
               aria-label={labels.btDht}
-              onCheckedChange={(dhtEnabled) => {
-                void update({ bt: { ...settings.bt, dhtEnabled } });
-              }}
+              onCheckedChange={changeDht}
             />
           )}
         />
@@ -195,11 +110,9 @@ export const SettingsDownloadsView = ({ desktopApi, labels, onChooseDirectory }:
           title={labels.btPeerExchange}
           control={(
             <AppSwitch
-              checked={settings.bt.peerExchangeEnabled}
+              checked={peerExchangeEnabled}
               aria-label={labels.btPeerExchange}
-              onCheckedChange={(peerExchangeEnabled) => {
-                void update({ bt: { ...settings.bt, peerExchangeEnabled } });
-              }}
+              onCheckedChange={changePeerExchange}
             />
           )}
         />
@@ -207,11 +120,9 @@ export const SettingsDownloadsView = ({ desktopApi, labels, onChooseDirectory }:
           title={labels.btLocalPeerDiscovery}
           control={(
             <AppSwitch
-              checked={settings.bt.localPeerDiscoveryEnabled}
+              checked={localPeerDiscoveryEnabled}
               aria-label={labels.btLocalPeerDiscovery}
-              onCheckedChange={(localPeerDiscoveryEnabled) => {
-                void update({ bt: { ...settings.bt, localPeerDiscoveryEnabled } });
-              }}
+              onCheckedChange={changeLocalPeerDiscovery}
             />
           )}
         />

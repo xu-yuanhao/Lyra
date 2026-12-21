@@ -1,6 +1,6 @@
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 
-import { TerminalPaneSurface } from "./pane-surface";
+import { TerminalPaneSurface, type TerminalPaneSurfaceProps } from "./pane-surface";
 import type {
   TerminalDockLabels,
   TerminalDockPane,
@@ -26,6 +26,22 @@ export type TerminalWorkspaceSurfaceProps = {
 
 export const TerminalWorkspaceSurface = ({
   desktopApi,
+  ...props
+}: TerminalWorkspaceSurfaceProps) => (
+  <TerminalWorkspaceView
+    {...props}
+    renderPane={(paneProps) => (
+      <TerminalPaneSurface key={paneProps.pane.id} {...paneProps} desktopApi={desktopApi} />
+    )}
+  />
+);
+
+type TerminalWorkspaceViewProps = Omit<TerminalWorkspaceSurfaceProps, "desktopApi"> & {
+  readonly renderPane: (props: Omit<TerminalPaneSurfaceProps, "desktopApi">) => ReactNode;
+};
+
+const TerminalWorkspaceView = ({
+  renderPane,
   labels,
   themeSignature,
   uiThemeId,
@@ -33,7 +49,7 @@ export const TerminalWorkspaceSurface = ({
   panes,
   onFocusPane,
   onClosePane
-}: TerminalWorkspaceSurfaceProps) => {
+}: TerminalWorkspaceViewProps) => {
   const contribution = useMemo(
     () => ({
       ariaLabel: tab.title,
@@ -54,25 +70,17 @@ export const TerminalWorkspaceSurface = ({
             : "lyra-terminal-panes lyra-terminal-panes-horizontal"
         }
       >
-        {panes.map((pane) => (
-          <TerminalPaneSurface
-            key={pane.id}
-            pane={pane}
-            terminalTabId={tab.id}
-            active={pane.id === tab.activePaneId}
-            desktopApi={desktopApi}
-            labels={labels}
-            themeSignature={themeSignature}
-            uiThemeId={uiThemeId}
-            canClose={panes.length > 1}
-            onClose={() => {
-              onClosePane(pane.id);
-            }}
-            onFocus={() => {
-              onFocusPane(pane.id);
-            }}
-          />
-        ))}
+        {panes.map((pane) => renderPane({
+          pane,
+          terminalTabId: tab.id,
+          active: pane.id === tab.activePaneId,
+          labels,
+          themeSignature,
+          uiThemeId,
+          canClose: panes.length > 1,
+          onClose: () => onClosePane(pane.id),
+          onFocus: () => onFocusPane(pane.id)
+        }))}
       </section>
     </section>
   );

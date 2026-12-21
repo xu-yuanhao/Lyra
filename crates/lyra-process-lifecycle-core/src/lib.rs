@@ -3,6 +3,11 @@ use std::time::Duration;
 
 pub const WATCHER_BIN_ENV: &str = "LYRA_DAEMON_WATCHER_BIN";
 pub const WATCHER_PARENT_PID_ENV: &str = "LYRA_DAEMON_PARENT_PID";
+/// Set by a daemon's spawner: the pid whose exit must end this daemon.
+/// Unlike WATCHER_PARENT_PID_ENV this never leaks into grandchild watcher
+/// spawns, so a role host can tether its exec child without changing what
+/// the exec child's own PTY watchers watch.
+pub const DAEMON_HOST_PID_ENV: &str = "LYRA_DAEMON_HOST_PID";
 pub const PARENT_DEATH_SIGNAL: i32 = 15;
 
 const DEFAULT_WATCHER_GRACE_MS: u64 = 1_500;
@@ -69,6 +74,138 @@ pub fn spawn_parent_death_watcher(target_pid: u32, kill_group: bool) {
 
     let _ = command.spawn();
 }
+
+/// Exit the current process once the host named in DAEMON_HOST_PID_ENV is
+/// gone. This is the in-process tether that keeps a daemon from outliving
+/// its spawner: PR_SET_PDEATHSIG covers Linux children, the job object
+/// covers a daemon's own children, but nothing else covers the daemon
+/// itself when the desktop crashes, the terminal is closed, or the quit
+/// path kills the utility process before it can kill the daemon.
+///
+/// Windows waits on an opened process handle instead of polling the pid,
+/// so a recycled pid cannot fool the tether into staying alive.
+///
+/// Returns false when no tether was installed, so callers can tell an
+/// unwatched daemon apart from a watched one.
+pub fn tether_daemon_to_host_pid(host_pid: u32) -> bool {
+    if host_pid == 0 || host_pid == std::process::id() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        tether_daemon_to_host_pid_windows(host_pid)
+    }
+    #[cfg(not(windows))]
+    {
+        tether_daemon_to_host_pid_polling(host_pid)
+    }
+}
+
+/// Read DAEMON_HOST_PID_ENV and tether to it. Returns whether a tether was
+/// installed. Watcher and elevated-helper modes exit before reaching this.
+pub fn tether_daemon_to_host_from_env() -> bool {
+    match std::env::var(DAEMON_HOST_PID_ENV) {
+        Ok(value) => match value.trim().parse::<u32>() {
+            Ok(host_pid) => tether_daemon_to_host_pid(host_pid),
+            Err(_) => false,
+        },
+        Err(_) => false,
+    }
+}
+
+/// Never `eprintln!` here: a torn-down stderr pipe (the spawner just died,
+/// after all) makes `eprintln!` panic, and a panicking tether thread would
+/// leave the daemon alive — the exact orphan this exists to prevent.
+fn tether_log(message: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "{message}");
+}
+
+#[cfg(windows)]
+fn tether_daemon_to_host_pid_windows(host_pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_ACCESS_DENIED, WAIT_FAILED, WAIT_OBJECT_0,
+    };
+    use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
+    use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject, INFINITE};
+
+    // windows_sys handles are raw pointers, which are not Send; this newtype
+    // promises the handle is closed on drop and nothing else shares it.
+    struct SendableHandle(windows_sys::Win32::Foundation::HANDLE);
+    unsafe impl Send for SendableHandle {}
+    impl Drop for SendableHandle {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+
+    let handle = unsafe { OpenProcess(SYNCHRONIZE, 0, host_pid) };
+    if handle.is_null() {
+        let error = unsafe { GetLastError() };
+        if error == ERROR_ACCESS_DENIED {
+            // The host cannot be watched from here; run untethered rather
+            // than kill a daemon whose host is still alive.
+            return false;
+        }
+        // Any other failure (typically ERROR_INVALID_PARAMETER) means the
+        // host pid is already gone: do not linger as an orphan.
+        tether_log(&format!(
+            "lyra daemon host pid {host_pid} no longer exists; exiting"
+        ));
+        std::process::exit(0);
+    }
+    // Wrap before spawn: a `move` closure that receives the raw handle is
+    // checked for Send with the pointer still in its captures, which fails;
+    // moving the SendableHandle in as an already-Send value works.
+    let handle = SendableHandle(handle);
+    let wait_result = std::thread::Builder::new()
+        .name("lyra-host-tether".to_string())
+        .spawn(move || {
+            let result = unsafe { WaitForSingleObject(handle.0, INFINITE) };
+            drop(handle);
+            if result == WAIT_OBJECT_0 || result == WAIT_FAILED {
+                tether_log(&format!(
+                    "lyra daemon host pid {host_pid} is gone; exiting to avoid becoming an orphan"
+                ));
+                std::process::exit(0);
+            }
+        });
+    wait_result.is_ok()
+}
+
+#[cfg(unix)]
+fn tether_daemon_to_host_pid_polling(host_pid: u32) -> bool {
+    // A spawner that died between spawn and tether install must not leave
+    // us behind either.
+    if !process_exists(host_pid) {
+        tether_log(&format!(
+            "lyra daemon host pid {host_pid} no longer exists; exiting"
+        ));
+        std::process::exit(0);
+    }
+    let spawned = std::thread::Builder::new()
+        .name("lyra-host-tether".to_string())
+        .spawn(move || loop {
+            if !process_exists(host_pid) {
+                tether_log(&format!(
+                    "lyra daemon host pid {host_pid} is gone; exiting to avoid becoming an orphan"
+                ));
+                std::process::exit(0);
+            }
+            std::thread::sleep(HOST_TETHER_POLL_INTERVAL);
+        });
+    spawned.is_ok()
+}
+
+#[cfg(not(any(unix, windows)))]
+fn tether_daemon_to_host_pid_polling(_host_pid: u32) -> bool {
+    false
+}
+
+#[cfg(unix)]
+const HOST_TETHER_POLL_INTERVAL: Duration = Duration::from_millis(2_000);
 
 pub fn terminate_process_tree(target_pid: u32, force: bool) {
     terminate_target(target_pid, true, force);
@@ -382,5 +519,21 @@ mod tests {
     #[test]
     fn ignores_non_watcher_args() {
         assert_eq!(parse_parent_watcher_args(["--socket".to_string()]), None);
+    }
+
+    #[test]
+    fn tether_refuses_its_own_pid_and_zero() {
+        assert!(!tether_daemon_to_host_pid(0));
+        assert!(!tether_daemon_to_host_pid(std::process::id()));
+    }
+
+    #[test]
+    fn tether_from_env_absent_or_garbage_is_untethered() {
+        // No env in the test harness: must report untethered, not exit.
+        std::env::remove_var(DAEMON_HOST_PID_ENV);
+        assert!(!tether_daemon_to_host_from_env());
+        std::env::set_var(DAEMON_HOST_PID_ENV, "not-a-pid");
+        assert!(!tether_daemon_to_host_from_env());
+        std::env::remove_var(DAEMON_HOST_PID_ENV);
     }
 }

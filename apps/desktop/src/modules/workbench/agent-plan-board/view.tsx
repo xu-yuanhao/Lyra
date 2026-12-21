@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import {
   Check,
   CheckCircle2,
@@ -37,11 +37,12 @@ import type {
 import { useWorkbenchTitlebarContribution } from "../shell/titlebar-context";
 import { LyraMarkdown } from "../ai-panel/lyra-agents/features/rich-text/LyraMarkdown";
 import { PlanTempChat } from "./temp-chat";
+import { usePlanMarkdownRevision } from "./use-plan-markdown-revision";
+import { usePlanResume } from "./use-plan-resume";
+import { usePlanManagerActions } from "./use-plan-manager-actions";
+import { usePlanDeleteConfirmation } from "./use-plan-delete-confirmation";
 import type { AgentPlanBoardSurfaceProps } from "./types";
 import {
-  editableLineId,
-  parseMarkdownBlocks,
-  replaceMarkdownLine,
   type EditableMarkdownBlock
 } from "./markdown-blocks";
 
@@ -62,28 +63,6 @@ const TodoStatusIcon = ({ status }: { readonly status: string }) => {
   return <Circle size={14} />;
 };
 
-const normalizeAnnotation = (
-  block: EditableMarkdownBlock,
-  text: string,
-  kind: AgentPlanAnnotation["kind"]
-): AgentPlanAnnotation => ({
-  id: `plan-annotation-${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`}`,
-  lineId: editableLineId(block.lineIndex),
-  line: block.lineIndex + 1,
-  kind,
-  text: text.trim(),
-  createdAt: new Date().toISOString()
-});
-
-const annotationsForBlock = (
-  annotations: readonly AgentPlanAnnotation[],
-  block: EditableMarkdownBlock
-): readonly AgentPlanAnnotation[] =>
-  annotations.filter((annotation) =>
-    annotation.lineId === editableLineId(block.lineIndex)
-    || annotation.line === block.lineIndex + 1
-  );
-
 const MarkdownPreview = ({
   labels,
   markdown,
@@ -95,80 +74,24 @@ const MarkdownPreview = ({
   readonly annotations: readonly AgentPlanAnnotation[];
   readonly onRevise?: AgentPlanBoardSurfaceProps["onRevisePlan"];
 }) => {
-  const blocks = useMemo(() => parseMarkdownBlocks(markdown), [markdown]);
-  const [editingKey, setEditingKey] = useState<string | null>(null);
-  const [commentingKey, setCommentingKey] = useState<string | null>(null);
-  const [draft, setDraft] = useState("");
-  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const revision = usePlanMarkdownRevision(markdown, annotations, labels, onRevise);
+  return <MarkdownPreviewContent labels={labels} revision={revision} />;
+};
 
-  const startEdit = (block: EditableMarkdownBlock): void => {
-    setCommentingKey(null);
-    setEditingKey(block.key);
-    setDraft(block.text);
-  };
-  const startComment = (block: EditableMarkdownBlock): void => {
-    setEditingKey(null);
-    setCommentingKey(block.key);
-    setDraft("");
-  };
-  const cancel = (): void => {
-    setEditingKey(null);
-    setCommentingKey(null);
-    setDraft("");
-  };
-  const saveEdit = async (block: EditableMarkdownBlock): Promise<void> => {
-    const text = draft.trim();
-    if (text.length === 0 || onRevise === undefined) {
-      cancel();
-      return;
-    }
-    setBusyKey(block.key);
-    try {
-      await onRevise({
-        markdown: replaceMarkdownLine(markdown, block, text),
-        annotations: [
-          ...annotations,
-          normalizeAnnotation(block, text, "edit")
-        ],
-        source: "user_edit",
-        summary: labels.editLine
-      });
-      cancel();
-    } finally {
-      setBusyKey(null);
-    }
-  };
-  const saveComment = async (block: EditableMarkdownBlock): Promise<void> => {
-    const text = draft.trim();
-    if (text.length === 0 || onRevise === undefined) {
-      cancel();
-      return;
-    }
-    setBusyKey(block.key);
-    try {
-      await onRevise({
-        markdown,
-        annotations: [
-          ...annotations,
-          normalizeAnnotation(block, text, "comment")
-        ],
-        source: "user_edit",
-        summary: labels.commentLine
-      });
-      cancel();
-    } finally {
-      setBusyKey(null);
-    }
-  };
+const MarkdownPreviewContent = ({ labels, revision }: {
+  readonly labels: AgentPlanBoardSurfaceProps["labels"];
+  readonly revision: ReturnType<typeof usePlanMarkdownRevision>;
+}) => {
+  const { blocks, annotationsForBlock, editingKey, commentingKey, draft, setDraft, busyKey, canRevise, startEdit, startComment, cancel, saveEdit, saveComment } = revision;
 
   const renderEditableShell = (
     block: EditableMarkdownBlock,
     content: JSX.Element
   ): JSX.Element => {
-    const blockAnnotations = annotationsForBlock(annotations, block);
+    const blockAnnotations = annotationsForBlock(block);
     const isEditing = editingKey === block.key;
     const isCommenting = commentingKey === block.key;
-    const disabled = busyKey === block.key || onRevise === undefined;
+    const disabled = busyKey === block.key || !canRevise;
     return (
       <div key={block.key} className="lyra-agent-plan-board-line">
         <div className="lyra-agent-plan-board-line-content">
@@ -235,7 +158,7 @@ const MarkdownPreview = ({
             </div>
           ) : null}
         </div>
-        {onRevise !== undefined && !isEditing && !isCommenting ? (
+        {canRevise && !isEditing && !isCommenting ? (
           <div className="lyra-agent-plan-board-line-actions">
             <AppIconButton
               className="lyra-agent-plan-board-line-icon-btn"
@@ -346,33 +269,28 @@ const TodoList = ({
   </div>
 );
 
-const PlanTodoDetail = ({
-  labels,
-  plan,
-  todo,
-  onRevisePlan,
-  onResumePlan
-}: {
+type PlanTodoDetailProps = {
   readonly labels: AgentPlanBoardSurfaceProps["labels"];
   readonly plan: AgentPlanSnapshot;
   readonly todo: AgentProjectTodoSnapshot | null;
   readonly onRevisePlan?: AgentPlanBoardSurfaceProps["onRevisePlan"];
   readonly onResumePlan?: () => Promise<void>;
-}) => {
-  const isSetAside = plan.phase === "set_aside";
-  const [resuming, setResuming] = useState(false);
-  const handleResume = async (): Promise<void> => {
-    if (onResumePlan === undefined || resuming) return;
-    setResuming(true);
-    try {
-      await onResumePlan();
-    } finally {
-      setResuming(false);
-    }
-  };
+};
+
+const PlanTodoDetail = ({ onResumePlan, ...props }: PlanTodoDetailProps) => {
+  const resume = usePlanResume(props.plan.phase, onResumePlan);
+  return <PlanTodoDetailContent {...props} resume={resume} />;
+};
+
+const PlanTodoDetailContent = ({ labels, plan, todo, onRevisePlan, resume }:
+  Omit<PlanTodoDetailProps, "onResumePlan"> & {
+    readonly resume: ReturnType<typeof usePlanResume>;
+  }
+) => {
+  const { canShowResume, resuming, handleResume } = resume;
   return (
     <>
-      {isSetAside && onResumePlan !== undefined ? (
+      {canShowResume ? (
         <div className="lyra-agent-plan-board-inline-actions">
           <span className="lyra-agent-plan-board-badge is-set-aside">{labels.setAsideBadge}</span>
           <AppButton
@@ -415,15 +333,7 @@ const PlanTodoDetail = ({
   );
 };
 
-const PlanBoardNavigator = ({
-  labels,
-  plans,
-  selectedPlanId,
-  currentTitle,
-  loading,
-  onOpenPlan,
-  onDeletePlan
-}: {
+type PlanBoardNavigatorProps = {
   readonly labels: AgentPlanBoardSurfaceProps["labels"];
   readonly plans: readonly AgentProjectPlanSummary[];
   readonly selectedPlanId: string | null;
@@ -431,20 +341,24 @@ const PlanBoardNavigator = ({
   readonly loading: boolean;
   readonly onOpenPlan: ((planId: string) => Promise<void>) | undefined;
   readonly onDeletePlan: ((planId: string) => Promise<void>) | undefined;
+};
+
+const PlanBoardNavigator = ({ onOpenPlan, onDeletePlan, ...props }: PlanBoardNavigatorProps) => {
+  const actions = usePlanManagerActions(onOpenPlan, onDeletePlan);
+  return <PlanBoardNavigatorContent {...props} actions={actions} />;
+};
+
+const PlanBoardNavigatorContent = ({
+  labels,
+  plans,
+  selectedPlanId,
+  currentTitle,
+  loading,
+  actions
+}: Omit<PlanBoardNavigatorProps, "onOpenPlan" | "onDeletePlan"> & {
+  readonly actions: ReturnType<typeof usePlanManagerActions>;
 }) => {
-  const [busyPlanId, setBusyPlanId] = useState<string | null>(null);
-  const runPlanAction = async (
-    planId: string,
-    action: ((planId: string) => Promise<void>) | undefined
-  ): Promise<void> => {
-    if (action === undefined || busyPlanId !== null) return;
-    setBusyPlanId(planId);
-    try {
-      await action(planId);
-    } finally {
-      setBusyPlanId(null);
-    }
-  };
+  const { busyPlanId, canOpenPlan, canDeletePlan, openPlan, deletePlan } = actions;
   const triggerTitle = currentTitle.trim().length > 0 ? currentTitle : labels.manager;
   const [menuOpen, setMenuOpen] = useState(false);
 
@@ -475,7 +389,7 @@ const PlanBoardNavigator = ({
           const selected = selectedPlanId === plan.planId;
           const title = plan.title.trim().length > 0 ? plan.title : labels.openPlan;
           const busy = busyPlanId === plan.planId || loading;
-          const openDisabled = busy || onOpenPlan === undefined;
+          const openDisabled = busy || !canOpenPlan;
           return (
             <div
               key={plan.planId}
@@ -486,7 +400,7 @@ const PlanBoardNavigator = ({
                 disabled={openDisabled}
                 data-active={selected ? "true" : undefined}
                 onSelect={() => {
-                  void runPlanAction(plan.planId, onOpenPlan);
+                  void openPlan(plan.planId);
                 }}
               >
                 <Check
@@ -497,7 +411,7 @@ const PlanBoardNavigator = ({
                 />
                 <span className="lyra-app-menu-item-label">{title}</span>
               </AppMenuItem>
-              {onDeletePlan === undefined ? null : (
+              {canDeletePlan ? (
                 <AppIconButton
                   type="button"
                   className="lyra-agent-plan-board-chat-menu-delete"
@@ -513,12 +427,12 @@ const PlanBoardNavigator = ({
                     event.preventDefault();
                     event.stopPropagation();
                     setMenuOpen(false);
-                    void runPlanAction(plan.planId, onDeletePlan);
+                    void deletePlan(plan.planId);
                   }}
                 >
                   <Trash2 size={13} />
                 </AppIconButton>
-              )}
+              ) : null}
             </div>
           );
         })}
@@ -538,8 +452,7 @@ const PlanWorkspace = ({
   labels,
   plan,
   todo,
-  parentSessionId,
-  desktopApi,
+  chat,
   onRevisePlan,
   onResumePlan,
   plans,
@@ -551,8 +464,7 @@ const PlanWorkspace = ({
   readonly labels: AgentPlanBoardSurfaceProps["labels"];
   readonly plan: AgentPlanSnapshot | null;
   readonly todo: AgentProjectTodoSnapshot | null;
-  readonly parentSessionId: string;
-  readonly desktopApi: AgentPlanBoardSurfaceProps["desktopApi"];
+  readonly chat: ReactNode;
   readonly onRevisePlan?: AgentPlanBoardSurfaceProps["onRevisePlan"];
   readonly onResumePlan?: () => Promise<void>;
   readonly plans?: readonly AgentProjectPlanSummary[];
@@ -593,14 +505,7 @@ const PlanWorkspace = ({
           />
         )}
       </header>
-      <PlanTempChat
-        key={plan?.activePlanId ?? "none"}
-        labels={labels}
-        parentSessionId={parentSessionId}
-        plan={plan}
-        desktopApi={desktopApi}
-        onApplyRevision={onRevisePlan}
-      />
+      {chat}
     </aside>
   </div>
 );
@@ -611,65 +516,27 @@ export const AgentPlanBoardSurface = ({
   desktopApi,
   onOpenManagedPlan,
   onDeleteManagedPlan,
-  onRefreshManager,
+  onResumePlan: resumePlan,
   onRevisePlan,
   openDialog
 }: AgentPlanBoardSurfaceProps) => {
   const plan = state.mode === "detail" ? state.plan : state.selectedPlan;
-  // Deleting a managed plan is destructive and irreversible, so route it through
-  // the global confirmation dialog. Without a dialog host we fall back to the raw
-  // delete so the action still works (e.g. in tests).
-  const confirmDeleteManagedPlan = useMemo(() => {
-    if (onDeleteManagedPlan === undefined) return undefined;
-    if (openDialog === undefined) return onDeleteManagedPlan;
-    const plans = state.mode === "manager" ? state.plans : [];
-    return (planId: string): Promise<void> =>
-      new Promise<void>((resolve) => {
-        const target = plans.find((entry) => entry.planId === planId);
-        openDialog({
-          title: labels.deleteConfirmTitle,
-          description: labels.deleteConfirmDescription,
-          source: {
-            title: labels.title,
-            subtitle: target?.title ?? labels.manager,
-            iconLabel: "AI",
-            iconTone: "danger"
-          },
-          actions: [
-            { id: "cancel", label: labels.cancel, onSelect: () => resolve() },
-            {
-              id: "delete",
-              label: labels.deleteConfirmAction,
-              tone: "danger",
-              onSelect: () => {
-                void onDeleteManagedPlan(planId).finally(() => resolve());
-              }
-            }
-          ]
-        });
-      });
-  }, [
-    onDeleteManagedPlan,
-    openDialog,
+  const renderChat = (snapshot: AgentPlanSnapshot | null) => (
+    <PlanTempChat
+      key={snapshot?.activePlanId ?? "none"}
+      labels={labels}
+      parentSessionId={state.agentSessionId}
+      plan={snapshot}
+      desktopApi={desktopApi}
+      onApplyRevision={onRevisePlan}
+    />
+  );
+  const confirmDeleteManagedPlan = usePlanDeleteConfirmation({
     state,
-    labels.deleteConfirmTitle,
-    labels.deleteConfirmDescription,
-    labels.deleteConfirmAction,
-    labels.title,
-    labels.manager,
-    labels.cancel
-  ]);
-  const resumePlan = useMemo(() => {
-    const agent = desktopApi?.agent;
-    if (agent?.respondPlanReview === undefined) return undefined;
-    const sessionId = state.agentSessionId;
-    return async (): Promise<void> => {
-      await agent.respondPlanReview({ sessionId, action: "resume" });
-      // Manager view reads from the persisted store, so refresh it explicitly;
-      // the detail view updates from runtime session-snapshot events.
-      if (state.mode === "manager") await onRefreshManager?.();
-    };
-  }, [desktopApi, state.agentSessionId, state.mode, onRefreshManager]);
+    labels,
+    ...(onDeleteManagedPlan === undefined ? {} : { onDeleteManagedPlan }),
+    ...(openDialog === undefined ? {} : { openDialog })
+  });
   const titlebarContent = useMemo(() => (
     <div className="lyra-agent-plan-board-titlebar">
       <span>{state.title}</span>
@@ -683,45 +550,38 @@ export const AgentPlanBoardSurface = ({
     content: titlebarContent
   });
 
-  if (state.mode === "manager") {
-    const selectedPlan = state.selectedPlan;
-    return (
-      <div className="lyra-agent-plan-board">
-        {state.error !== null ? (
-          <AppStatusMessage className="lyra-agent-plan-board-error lyra-app-status-message-boxed" role="alert" tone="error">
-            {state.error}
-          </AppStatusMessage>
-        ) : null}
-        <PlanWorkspace
-          labels={labels}
-          plan={selectedPlan}
-          todo={state.selectedProjectTodo}
-          parentSessionId={state.agentSessionId}
-          desktopApi={desktopApi}
-          onRevisePlan={onRevisePlan}
-          plans={state.plans}
-          selectedPlanId={selectedPlan?.activePlanId ?? null}
-          plansLoading={state.loading}
-          {...(onOpenManagedPlan === undefined ? {} : { onOpenPlan: onOpenManagedPlan })}
-          {...(confirmDeleteManagedPlan === undefined ? {} : { onDeletePlan: confirmDeleteManagedPlan })}
-          {...(resumePlan === undefined ? {} : { onResumePlan: resumePlan })}
-        />
-      </div>
-    );
-  }
-
+  const manager = state.mode === "manager" ? state : null;
   return (
-    <div className="lyra-agent-plan-board">
+    <PlanBoardFrame error={manager?.error ?? null}>
       <PlanWorkspace
         labels={labels}
-        plan={state.plan}
-        todo={state.projectTodo}
-        parentSessionId={state.agentSessionId}
-        desktopApi={desktopApi}
+        plan={plan}
+        todo={state.mode === "manager" ? state.selectedProjectTodo : state.projectTodo}
+        chat={renderChat(plan)}
         onRevisePlan={onRevisePlan}
-        selectedPlanId={state.plan.activePlanId}
+        selectedPlanId={plan?.activePlanId ?? null}
+        {...(manager === null ? {} : {
+          plans: manager.plans,
+          plansLoading: manager.loading,
+          ...(onOpenManagedPlan === undefined ? {} : { onOpenPlan: onOpenManagedPlan }),
+          ...(confirmDeleteManagedPlan === undefined ? {} : { onDeletePlan: confirmDeleteManagedPlan })
+        })}
         {...(resumePlan === undefined ? {} : { onResumePlan: resumePlan })}
       />
-    </div>
+    </PlanBoardFrame>
   );
 };
+
+const PlanBoardFrame = ({ error, children }: {
+  readonly error: string | null;
+  readonly children: ReactNode;
+}) => (
+  <div className="lyra-agent-plan-board">
+    {error !== null ? (
+      <AppStatusMessage className="lyra-agent-plan-board-error lyra-app-status-message-boxed" role="alert" tone="error">
+        {error}
+      </AppStatusMessage>
+    ) : null}
+    {children}
+  </div>
+);

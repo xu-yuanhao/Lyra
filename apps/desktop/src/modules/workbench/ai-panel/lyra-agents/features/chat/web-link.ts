@@ -1,6 +1,6 @@
 import type { WorkspaceTab } from "../../../../workspace-tabs/types";
 import { readBrowserHistoryEntries } from "../../../../browser-history/service";
-import { getDesktopApi } from "../../../../shell/service";
+import type { ProviderIconResolver } from "../../../../use-provider-site-icon";
 import type { ComposerLinkSegment } from "./message-citation";
 import { parseComposerHttpUrl, websiteLinkLabel } from "./web-link-display";
 
@@ -97,7 +97,10 @@ const autoResolvableWebsiteOrigin = (rawUrl: string): string | null => {
 export const cachedWebsiteFaviconUrl = (url: string): string | null =>
   resolvedWebsiteFavicons.get(autoResolvableWebsiteOrigin(url) ?? "") ?? null;
 
-export const resolveWebsiteFaviconUrl = async (url: string): Promise<string | null> => {
+export const resolveWebsiteFaviconUrl = async (
+  url: string,
+  resolveProviderIcon?: ProviderIconResolver | null
+): Promise<string | null> => {
   const origin = autoResolvableWebsiteOrigin(url);
   if (origin === null) {
     return null;
@@ -109,11 +112,10 @@ export const resolveWebsiteFaviconUrl = async (url: string): Promise<string | nu
   if (existingRequest !== undefined) {
     return await existingRequest;
   }
-  const agentApi = getDesktopApi()?.agent;
-  if (agentApi === undefined) {
+  if (resolveProviderIcon === undefined || resolveProviderIcon === null) {
     return null;
   }
-  const request = agentApi.resolveProviderIcon({ baseUrl: origin, publicOnly: true })
+  const request = resolveProviderIcon({ baseUrl: origin, publicOnly: true })
     .then(({ iconUrl }) => iconUrl?.trim() || null)
     .catch(() => null)
     .then((iconUrl) => {

@@ -1,3 +1,4 @@
+import type { LyraDesktopApi } from "../../../shared/desktop-bridge";
 import { WORKBENCH_RESOLVED_THEMES, WORKBENCH_THEME_IDS } from "./config";
 import type {
   WorkbenchResolvedThemeId,
@@ -198,4 +199,39 @@ export const resolveMaterialThemeVars = (
   materialVars["--lyra-shadow-elevated-lg"] =
     "0 16px 44px color-mix(in srgb, var(--lyra-text-primary) 16%, transparent)";
   return materialVars;
+};
+
+export const syncWindowThemeSource = (
+  desktopApi: LyraDesktopApi | null,
+  theme: WorkbenchThemeId
+): void => {
+  void desktopApi?.windowControls.setThemeSource?.(
+    resolveWorkbenchNativeThemeSource(theme)
+  ).catch((error: unknown) => {
+    console.warn(`[lyra-theme] failed to sync native window theme: ${String(error)}`);
+  });
+};
+
+export const syncDocumentThemeTone = (
+  resolvedThemeId: WorkbenchResolvedThemeId
+): void => {
+  if (typeof document === "undefined") {
+    return;
+  }
+  const tone = resolvedThemeId.endsWith("-dark") ? "dark" : "light";
+  document.documentElement.dataset.lyraThemeTone = tone;
+  document.documentElement.style.colorScheme = tone;
+};
+
+export const syncCssVarsToDocumentRoot = (
+  vars: Record<`--${string}`, string>
+): void => {
+  if (typeof document === "undefined") {
+    return;
+  }
+
+  const root = document.documentElement;
+  for (const [name, value] of Object.entries(vars)) {
+    root.style.setProperty(name, value);
+  }
 };

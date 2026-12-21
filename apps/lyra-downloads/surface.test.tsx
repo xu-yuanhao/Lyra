@@ -4,6 +4,7 @@ import { isValidElement, type ReactElement, type ReactNode } from "react";
 
 import { enUS } from "./src/l10n/en-US.ts";
 import { DownloadsEmbeddedChrome } from "./src/surface.tsx";
+import { toDownloadRow } from "./src/use-downloads.ts";
 
 const walk = (node: ReactNode, visit: (element: ReactElement) => void): void => {
   if (node === null || node === undefined || typeof node === "boolean") return;
@@ -31,7 +32,7 @@ const flatten = (node: ReactNode): { readonly classes: string; readonly text: st
 test("embedded chrome keeps the Files Downloads class tree and copy", () => {
   const tree = DownloadsEmbeddedChrome({
     labels: enUS,
-    tasks: [{
+    tasks: [toDownloadRow({
       id: "download-1",
       url: "https://example.com/archive.zip",
       fileName: "archive.zip",
@@ -44,10 +45,13 @@ test("embedded chrome keeps the Files Downloads class tree and copy", () => {
       priority: "normal",
       connectionsRequested: 1,
       connectionsActive: 1
-    }],
+    }, enUS)],
     urlDraft: "https://example.com/next.zip",
+    canEnqueue: true,
+    canPauseAll: true,
+    canResumeAll: false,
+    canCancelAll: true,
     error: null,
-    busyKey: null,
     onUrlDraftChange: () => undefined,
     onSubmitUrl: () => undefined,
     onPause: () => undefined,

@@ -12,6 +12,7 @@ import type {
   FileTextEncoding,
   FileWriteResult
 } from "../../../shared/file-manager";
+import type { FilePreviewHost } from "../file-preview/detect-html-preview";
 
 export type FileEditorAppId = "file-editor";
 
@@ -154,6 +155,7 @@ export type FileEditorModel = {
   ) => Promise<readonly LspLocation[]>;
   readonly subscribe: (onStoreChange: () => void) => () => void;
   readonly subscribeLspEvents: (listener: (event: LspRuntimeEvent) => void) => () => void;
+  readonly previewHost?: FilePreviewHost;
 };
 
 export type UseFileEditorModelOptions = {

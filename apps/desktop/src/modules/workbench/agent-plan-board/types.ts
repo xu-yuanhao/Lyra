@@ -130,7 +130,7 @@ export type AgentPlanBoardSurfaceProps = {
   readonly desktopApi: LyraDesktopApi | null;
   readonly onOpenManagedPlan?: (planId: string) => Promise<void>;
   readonly onDeleteManagedPlan?: (planId: string) => Promise<void>;
-  readonly onRefreshManager?: () => Promise<void>;
+  readonly onResumePlan?: () => Promise<void>;
   readonly onRevisePlan?: (request: AgentPlanBoardRevisionRequest) => Promise<void>;
   readonly openDialog?: GlobalDialogModel["openDialog"];
 };

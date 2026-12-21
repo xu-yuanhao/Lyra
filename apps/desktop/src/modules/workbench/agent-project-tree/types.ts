@@ -60,6 +60,7 @@ export type AgentProjectTreeAppState = {
 
 export type AgentProjectTreeModel = {
   readonly getState: (instanceId: string) => AgentProjectTreeAppState | null;
+  readonly subscribe?: (onStoreChange: () => void) => () => void;
   readonly ensureInstance: (
     instanceId: string,
     options: {

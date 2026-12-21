@@ -702,6 +702,7 @@ export const useTitlebarNavigationModel = ({
 
   return {
     mode: pageFindActive ? "page-find" : "normal",
+    browserChromePopoverBridge: desktopApi?.browserShell,
     value,
     placeholder: resolvedPlaceholder,
     ariaLabel,

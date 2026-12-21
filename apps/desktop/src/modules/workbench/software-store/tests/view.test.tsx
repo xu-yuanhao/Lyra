@@ -21,6 +21,7 @@ import { SoftwareStoreSurface } from "../view";
 import type { SoftwareStoreSurfaceProps } from "../types";
 import type { SoftwareCapabilitiesRegistryModel } from "../../software-capabilities";
 import {
+  executeWorkspaceAppCommand,
   readWorkspaceAppVersionState,
   registerWorkspaceAppModule
 } from "../../workspace-apps";
@@ -262,6 +263,7 @@ const renderStore = (
     onUiPackIdChange: vi.fn(),
     onOpenBuiltinApp: vi.fn(),
     onOpenSettingsRoute: vi.fn(),
+    onExecuteModuleCommand: (commandId) => executeWorkspaceAppCommand(commandId, {}),
     ...overrides
   };
   render(

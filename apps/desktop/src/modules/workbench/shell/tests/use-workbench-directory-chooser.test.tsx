@@ -3,7 +3,28 @@ import { describe, expect, test, vi } from "vitest";
 
 import type { FileManagerAppState, FileManagerModel } from "../../file-manager";
 import type { WorkspaceTab, WorkspaceTabsModel } from "../../workspace-tabs";
-import { useWorkbenchDirectoryChooser } from "../use-workbench-directory-chooser";
+import { useResolveWorkbenchFileChooser, useWorkbenchDirectoryChooser } from "../use-workbench-directory-chooser";
+
+test("stops routing a chooser request after the first match", () => {
+  const resolveProject = vi.fn(() => null);
+  const mode = {
+    kind: "downloads-directory",
+    confirmLabel: "Confirm",
+    promptLabel: "Choose a directory",
+    selectPlaceholder: "Select a directory",
+    onConfirm: vi.fn()
+  } as const;
+  const resolveDownloads = vi.fn(() => mode);
+  const resolveAttachment = vi.fn(() => null);
+  const { result } = renderHook(() =>
+    useResolveWorkbenchFileChooser(resolveProject, resolveDownloads, resolveAttachment)
+  );
+
+  expect(result.current("chooser-1")).toBe(mode);
+  expect(resolveProject).toHaveBeenCalledWith("chooser-1");
+  expect(resolveDownloads).toHaveBeenCalledWith("chooser-1");
+  expect(resolveAttachment).not.toHaveBeenCalled();
+});
 
 const createTabsModel = () => {
   let tabs: readonly WorkspaceTab[] = [];

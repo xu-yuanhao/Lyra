@@ -8,13 +8,16 @@ import {
 } from "react";
 
 import { AppButton, AppIconButton } from "@renderer/ui/components";
-import { executeWorkspaceAppCommand } from "../workspace-apps";
 import { cx } from "../ui-primitives";
 import {
   WorkbenchTitlebarActiveContributionContext,
   WorkbenchTitlebarContextProvider,
   WorkbenchTitlebarContextSlot
 } from "./titlebar-context";
+import {
+  useWorkbenchChromeCommandExecutor,
+  type WorkbenchChromeCommandExecutor
+} from "./workbench-chrome-composer-meta";
 import { useWorkbenchChromeBusContribution } from "./workbench-chrome-hooks";
 import { TitlebarNavigation, type TitlebarNavigationPrimaryActionKind } from "./titlebar-navigation";
 import { useWorkspaceTabNavigationChrome } from "./titlebar-navigation-chrome";
@@ -32,9 +35,11 @@ const renderChromeActionIcon = (iconKey: string | undefined, size: number): Reac
 };
 
 const WorkbenchChromeToolbarContextFromBus = ({
-  scope
+  scope,
+  executeCommand
 }: {
   readonly scope: WorkbenchChromeScopeV1;
+  readonly executeCommand: WorkbenchChromeCommandExecutor | null;
 }) => {
   const contribution = useWorkbenchChromeBusContribution(scope, "toolbarContext");
   if (contribution === null) {
@@ -69,7 +74,7 @@ const WorkbenchChromeToolbarContextFromBus = ({
                       aria-pressed={action.active === true}
                       disabled={action.disabled === true}
                       onClick={() => {
-                        void executeWorkspaceAppCommand(action.commandId, {});
+                        void executeCommand?.(action.commandId);
                       }}
                     >
                       {action.label}
@@ -86,7 +91,7 @@ const WorkbenchChromeToolbarContextFromBus = ({
                       title={action.label}
                       disabled={action.disabled === true}
                       onClick={() => {
-                        void executeWorkspaceAppCommand(action.commandId, {});
+                        void executeCommand?.(action.commandId);
                       }}
                     >
                       {renderChromeActionIcon(action.iconKey, 14)}
@@ -108,11 +113,15 @@ const WorkbenchChromeToolbarContextFromBus = ({
 };
 
 export const WorkbenchChromeToolbarContextSlot = ({
-  activeTabId
+  activeTabId,
+  onExecuteCommand
 }: {
   readonly activeTabId: string | null;
+  readonly onExecuteCommand?: WorkbenchChromeCommandExecutor;
 }) => {
   const legacyContribution = useContext(WorkbenchTitlebarActiveContributionContext);
+  const contextExecuteCommand = useWorkbenchChromeCommandExecutor();
+  const executeCommand = onExecuteCommand ?? contextExecuteCommand;
   const busScope = useMemo(
     (): WorkbenchChromeScopeV1 | null =>
       activeTabId === null ? null : { kind: "workspaceTab", tabId: activeTabId },
@@ -125,7 +134,12 @@ export const WorkbenchChromeToolbarContextSlot = ({
 
   return (
     <>
-      {busScope === null ? null : <WorkbenchChromeToolbarContextFromBus scope={busScope} />}
+      {busScope === null ? null : (
+        <WorkbenchChromeToolbarContextFromBus
+          scope={busScope}
+          executeCommand={executeCommand}
+        />
+      )}
       {legacyContribution === null ? null : <WorkbenchTitlebarContextSlot />}
     </>
   );

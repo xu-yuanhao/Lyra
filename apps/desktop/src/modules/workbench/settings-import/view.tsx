@@ -1,15 +1,13 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
+import { useImportSettings } from "./use-import-settings";
 
 import type {
-  AgentImportDetection,
-  AgentImportPreferences,
   AgentImportSource,
   AgentImportSourceId
 } from "../../../shared/agent";
 import type {
   BrowserImportBrowserId,
   BrowserImportProfile,
-  BrowserImportResult
 } from "../../../shared/browser-import";
 import type { LyraDesktopApi } from "../../../shared/desktop-bridge";
 import braveIconUrl from "@renderer/assets/import-sources/brave.svg";
@@ -135,118 +133,38 @@ const BrowserTitle = ({ profile }: { readonly profile: BrowserImportProfile }) =
   </span>
 );
 
-const emptyPreferences = (): AgentImportPreferences => ({
-  sources: {
-    claude: { skills: true, mcp: true },
-    cursor: { skills: true, mcp: true },
-    codex: { skills: true, mcp: true },
-    opencode: { skills: true, mcp: true },
-    zed: { skills: true, mcp: true }
-  }
-});
-
-const sourceDescription = (
-  detection: AgentImportDetection | undefined,
-  labels: SettingsImportLabels
-): string | undefined => {
-  if (detection === undefined) return undefined;
-  const total = detection.candidates.length;
-  const conflict = detection.counts.conflict ?? 0;
-  const pending = (detection.counts.pending ?? 0) + (detection.counts.update ?? 0);
-  if (total === 0 && detection.diagnostics.length > 0) return labels.needsAttention;
-  if (total === 0) return labels.noContent;
-  if (conflict > 0 && pending === 0) return labels.needsAttention;
-  return `${detection.candidates.filter((item) => item.kind === "skill").length} ${labels.skills} · ${detection.candidates.filter((item) => item.kind === "mcp").length} ${labels.mcp}`;
-};
-
-const actionState = (
-  detection: AgentImportDetection | undefined
-): "detect" | "sync" | "synced" | "attention" | "empty" => {
-  if (detection === undefined) return "detect";
-  if (detection.candidates.length === 0 && detection.diagnostics.length > 0) return "attention";
-  if (detection.candidates.length === 0) return "empty";
-  if ((detection.counts.pending ?? 0) + (detection.counts.update ?? 0) > 0) return "sync";
-  if ((detection.counts.conflict ?? 0) > 0 || detection.diagnostics.length > 0) return "attention";
-  return "synced";
-};
-
-const browserImportSummary = (
-  result: BrowserImportResult,
-  labels: SettingsImportLabels
-): string => {
-  const counts = `${result.cookies.imported} ${labels.cookies} · ${result.localStorage.originsImported} ${labels.sites}`;
-  if (result.issue === "system_keyring_unavailable") return `${counts} · ${labels.browserIssueKeyring}`;
-  if (result.issue === "windows_app_bound_unsupported") return `${counts} · ${labels.browserIssueAppBound}`;
-  if (result.issue === undefined) return counts;
-  return `${counts} · ${labels.browserIssueGeneric}`;
-};
-
 /**
  * One row per browser profile, so a browser with three profiles shows up three
  * times. The rows join the agent import list: same divider, same row shape.
  */
 const BrowserImportRows = ({
-  browserImport,
+  model,
   labels
 }: {
-  readonly browserImport: NonNullable<LyraDesktopApi["browserImport"]>;
+  readonly model: NonNullable<ReturnType<typeof useImportSettings>["browser"]>;
   readonly labels: SettingsImportLabels;
 }) => {
-  const [profiles, setProfiles] = useState<readonly BrowserImportProfile[] | null>(null);
-  const [pendingProfileId, setPendingProfileId] = useState<string | null>(null);
-  const [results, setResults] = useState<Readonly<Record<string, BrowserImportResult>>>({});
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    void browserImport.listProfiles()
-      .then((response) => {
-        if (!cancelled) setProfiles(response.profiles);
-      })
-      .catch((reason: unknown) => {
-        if (!cancelled) {
-          setProfiles([]);
-          setError(reason instanceof Error ? reason.message : String(reason));
-        }
-      });
-    return () => { cancelled = true; };
-  }, [browserImport]);
-
-  const handleImport = async (profile: BrowserImportProfile): Promise<void> => {
-    if (pendingProfileId !== null) return;
-    setPendingProfileId(profile.id);
-    setError(null);
-    try {
-      const result = await browserImport.run({ profileId: profile.id });
-      setResults((value) => ({ ...value, [profile.id]: result }));
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      setPendingProfileId(null);
-    }
-  };
-
+  const { rows, error } = model;
   return (
     <>
-      {profiles === null ? null : profiles.length === 0 ? (
+      {rows === null ? null : rows.length === 0 ? (
         <AppSettingsRow title={labels.browserEmpty} description={labels.browsersDescription} />
-      ) : profiles.map((profile) => {
-        const result = results[profile.id];
+      ) : rows.map(({ profile, description, pending, disabled, onImport }) => {
         return (
           <AppSettingsRow
             key={profile.id}
             title={<BrowserTitle profile={profile} />}
             className="lyra-settings-import-source lyra-settings-import-browser"
-            description={result === undefined ? undefined : browserImportSummary(result, labels)}
+            description={description}
             control={(
               <AppButton
                 type="button"
                 variant="outline"
                 size="md"
-                disabled={pendingProfileId !== null}
-                onClick={() => void handleImport(profile)}
+                disabled={disabled}
+                onClick={onImport}
               >
-                {pendingProfileId === profile.id ? labels.loading : labels.browserImport}
+                {pending ? labels.loading : labels.browserImport}
               </AppButton>
             )}
           />
@@ -258,84 +176,35 @@ const BrowserImportRows = ({
 };
 
 export const SettingsImportView = ({ desktopApi, labels }: Props) => {
-  const agent = desktopApi?.agent;
-  const [sources, setSources] = useState<readonly AgentImportSource[]>([]);
-  const [preferences, setPreferences] = useState<AgentImportPreferences>(emptyPreferences);
-  const [detections, setDetections] = useState<Partial<Record<AgentImportSourceId, AgentImportDetection>>>({});
-  const [selectedSourceId, setSelectedSourceId] = useState<AgentImportSourceId | null>(null);
-  const [pendingSourceId, setPendingSourceId] = useState<AgentImportSourceId | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const selectedSource = useMemo(
-    () => sources.find((source) => source.id === selectedSourceId) ?? null,
-    [selectedSourceId, sources]
-  );
+  const settings = useImportSettings(desktopApi, labels);
+  return <ImportSettingsContent {...settings} labels={labels} />;
+};
 
-  useEffect(() => {
-    if (agent === undefined) return;
-    let cancelled = false;
-    void Promise.all([agent.listImportSources(), agent.getImportPreferences()])
-      .then(([sourceResponse, preferenceResponse]) => {
-        if (cancelled) return;
-        setSources(sourceResponse.sources);
-        setPreferences(preferenceResponse);
-      })
-      .catch((reason: unknown) => {
-        if (!cancelled) setError(reason instanceof Error ? reason.message : String(reason));
-      });
-    return () => { cancelled = true; };
-  }, [agent]);
-
-  const updatePreferences = async (request: Parameters<NonNullable<typeof agent>["setImportPreferences"]>[0]) => {
-    if (agent === undefined) return;
-    const next = await agent.setImportPreferences(request);
-    setPreferences(next);
-    setDetections({});
-  };
-
-  const handleAction = async (source: AgentImportSource): Promise<void> => {
-    if (agent === undefined || pendingSourceId !== null) return;
-    setPendingSourceId(source.id);
-    setError(null);
-    try {
-      const current = detections[source.id];
-      if (actionState(current) === "sync" && current !== undefined) {
-        const result = await agent.syncImport({ detectionId: current.detectionId });
-        const failures = result.results.filter((item) => item.status === "failed");
-        if (failures.length > 0) {
-          setError(failures.map((item) => `${item.targetId}: ${item.message ?? labels.needsAttention}`).join("\n"));
-        }
-      }
-      const detection = await agent.detectImport({
-        sourceId: source.id
-      });
-      setDetections((value) => ({ ...value, [source.id]: detection }));
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      setPendingSourceId(null);
-    }
-  };
-
-  if (agent === undefined) {
+const ImportSettingsContent = ({ model, browser, labels }: {
+  readonly model: ReturnType<typeof useImportSettings>["model"];
+  readonly browser: ReturnType<typeof useImportSettings>["browser"];
+  readonly labels: SettingsImportLabels;
+}) => {
+  if (model === null) {
     return <AppSettingsSection label={labels.title}><AppSettingsRow title={labels.unavailable} /></AppSettingsSection>;
   }
 
-  if (selectedSource !== null) {
-    const preference = preferences.sources[selectedSource.id] ?? { skills: true, mcp: true };
-    const detection = detections[selectedSource.id];
+  const { sources, detail, error } = model;
+  if (detail !== null) {
+    const { preferences } = detail;
     return (
       <div className="lyra-settings-import-detail">
-        <AppSubPageBack label={labels.back} onClick={() => setSelectedSourceId(null)} />
-        <AppSettingsSection label={selectedSource.label}>
+        <AppSubPageBack label={labels.back} onClick={detail.onBack} />
+        <AppSettingsSection label={detail.title}>
           <AppSettingsRow
             title={labels.skills}
-            description={detection?.candidates.filter((item) => item.kind === "skill").map((item) => `${item.sourceItemId} · ${item.projectRoot ?? item.sourcePath} · ${item.status}`).join("\n")}
-            control={<AppSwitch aria-label={labels.skills} checked={preference.skills} onCheckedChange={(skills) => void updatePreferences({ sourceId: selectedSource.id, skills })} />}
+            description={detail.skillsDescription}
+            control={<AppSwitch aria-label={labels.skills} checked={preferences.skills} onCheckedChange={preferences.setSkills} />}
           />
           <AppSettingsRow
             title={labels.mcp}
-            description={detection?.candidates.filter((item) => item.kind === "mcp").map((item) => `${item.sourceItemId} · ${item.projectRoot ?? item.sourcePath} · ${item.status}`).join("\n")}
-            control={<AppSwitch aria-label={labels.mcp} checked={preference.mcp} onCheckedChange={(mcp) => void updatePreferences({ sourceId: selectedSource.id, mcp })} />}
+            description={detail.mcpDescription}
+            control={<AppSwitch aria-label={labels.mcp} checked={preferences.mcp} onCheckedChange={preferences.setMcp} />}
           />
         </AppSettingsSection>
       </div>
@@ -346,9 +215,7 @@ export const SettingsImportView = ({ desktopApi, labels }: Props) => {
     <div className="lyra-settings-import">
       <AppSettingsSection label={labels.title} titlePlacement="none">
         <div className="lyra-settings-row-list" role="group" aria-label={labels.title}>
-          {sources.map((source) => {
-            const state = actionState(detections[source.id]);
-            const actionLabel = state === "detect" ? labels.detect : state === "sync" ? labels.sync : state === "synced" ? labels.synced : labels.needsAttention;
+          {sources.map(({ source, description, action, onSelect }) => {
             return (
               <AppSettingsRow
                 key={source.id}
@@ -356,25 +223,25 @@ export const SettingsImportView = ({ desktopApi, labels }: Props) => {
                 className="lyra-settings-import-source"
                 role="button"
                 tabIndex={0}
-                onClick={() => setSelectedSourceId(source.id)}
-                onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") setSelectedSourceId(source.id); }}
-                description={sourceDescription(detections[source.id], labels)}
-                control={state === "empty" ? undefined : (
+                onClick={onSelect}
+                onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") onSelect(); }}
+                description={description}
+                control={action === null ? undefined : (
                   <AppButton
                     type="button"
-                    variant={state === "sync" ? "default" : "outline"}
+                    variant={action.primary ? "default" : "outline"}
                     size="md"
-                    disabled={pendingSourceId !== null || state === "synced" || state === "attention"}
-                    onClick={(event) => { event.stopPropagation(); void handleAction(source); }}
+                    disabled={action.disabled}
+                    onClick={(event) => { event.stopPropagation(); action.onClick(); }}
                   >
-                    {pendingSourceId === source.id ? labels.loading : actionLabel}
+                    {action.label}
                   </AppButton>
                 )}
               />
             );
           })}
-          {desktopApi?.browserImport === undefined ? null : (
-            <BrowserImportRows browserImport={desktopApi.browserImport} labels={labels} />
+          {browser === null ? null : (
+            <BrowserImportRows model={browser} labels={labels} />
           )}
         </div>
         {error === null ? null : <AppSettingsRow title={labels.needsAttention} description={error} />}

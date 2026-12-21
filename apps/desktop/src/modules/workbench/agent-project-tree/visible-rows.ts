@@ -72,19 +72,40 @@ const isNoiseEntry = (entry: FileManagerEntry): boolean =>
 const filterNoise = (entries: readonly FileManagerEntry[]): readonly FileManagerEntry[] =>
   entries.filter((entry) => !isNoiseEntry(entry));
 
+// Reuse one Intl.Collator instead of calling String.prototype.localeCompare with
+// options on every pairwise comparison (same pattern as VS Code comparers.ts).
+const TREE_ENTRY_COLLATOR = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: "base"
+});
+
+const preparedEntriesCache = new WeakMap<
+  readonly FileManagerEntry[],
+  readonly FileManagerEntry[]
+>();
+
 const sortEntries = (entries: readonly FileManagerEntry[]): readonly FileManagerEntry[] =>
   [...entries].sort((left, right) => {
     if (left.kind !== right.kind) {
       return left.kind === "directory" ? -1 : 1;
     }
-    return left.name.localeCompare(right.name, undefined, {
-      numeric: true,
-      sensitivity: "base"
-    });
+    const compared = TREE_ENTRY_COLLATOR.compare(left.name, right.name);
+    if (compared !== 0) {
+      return compared;
+    }
+    return left.name < right.name ? -1 : left.name > right.name ? 1 : 0;
   });
 
-export const prepareEntries = (entries: readonly FileManagerEntry[]): readonly FileManagerEntry[] =>
-  sortEntries(filterNoise(entries));
+export const prepareEntries = (entries: readonly FileManagerEntry[]): readonly FileManagerEntry[] => {
+  const cached = preparedEntriesCache.get(entries);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const prepared = sortEntries(filterNoise(entries));
+  preparedEntriesCache.set(entries, prepared);
+  preparedEntriesCache.set(prepared, prepared);
+  return prepared;
+};
 
 export const flattenVisibleRows = ({
   rootPath,

@@ -64,6 +64,19 @@ describe("splitFileManagerBreadcrumbs", () => {
 });
 
 describe("deriveFileManagerSurfaceModel", () => {
+  test("supplies image preview URLs only to the large icon layout", () => {
+    const state = createState({
+      entries: [{ id: "image", name: "a b.png", kind: "file", extension: "png", path: "/tmp/a b.png", isHidden: false }]
+    });
+    const list = deriveFileManagerSurfaceModel(state, undefined, false).body;
+    const grid = deriveFileManagerSurfaceModel({ ...state, presentationMode: "large" }, undefined, false).body;
+    expect(list).toMatchObject({ kind: "directory", directory: { entries: [{ previewSource: undefined }] } });
+    expect(grid).toMatchObject({
+      kind: "directory",
+      directory: { entries: [{ previewSource: "lyra-file://preview?path=%2Ftmp%2Fa%20b.png" }] }
+    });
+  });
+
   test("derives navigation, favorite, chooser, and skeleton state", () => {
     const model = deriveFileManagerSurfaceModel(
       createState({

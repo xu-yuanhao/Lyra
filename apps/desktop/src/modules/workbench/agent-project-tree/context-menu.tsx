@@ -9,18 +9,13 @@ import {
 } from "@lyra/icons";
 import { useCallback, type MouseEvent } from "react";
 
-import { writeClipboardText } from "../../../shared/clipboard";
-import type { LyraDesktopApi } from "../../../shared/desktop-bridge";
 import type { ContextMenuItem, ContextMenuModel } from "../context-menu";
 import type { GlobalDialogModel } from "../global-dialog";
 import { isImageViewerSupportedPath } from "../image-viewer";
-import type { AgentProjectTreeLabels, AgentProjectTreeModel } from "./types";
+import type { AgentProjectTreeLabels } from "./types";
 import {
   createParentPath,
-  isValidEntryName,
-  joinPath,
-  parentDirectoryOf,
-  relativeProjectPath
+  parentDirectoryOf
 } from "./tree-paths";
 
 export type ProjectTreeContextTarget = {
@@ -30,57 +25,33 @@ export type ProjectTreeContextTarget = {
 };
 
 export const useAgentProjectTreeContextMenu = ({
-  desktopApi,
+  runCreate,
+  trashPath,
+  revealPath,
+  copyPath,
   labels,
   rootPath,
-  instanceId,
-  model,
+  selectPath,
   contextMenu,
   openDialog,
   onOpenFile,
   onOpenTerminal,
-  onError,
-  loadDirectory
 }: {
-  readonly desktopApi: LyraDesktopApi | null;
+  readonly runCreate: (parentPath: string, kind: "file" | "directory", name: string) => Promise<void>;
+  readonly trashPath: (path: string) => Promise<void>;
+  readonly revealPath: (path: string) => void;
+  readonly copyPath: (path: string, relativeTo?: string) => void;
   readonly labels: AgentProjectTreeLabels;
   readonly rootPath: string;
-  readonly instanceId: string;
-  readonly model: AgentProjectTreeModel;
+  readonly selectPath: (path: string) => void;
   readonly contextMenu: ContextMenuModel;
   readonly openDialog?: GlobalDialogModel["openDialog"];
   readonly onOpenFile?: (filePath: string) => void;
   readonly onOpenTerminal?: (cwd: string) => void;
-  readonly onError: (message: string) => void;
-  readonly loadDirectory: (path: string) => void;
 }): ((
   event: MouseEvent<HTMLElement>,
   target: ProjectTreeContextTarget
 ) => void) => {
-  const runCreate = useCallback(async (
-    parentPath: string,
-    kind: "file" | "directory",
-    name: string
-  ): Promise<void> => {
-    if (desktopApi?.files === undefined || isValidEntryName(name) === false) {
-      return;
-    }
-    const nextPath = joinPath(parentPath, name.trim());
-    try {
-      if (kind === "directory") {
-        await desktopApi.files.createFolder({ parentPath, name: name.trim() });
-        model.revealPath(instanceId, nextPath);
-        loadDirectory(parentPath);
-        return;
-      }
-      await desktopApi.files.createFile({ parentPath, name: name.trim() });
-      loadDirectory(parentPath);
-      await model.openFile(instanceId, nextPath);
-    } catch (error) {
-      onError(error instanceof Error ? error.message : String(error));
-    }
-  }, [desktopApi, instanceId, loadDirectory, model, onError]);
-
   const openCreateDialog = useCallback((
     parentPath: string,
     kind: "file" | "directory"
@@ -138,27 +109,17 @@ export const useAgentProjectTreeContextMenu = ({
           label: labels.deleteConfirmAction,
           tone: "danger",
           onSelect: () => {
-            if (desktopApi?.files === undefined) {
-              return;
-            }
-            const parentPath = parentDirectoryOf(target.path);
-            void desktopApi.files.moveToTrash({ paths: [target.path] }).then(() => {
-              loadDirectory(parentPath);
-            }).catch((error: unknown) => {
-              onError(error instanceof Error ? error.message : String(error));
-            });
+            void trashPath(target.path);
           }
         }
       ]
     });
   }, [
-    desktopApi,
     labels.cancelAction,
     labels.deleteConfirmAction,
     labels.deleteConfirmDescription,
     labels.deleteConfirmTitle,
-    loadDirectory,
-    onError,
+    trashPath,
     openDialog
   ]);
 
@@ -168,7 +129,7 @@ export const useAgentProjectTreeContextMenu = ({
   ): void => {
     event.preventDefault();
     event.stopPropagation();
-    model.revealPath(instanceId, target.path);
+    selectPath(target.path);
     const isRoot = target.path.replace(/[\\/]+$/u, "") === rootPath.replace(/[\\/]+$/u, "");
     const parentPath = createParentPath(target.path, target.kind);
     const terminalCwd = target.kind === "directory" ? target.path : parentDirectoryOf(target.path);
@@ -201,7 +162,7 @@ export const useAgentProjectTreeContextMenu = ({
       icon: <FolderUp size={14} />,
       separatorBefore: items.length > 0,
       onSelect: () => {
-        void desktopApi?.revealInFolder?.(target.path);
+        revealPath(target.path);
       }
     });
 
@@ -238,7 +199,7 @@ export const useAgentProjectTreeContextMenu = ({
         icon: <Copy size={14} />,
         separatorBefore: true,
         onSelect: () => {
-          void writeClipboardText(target.path);
+          copyPath(target.path);
         }
       },
       {
@@ -246,7 +207,7 @@ export const useAgentProjectTreeContextMenu = ({
         label: labels.copyRelativePath,
         icon: <Copy size={14} />,
         onSelect: () => {
-          void writeClipboardText(relativeProjectPath(rootPath, target.path));
+          copyPath(target.path, rootPath);
         }
       }
     );
@@ -271,8 +232,6 @@ export const useAgentProjectTreeContextMenu = ({
     });
   }, [
     contextMenu,
-    desktopApi,
-    instanceId,
     labels.copyPath,
     labels.copyRelativePath,
     labels.moveToTrash,
@@ -281,12 +240,14 @@ export const useAgentProjectTreeContextMenu = ({
     labels.openInImagePreview,
     labels.openInTerminal,
     labels.revealInFolder,
-    model,
+    selectPath,
     onOpenFile,
     onOpenTerminal,
     openCreateDialog,
     openDeleteDialog,
     openDialog,
+    revealPath,
+    copyPath,
     rootPath
   ]);
 };

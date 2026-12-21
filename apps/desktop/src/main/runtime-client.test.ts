@@ -2,6 +2,7 @@ import path from "node:path";
 import { mkdir, mkdtemp, open, rm } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
+import { createInterface } from "node:readline";
 
 import { afterEach, describe, expect, test } from "vitest";
 
@@ -121,6 +122,57 @@ afterEach(async () => {
 });
 
 describe("Lyra runtime client", () => {
+  test("concurrent reads wait for the runtime handshake", async () => {
+    process.env.LYRA_RUNTIME_BIN = process.execPath;
+    const storageRoot = await makeTempRoot();
+    const socketPath = runtimeClientInternalsForTests.resolveSocketPath(storageRoot);
+    const helloSeen = Promise.withResolvers<void>();
+    const releaseHandshake = Promise.withResolvers<void>();
+    const earlyRequests: unknown[] = [];
+    await listenRuntimeServer(socketPath, (socket) => {
+      let ready = false;
+      const lines = createInterface({ input: socket });
+      lines.on("line", (line) => {
+        const request = JSON.parse(line) as JsonRecord;
+        if (request.method === "runtime.handshake") {
+          const hello = record(request.payload);
+          helloSeen.resolve();
+          void releaseHandshake.promise.then(() => {
+            ready = true;
+            writeEnvelope(socket, {
+              kind: "response", id: request.id, ok: true,
+              result: {
+                protocolMinVersion: 2, protocolMaxVersion: 3, negotiatedProtocolVersion: 2,
+                serverName: "fake-lyrad", componentVersion: "0.1.0-test",
+                buildId: "fake-lyrad-build", hostApiVersion: "1.0.0",
+                capabilities: ["agent.import.v2", "lsp.upsert", "files.read_home"],
+                dataSchemas: { "lyra.runtime": 1 },
+                connectionRole: hello.connectionRole, connectionLeaseId: hello.connectionLeaseId
+              }
+            });
+          });
+          return;
+        }
+        if (!ready) earlyRequests.push(request.method);
+        writeEnvelope(socket, { kind: "response", id: request.id, ok: true, result: request.payload });
+      });
+    });
+    const client = createLyraRuntimeClient({ storageRoot, agentStorageRoot: path.join(storageRoot, "agent") });
+    try {
+      const first = client.request("agent.session.readWindow", { sessionId: "first" });
+      await helloSeen.promise;
+      const second = client.request("agent.session.readWindow", { sessionId: "second" });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      releaseHandshake.resolve();
+      await expect(Promise.all([first, second])).resolves.toEqual([
+        { sessionId: "first" }, { sessionId: "second" }
+      ]);
+      expect(earlyRequests).toEqual([]);
+    } finally {
+      client.dispose();
+    }
+  });
+
   test("a dev desktop start replaces a daemon already on the socket", () => {
     expect(devRuntimeReplacesDaemon({ [LYRA_DEV_REPLACE_RUNTIME_ENV]: "1" })).toBe(true);
     expect(devRuntimeReplacesDaemon({})).toBe(false);
@@ -177,7 +229,7 @@ describe("Lyra runtime client", () => {
     );
   });
 
-  test("finds the process holding a unix runtime lock path", async () => {
+  test.skipIf(process.platform === "win32")("finds the process holding a unix runtime lock path", async () => {
     const root = await makeTempRoot();
     const lockPath = path.join(root, "lyrad.sock.lock");
     const handle = await open(lockPath, "w");
@@ -535,4 +587,17 @@ describe("Lyra runtime client", () => {
     await expect(client.request("runtime.reload", {})).rejects.toThrow("decode failed");
     client.dispose();
   });
+
+  (process.platform === "win32" ? test : test.skip)(
+    "windows stale-daemon cleanup probes a pipe that nothing serves",
+    async () => {
+      // No server listens on this name, so the probe must report ENOENT →
+      // available; stopStaleWindowsRuntime then finishes without killing
+      // anything (no matching processes).
+      const available = await runtimeClientInternalsForTests.pipeAvailable(
+        `lyra-runtime-cleanup-probe-${Date.now()}`
+      );
+      expect(available).toBe(true);
+    }
+  );
 });

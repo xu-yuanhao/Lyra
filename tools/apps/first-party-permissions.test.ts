@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 
@@ -7,11 +7,32 @@ import ts from "typescript";
 
 import { FIRST_PARTY_APP_RELEASE_CONTRACTS_V1 } from "../components/first-party-app-release.ts";
 
-const COMMAND_REGISTRY_FILES = [
-  "apps/desktop/src/modules/workbench/workspace-apps/host-api.ts",
-  "apps/desktop/src/modules/workbench/shell/use-workspace-core-command-bus.ts",
-  "apps/desktop/src/modules/workbench/shell/use-workspace-agent-command-bus.ts"
-] as const;
+const SHELL_DIR = "apps/desktop/src/modules/workbench/shell";
+
+const listSourceFiles = async (directory: string): Promise<readonly string[]> => {
+  const entries = await readdir(path.resolve(directory), { withFileTypes: true });
+  const files: string[] = [];
+  for (const entry of entries) {
+    const relative = `${directory}/${entry.name}`;
+    if (entry.isDirectory()) {
+      if (entry.name === "tests") continue;
+      files.push(...await listSourceFiles(relative));
+    } else if (/\.(?:ts|tsx)$/u.test(entry.name) && !/\.test\.(?:ts|tsx)$/u.test(entry.name)) {
+      files.push(relative);
+    }
+  }
+  return files;
+};
+
+const listCommandRegistryFiles = async (): Promise<readonly string[]> => {
+  const shellFiles = (await readdir(path.resolve(SHELL_DIR)))
+    .filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"))
+    .map((name) => `${SHELL_DIR}/${name}`);
+  return [
+    "apps/desktop/src/modules/workbench/workspace-apps/host-api.ts",
+    ...shellFiles
+  ];
+};
 
 const parseSource = async (file: string): Promise<ts.SourceFile> =>
   ts.createSourceFile(
@@ -95,7 +116,8 @@ const resolveString = (
 };
 
 const collectRegisteredHostPermissions = async (): Promise<ReadonlyMap<string, string | null>> => {
-  const sourceFiles = await Promise.all(COMMAND_REGISTRY_FILES.map(parseSource));
+  const registryFiles = await listCommandRegistryFiles();
+  const sourceFiles = await Promise.all(registryFiles.map(parseSource));
   const objectMembers = collectStringObjectMembers(sourceFiles);
   const permissions = new Map<string, string | null>();
 
@@ -138,7 +160,9 @@ const collectRegisteredHostPermissions = async (): Promise<ReadonlyMap<string, s
 };
 
 const collectAppHostTargets = async (packageDirectory: string): Promise<ReadonlySet<string>> => {
-  const sourceFile = await parseSource(`apps/${packageDirectory}/src/index.tsx`);
+  const sourceFiles = await Promise.all(
+    (await listSourceFiles(`apps/${packageDirectory}/src`)).map(parseSource)
+  );
   const targets = new Set<string>();
   const visit = (node: ts.Node): void => {
     if (ts.isStringLiteral(node) && node.text.startsWith("lyra.core.")) {
@@ -146,7 +170,9 @@ const collectAppHostTargets = async (packageDirectory: string): Promise<Readonly
     }
     ts.forEachChild(node, visit);
   };
-  visit(sourceFile);
+  for (const sourceFile of sourceFiles) {
+    visit(sourceFile);
+  }
   return targets;
 };
 

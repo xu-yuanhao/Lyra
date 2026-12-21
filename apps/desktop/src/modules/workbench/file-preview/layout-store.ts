@@ -34,16 +34,30 @@ export const setFilePreviewLayout = (
   emit();
 };
 
-export const useFilePreviewLayout = (filePath: string): FilePreviewLayout => {
-  const fallback = defaultPreviewLayout(previewKindFromPath(filePath));
-  return useSyncExternalStore(
-    (onStoreChange) => {
-      listeners.add(onStoreChange);
-      return () => {
-        listeners.delete(onStoreChange);
-      };
-    },
+const subscribe = (onStoreChange: () => void) => {
+  listeners.add(onStoreChange);
+  return () => {
+    listeners.delete(onStoreChange);
+  };
+};
+
+const useLayoutSnapshot = (filePath: string, fallback: FilePreviewLayout): FilePreviewLayout =>
+  useSyncExternalStore(
+    subscribe,
     () => getFilePreviewLayout(filePath, fallback),
     () => getFilePreviewLayout(filePath, fallback)
   );
+
+export const useFilePreviewLayout = (filePath: string): FilePreviewLayout =>
+  useLayoutSnapshot(filePath, defaultPreviewLayout(previewKindFromPath(filePath)));
+
+export const useFilePreviewMode = (filePath: string | null) => {
+  const kind = filePath === null ? null : previewKindFromPath(filePath);
+  const layout = useLayoutSnapshot(filePath ?? "", defaultPreviewLayout(kind));
+  return filePath === null || kind === null ? null : {
+    isPaper: kind === "paper",
+    kind,
+    layout,
+    onSelectLayout: (next: FilePreviewLayout) => setFilePreviewLayout(filePath, next)
+  };
 };

@@ -23,6 +23,7 @@ import {
   resolveSoftwareStoreSettingsRouteTarget,
   type SoftwareStoreBuiltinAppId
 } from "../software-store";
+import { executeWorkspaceAppCommand } from "../workspace-apps";
 import type { TerminalDockModel } from "../terminal-dock/types";
 import type { WorkspaceTabsModel, WorkspaceTab } from "../workspace-tabs/types";
 import { LOGO_URL } from "./service";
@@ -255,7 +256,8 @@ export const useWorkspaceSurfaceRouterProps = ({
           throw new Error(labels.softwareStore.openUnavailable);
         }
         onOpenSettingsSection(target);
-      }
+      },
+      onExecuteModuleCommand: (commandId) => executeWorkspaceAppCommand(commandId, {})
     }
   };
 };

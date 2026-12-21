@@ -23,10 +23,8 @@ import {
 
 import type {
   AuthMethodKind,
-  CredentialSession,
   CredentialsMessages,
-  CredentialsSection,
-  StoredCredential
+  CredentialsSection
 } from "./types";
 
 const methodIcon = (kind: AuthMethodKind, size = 14): ReactNode => {
@@ -65,22 +63,6 @@ const SiteIcon = ({
     );
   }
   return <>{fallback}</>;
-};
-
-const formatTime = (value: string | undefined, locale: string): string => {
-  if (value === undefined || value.trim().length === 0) {
-    return "";
-  }
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    return value;
-  }
-  return new Intl.DateTimeFormat(locale, {
-    month: "short",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit"
-  }).format(date.getTime());
 };
 
 const IconButton = ({
@@ -144,84 +126,74 @@ const ObjectRow = ({
   </div>
 );
 
+type CredentialsViewModel = ReturnType<typeof import("./use-credentials").useCredentials>;
+type SessionRow = CredentialsViewModel["sessions"][number];
+type CredentialRow = CredentialsViewModel["credentials"][number];
+
 export const CredentialsEmbeddedChrome = ({
   labels,
-  locale,
   section,
   sessions,
   reviewSessions,
   credentials,
   query,
   error,
-  busyKey,
-  onQueryChange,
-  onOpenSite,
-  onLogoutSite,
-  onFillCredential,
-  onCopyCredential,
-  onDeleteCredential
+  onQueryChange
 }: {
   readonly labels: CredentialsMessages;
-  readonly locale: string;
   readonly section: CredentialsSection;
-  readonly sessions: readonly CredentialSession[];
-  readonly reviewSessions: readonly CredentialSession[];
-  readonly credentials: readonly StoredCredential[];
+  readonly sessions: readonly SessionRow[];
+  readonly reviewSessions: readonly SessionRow[];
+  readonly credentials: readonly CredentialRow[];
   readonly query: string;
   readonly error: string | null;
-  readonly busyKey: string | null;
   readonly onQueryChange: (value: string) => void;
-  readonly onOpenSite: (url: string, title?: string) => void;
-  readonly onLogoutSite: (session: CredentialSession) => void;
-  readonly onFillCredential: (credential: StoredCredential) => void;
-  readonly onCopyCredential: (credential: StoredCredential) => void;
-  readonly onDeleteCredential: (credential: StoredCredential) => void;
 }): ReactNode => {
-  const sessionActions = (session: CredentialSession): ReactNode => (
+  const sessionActions = (session: SessionRow): ReactNode => (
     <>
       <IconButton
         label={labels.openSite}
-        onClick={() => onOpenSite(session.address ?? session.origin, session.title ?? session.hostname)}
+        onClick={session.onOpenSite}
       >
         <ExternalLink size={14} aria-hidden="true" />
       </IconButton>
       <IconButton
         label={labels.logoutSite}
         tone="danger"
-        disabled={busyKey === `session:${session.id}`}
-        onClick={() => onLogoutSite(session)}
+        disabled={session.logoutDisabled}
+        onClick={session.onLogout}
       >
         <LogOut size={14} aria-hidden="true" />
       </IconButton>
     </>
   );
-  const credentialActions = (credential: StoredCredential): ReactNode => (
+  const credentialActions = (credential: CredentialRow): ReactNode => (
     <>
       <IconButton
         label={labels.openSite}
-        onClick={() => onOpenSite(credential.origin, credential.hostname)}
+        onClick={credential.onOpenSite}
       >
         <ExternalLink size={14} aria-hidden="true" />
       </IconButton>
       <IconButton
         label={labels.fill}
-        disabled={!credential.passwordAvailable || busyKey === `credential:${credential.id}`}
-        onClick={() => onFillCredential(credential)}
+        disabled={credential.fillDisabled}
+        onClick={credential.onFill}
       >
         <Check size={14} aria-hidden="true" />
       </IconButton>
       <IconButton
         label={labels.copy}
-        disabled={!credential.passwordAvailable}
-        onClick={() => onCopyCredential(credential)}
+        disabled={credential.copyDisabled}
+        onClick={credential.onCopy}
       >
         <Copy size={14} aria-hidden="true" />
       </IconButton>
       <IconButton
         label={labels.deleteCredential}
         tone="danger"
-        disabled={busyKey === `credential:${credential.id}`}
-        onClick={() => onDeleteCredential(credential)}
+        disabled={credential.deleteDisabled}
+        onClick={credential.onDelete}
       >
         <Trash2 size={14} aria-hidden="true" />
       </IconButton>
@@ -267,11 +239,11 @@ export const CredentialsEmbeddedChrome = ({
                 icon={(
                   <SiteIcon
                     faviconUrl={session.faviconUrl}
-                    fallback={methodIcon(session.authMethod.kind)}
+                    fallback={methodIcon(session.methodKind)}
                   />
                 )}
                 title={session.hostname}
-                meta={formatTime(session.lastSeenAt, locale)}
+                meta={session.timeLabel}
                 actions={sessionActions(session)}
               />
             ))}
@@ -286,11 +258,11 @@ export const CredentialsEmbeddedChrome = ({
                 icon={(
                   <SiteIcon
                     faviconUrl={session.faviconUrl}
-                    fallback={methodIcon(session.authMethod.kind)}
+                    fallback={methodIcon(session.methodKind)}
                   />
                 )}
                 title={session.hostname}
-                meta={formatTime(session.lastSeenAt, locale)}
+                meta={session.timeLabel}
                 actions={sessionActions(session)}
               />
             ))}
@@ -305,11 +277,11 @@ export const CredentialsEmbeddedChrome = ({
                 icon={(
                   <SiteIcon
                     faviconUrl={credential.faviconUrl}
-                    fallback={methodIcon(credential.authMethod.kind)}
+                    fallback={methodIcon(credential.methodKind)}
                   />
                 )}
                 title={credential.hostname}
-                meta={formatTime(credential.updatedAt, locale)}
+                meta={credential.timeLabel}
                 actions={credentialActions(credential)}
               />
             ))}

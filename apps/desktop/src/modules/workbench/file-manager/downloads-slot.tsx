@@ -1,16 +1,12 @@
-import { useEffect, useState } from "react";
 import { AppButton, AppEmptyState, AppErrorState } from "@renderer/ui/components";
 
 import { DynamicWorkspaceAppSurface } from "../shell/dynamic-workspace-app-surface";
 import {
-  createWorkspaceAppInstance,
-  isWorkspaceAppModuleSurfaceReady,
-  readWorkspaceAppVersionState,
-  type WorkspaceAppInstanceHandle
-} from "../workspace-apps";
+  downloadsInstanceIdForFileManager,
+  useDownloadsSlotInstance
+} from "./use-downloads-slot-instance";
 
-const DOWNLOADS_APP_ID = "downloads";
-const DOWNLOADS_COMPONENT_ID = "lyra.downloads";
+export { downloadsInstanceIdForFileManager };
 
 export type FileManagerDownloadsSlotProps = {
   readonly fileManagerInstanceId: string;
@@ -21,59 +17,23 @@ export type FileManagerDownloadsSlotProps = {
   readonly onRepair: () => void;
 };
 
-export const downloadsInstanceIdForFileManager = (fileManagerInstanceId: string): string =>
-  `downloads:${fileManagerInstanceId}`;
+export const FileManagerDownloadsSlot = (props: FileManagerDownloadsSlotProps) => {
+  const instance = useDownloadsSlotInstance(props.fileManagerInstanceId);
+  return <FileManagerDownloadsSlotView {...props} {...instance} />;
+};
 
-export const FileManagerDownloadsSlot = ({
-  fileManagerInstanceId,
+const FileManagerDownloadsSlotView = ({
+  instanceId,
+  ready,
+  instanceReady,
+  error,
   title,
   repairLabel,
   description,
   startFailedDescription,
   onRepair
-}: FileManagerDownloadsSlotProps) => {
-  const version = readWorkspaceAppVersionState(DOWNLOADS_COMPONENT_ID).active;
-  const ready = isWorkspaceAppModuleSurfaceReady(DOWNLOADS_COMPONENT_ID, version);
-  const instanceId = downloadsInstanceIdForFileManager(fileManagerInstanceId);
-  const [instanceReady, setInstanceReady] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!ready) {
-      setInstanceReady(false);
-      setError(null);
-      return undefined;
-    }
-    let cancelled = false;
-    let handle: WorkspaceAppInstanceHandle | undefined;
-    void createWorkspaceAppInstance({
-      appId: DOWNLOADS_APP_ID,
-      componentId: DOWNLOADS_COMPONENT_ID,
-      instanceId,
-      route: "/"
-    }).then((created) => {
-      if (cancelled) {
-        void created.close();
-        return;
-      }
-      handle = created;
-      setError(null);
-      setInstanceReady(true);
-    }).catch((cause: unknown) => {
-      if (!cancelled) {
-        setError(cause instanceof Error ? cause.message : String(cause));
-        setInstanceReady(false);
-      }
-    });
-    return () => {
-      cancelled = true;
-      setInstanceReady(false);
-      setError(null);
-      void handle?.close().catch((closeError: unknown) => {
-        console.error("[lyra-downloads] failed to close files surface", closeError);
-      });
-    };
-  }, [instanceId, ready, version]);
+}: Omit<FileManagerDownloadsSlotProps, "fileManagerInstanceId"> &
+  ReturnType<typeof useDownloadsSlotInstance>) => {
 
   if (!ready) {
     return (

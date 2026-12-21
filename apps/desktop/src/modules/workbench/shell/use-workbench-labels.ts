@@ -3,7 +3,7 @@ import { useMemo } from "react";
 import {
   useWorkbenchLocaleSnapshot,
   useWorkbenchLocales,
-  type createTranslator
+  createTranslator
 } from "../i18n";
 import type { SoftwareStoreBuiltinApp } from "../software-store";
 import { createWorkbenchUiPackOptions } from "../ui-platform/pack-options";
@@ -17,6 +17,14 @@ import {
 } from "./service";
 
 type WorkbenchTranslator = ReturnType<typeof createTranslator>;
+
+export const useWorkbenchLocalization = () => {
+  const { locale, revision } = useWorkbenchLocaleSnapshot();
+  // A language bundle can arrive without changing the selected locale.
+  const t = useMemo(() => createTranslator(locale), [locale, revision]);
+  const labels = useWorkbenchLabels(t);
+  return { locale, t, labels };
+};
 
 export const useWorkbenchLabels = (t: WorkbenchTranslator) =>
   {

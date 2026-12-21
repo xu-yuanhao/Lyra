@@ -1,4 +1,3 @@
-import { SettingsProjectsView } from "../settings-projects";
 import { type ReactNode } from "react";
 import {
   ArrowUpRight,
@@ -36,23 +35,14 @@ import {
   AppSwitch,
   AppTextarea
 } from "@renderer/ui/components";
-import type { LyraDesktopApi } from "../../../shared/desktop-bridge";
 import { IdentityIconView } from "../identity";
-import { SettingsAiMcpView, SettingsAiModelsView, SettingsAiSkillsView } from "../settings-ai";
-import { SettingsImportView } from "../settings-import";
-import { SettingsDownloadsView } from "../settings-downloads";
-import { LoginManagerSettingsSlot } from "../login-manager";
-import { SoftwareStoreSurface } from "../software-store";
-import { SettingsAccountPage } from "./settings-account-view";
-import { LanguagePicker } from "./language-picker";
 import type { SettingsCategoryId } from "./settings-schema";
-import type { SettingsAccount, SettingsAccountLabels } from "./settings-surface-types";
+import type { SettingsAccount } from "./settings-surface-types";
 import type {
   SettingsBooleanChoiceControlDescriptor,
   SettingsChoiceControlDescriptor,
   SettingsControlDescriptor,
   SettingsInlineStatusActionControlDescriptor,
-  SettingsLanguagePickerControlDescriptor,
   SettingsMultiChoiceControlDescriptor,
   SettingsRenderedSection,
   SettingsStatusListControlDescriptor,
@@ -69,15 +59,16 @@ type SettingsSurfaceViewProps = {
   readonly docsNavLabel: string;
   readonly onOpenDocs: () => void;
   readonly account: SettingsAccount | null;
-  readonly accountLabels: SettingsAccountLabels;
-  readonly desktopApi: LyraDesktopApi | null;
+  readonly accountPage: ReactNode;
+  readonly languagePicker: ReactNode;
+  readonly customSettings: Readonly<Record<"projects" | "import-settings" | "downloads" | "software-store" | "ai-models" | "ai-skills" | "ai-mcp" | "login-manager", ReactNode>>;
   readonly softwareStoreHeading?: string | null;
-  readonly onRepairLoginManager: () => void;
 };
 
 type SettingsControlActions = {
+  readonly languagePicker: ReactNode;
+  readonly customSettings: SettingsSurfaceViewProps["customSettings"];
   readonly onActivateCategory: (categoryId: SettingsCategoryId) => void;
-  readonly onRepairLoginManager: () => void;
 };
 
 const SETTINGS_CATEGORY_ICONS: Partial<Record<SettingsCategoryId, LucideIcon>> = {
@@ -209,25 +200,6 @@ const SettingsChoiceSelect = ({ control }: { readonly control: SettingsChoiceCon
         value={control.value}
         options={buildSelectOptions(control)}
         onValueChange={control.onChange}
-      />
-    )}
-  />
-);
-
-const SettingsLanguagePicker = ({
-  control
-}: {
-  readonly control: SettingsLanguagePickerControlDescriptor;
-}) => (
-  <AppSettingsRow
-    title={control.label}
-    control={(
-      <LanguagePicker
-        value={control.value}
-        builtins={control.options}
-        labels={control.labels}
-        desktopApi={control.desktopApi}
-        onChange={control.onChange}
       />
     )}
   />
@@ -395,51 +367,9 @@ const renderControl = (
     case "choice":
       return <SettingsChoiceSelect control={control} />;
     case "language-picker":
-      return <SettingsLanguagePicker control={control} />;
+      return <AppSettingsRow title={control.label} control={actions.languagePicker} />;
     case "custom":
-      if (control.customKind === "login-manager") {
-        return (
-          <LoginManagerSettingsSlot
-            title={control.title}
-            repairLabel={control.repairLabel}
-            description={control.description}
-            startFailedDescription={control.startFailedDescription}
-            onRepair={actions.onRepairLoginManager}
-          />
-        );
-      }
-      if (control.customKind === "software-store") {
-        return <SoftwareStoreSurface {...control.props} embedded />;
-      }
-      if (control.customKind === "ai-models") {
-        return (
-          <SettingsAiModelsView
-            labels={control.labels}
-            model={control.model}
-            openDialog={control.openDialog}
-          />
-        );
-      }
-      if (control.customKind === "ai-skills") {
-        return <SettingsAiSkillsView labels={control.labels} model={control.model} />;
-      }
-      if (control.customKind === "ai-mcp") {
-        return <SettingsAiMcpView labels={control.labels} model={control.model} />;
-      }
-      if (control.customKind === "projects") return <SettingsProjectsView desktopApi={control.desktopApi} />;
-      if (control.customKind === "import-settings") {
-        return <SettingsImportView desktopApi={control.desktopApi} labels={control.labels} />;
-      }
-      if (control.customKind === "downloads") {
-        return (
-          <SettingsDownloadsView
-            desktopApi={control.desktopApi}
-            labels={control.labels}
-            onChooseDirectory={control.onChooseDirectory}
-          />
-        );
-      }
-      return null;
+      return actions.customSettings[control.customKind];
     case "inline-status-action":
       return <SettingsInlineStatusAction control={control} />;
     case "multi-choice":
@@ -560,10 +490,10 @@ export const SettingsSurfaceView = ({
   docsNavLabel,
   onOpenDocs,
   account,
-  accountLabels,
-  desktopApi,
-  softwareStoreHeading,
-  onRepairLoginManager
+  accountPage,
+  languagePicker,
+  customSettings,
+  softwareStoreHeading
 }: SettingsSurfaceViewProps) => {
   const selectedCategory =
     activeDestination === "account"
@@ -634,7 +564,7 @@ export const SettingsSurfaceView = ({
 
         <main className="lyra-settings-main">
           {activeDestination === "account" && account !== null ? (
-            <SettingsAccountPage account={account} desktopApi={desktopApi} labels={accountLabels} />
+            accountPage
           ) : selectedCategory === null ? null : (
             <section
               key={selectedCategory.id}
@@ -649,7 +579,7 @@ export const SettingsSurfaceView = ({
                     : selectedCategory.heading
                 }</h2>
               </header>
-              {renderCategorySections(selectedCategory, { onActivateCategory, onRepairLoginManager })}
+              {renderCategorySections(selectedCategory, { onActivateCategory, customSettings, languagePicker })}
             </section>
           )}
         </main>

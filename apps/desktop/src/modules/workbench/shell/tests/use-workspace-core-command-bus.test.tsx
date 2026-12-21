@@ -251,65 +251,62 @@ describe("workspace Core command bridge", () => {
       closePane: vi.fn(),
       findTab: vi.fn(() => terminalTab)
     };
-    const previousDesktopApi = Object.getOwnPropertyDescriptor(window, "lyraDesktop");
     const previousClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
     const writeClipboardText = vi.fn(async () => undefined);
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
       value: { writeText: writeClipboardText }
     });
-    Object.defineProperty(window, "lyraDesktop", {
-      configurable: true,
-      value: {
-        browser: {
-          onEvent: vi.fn(() => () => undefined),
-          readSessionSnapshot: vi.fn(async () => ({
-            tabs: [{
-              tabId: "browser-tab-1",
-              address: "https://example.com/",
-              title: "Example",
-              canGoBack: true,
-              canGoForward: false,
-              profilePartition: "persist:lyra-browser-live",
-              restoreState: {}
-            }]
-          })),
-          readStorageState: vi.fn(async ({ profileMode }: { profileMode: string }) => ({
-            profileId: `lyra-browser-${profileMode}`,
-            profileMode,
-            profilePartition: `persist:lyra-browser-${profileMode}`,
-            persistence: "chromium-profile",
-            cookies: { availability: "unknown", manifestOnly: true }
-          })),
-          goBack,
-          goForward,
-          reload,
-          clearSiteData: vi.fn(async () => ({
-            origin: "https://example.com",
-            cookiesRemoved: 0,
-            storageCleared: true
-          }))
-        },
-        terminal: {
-          read: terminalRead,
-          write: terminalWrite,
-          onData: vi.fn(() => () => undefined),
-          onExit: vi.fn(() => () => undefined),
-          onError: vi.fn(() => () => undefined)
-        },
-        downloads: {
-          list: downloadsList,
-          pause: pauseDownload,
-          onEvent: vi.fn(() => () => undefined)
-        },
-        loginManager: {
-          list: credentialsList,
-          revealCredential,
-          onEvent: vi.fn(() => () => undefined)
-        }
+    const desktopApi = {
+      browser: {
+        onEvent: vi.fn(() => () => undefined),
+        readSessionSnapshot: vi.fn(async () => ({
+          tabs: [{
+            tabId: "browser-tab-1",
+            address: "https://example.com/",
+            title: "Example",
+            canGoBack: true,
+            canGoForward: false,
+            profilePartition: "persist:lyra-browser-live",
+            restoreState: {}
+          }]
+        })),
+        readStorageState: vi.fn(async ({ profileMode }: { profileMode: string }) => ({
+          profileId: `lyra-browser-${profileMode}`,
+          profileMode,
+          profilePartition: `persist:lyra-browser-${profileMode}`,
+          persistence: "chromium-profile",
+          cookies: { availability: "unknown", manifestOnly: true }
+        })),
+        goBack,
+        goForward,
+        reload,
+        clearSiteData: vi.fn(async () => ({
+          origin: "https://example.com",
+          cookiesRemoved: 0,
+          storageCleared: true
+        }))
+      },
+      terminal: {
+        read: terminalRead,
+        write: terminalWrite,
+        onData: vi.fn(() => () => undefined),
+        onExit: vi.fn(() => () => undefined),
+        onError: vi.fn(() => () => undefined)
+      },
+      downloads: {
+        list: downloadsList,
+        pause: pauseDownload,
+        onEvent: vi.fn(() => () => undefined)
+      },
+      loginManager: {
+        list: credentialsList,
+        revealCredential,
+        onEvent: vi.fn(() => () => undefined)
       }
-    });
+    };
     const hook = renderHook(() => useWorkspaceCoreCommandBus({
+      desktopApi: desktopApi as never,
       tabsModel: tabsModel as never,
       notificationModel: notificationModel as never,
       imageViewerModel: imageViewerModel as never,
@@ -501,11 +498,6 @@ describe("workspace Core command bridge", () => {
       hook.unmount();
       await instance.close();
       await unregister();
-      if (previousDesktopApi === undefined) {
-        Reflect.deleteProperty(window, "lyraDesktop");
-      } else {
-        Object.defineProperty(window, "lyraDesktop", previousDesktopApi);
-      }
       if (previousClipboard === undefined) {
         Reflect.deleteProperty(navigator, "clipboard");
       } else {

@@ -280,6 +280,33 @@ export const createSharedProcessClient = (
     });
   };
 
+  const shutdownInternal = async (): Promise<void> => {
+    let acknowledgementError: unknown;
+    try {
+      await waitForSignal(
+        () => disposalAcknowledged,
+        disposedWaiters,
+        5_000,
+        "Shared process did not acknowledge runtime shutdown"
+      );
+    } catch (error) {
+      acknowledgementError = error;
+    } finally {
+      if (proc.pid !== undefined && !exited) {
+        proc.kill();
+      }
+    }
+    await waitForSignal(
+      () => exited,
+      exitWaiters,
+      5_000,
+      "Shared process did not exit after runtime shutdown"
+    );
+    if (acknowledgementError !== undefined) {
+      throw acknowledgementError;
+    }
+  };
+
   return {
     request: <T>(method: string, payload: unknown): Promise<T> => {
       if (disposed) {
@@ -310,36 +337,25 @@ export const createSharedProcessClient = (
     },
     dispose: () => {
       beginDispose();
-      if (proc.pid !== undefined) {
-        proc.kill();
+      // Fire-and-forget graceful stop: beginDispose already rejected pending
+      // callers, so nobody is waiting on this promise, but the utility
+      // process still gets its 5s window to dispose its own daemon child
+      // before we kill it. A bare kill() raced that teardown and left
+      // role daemons behind (the orphaned-lyrad outage). If the process
+      // quits before this settles, the daemon's host-pid tether is the
+      // backstop and ends it within seconds.
+      if (proc.pid === undefined) {
+        return;
       }
-    },
-    shutdown: async () => {
-      beginDispose();
-      let acknowledgementError: unknown;
-      try {
-        await waitForSignal(
-          () => disposalAcknowledged,
-          disposedWaiters,
-          5_000,
-          "Shared process did not acknowledge runtime shutdown"
-        );
-      } catch (error) {
-        acknowledgementError = error;
-      } finally {
+      void shutdownInternal().catch(() => {
         if (proc.pid !== undefined && !exited) {
           proc.kill();
         }
-      }
-      await waitForSignal(
-        () => exited,
-        exitWaiters,
-        5_000,
-        "Shared process did not exit after runtime shutdown"
-      );
-      if (acknowledgementError !== undefined) {
-        throw acknowledgementError;
-      }
+      });
+    },
+    shutdown: async () => {
+      beginDispose();
+      await shutdownInternal();
     }
   };
 };

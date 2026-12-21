@@ -20,7 +20,6 @@ import type {
   FileManagerLocation,
   FileManagerRecentLocation
 } from "../../../shared/file-manager";
-import type { LyraDesktopApi } from "../../../shared/desktop-bridge";
 import type {
   ContextMenuItem,
   ContextMenuModel
@@ -76,7 +75,8 @@ export type FileManagerContextMenusController = {
 };
 
 export const useFileManagerContextMenusController = ({
-  desktopApi,
+  movePathsToTrash,
+  restoreTrashEntry,
   contextMenuModel,
   labels,
   platform,
@@ -98,7 +98,8 @@ export const useFileManagerContextMenusController = ({
   emptyTrash,
   onOpenTerminal
 }: {
-  readonly desktopApi: LyraDesktopApi | null;
+  readonly movePathsToTrash: (instanceId: string, paths: readonly string[]) => Promise<void>;
+  readonly restoreTrashEntry: (instanceId: string, entryId: string) => Promise<void>;
   readonly contextMenuModel: ContextMenuModel;
   readonly labels: FileManagerSurfaceLabels;
   readonly platform: NodeJS.Platform | null;
@@ -360,19 +361,14 @@ export const useFileManagerContextMenusController = ({
           icon: <Trash2 size={14} />,
           danger: true,
           onSelect: () => {
-            if (desktopApi === null) {
-              return;
-            }
-            void desktopApi.files.moveToTrash({
-              paths: trashTargets.map((target) => target.path)
-            }).then(() => refresh(instanceId));
+            void movePathsToTrash(instanceId, trashTargets.map((target) => target.path));
           }
         }
       ]
     });
   }, [
     contextMenuModel,
-    desktopApi,
+    movePathsToTrash,
     isFavoritePath,
     labels.addFavorite,
     labels.contextMoveToTrash,
@@ -381,7 +377,6 @@ export const useFileManagerContextMenusController = ({
     labels.removeFavorite,
     loadDirectory,
     onOpenTerminal,
-    refresh,
     selectEntry,
     statesRef,
     toggleFavoriteForLocation
@@ -403,10 +398,7 @@ export const useFileManagerContextMenusController = ({
           label: labels.contextRestore,
           icon: <RotateCcw size={14} />,
           onSelect: () => {
-            if (desktopApi === null) {
-              return;
-            }
-            void desktopApi.files.restoreFromTrash({ itemIds: [entry.id] }).then(() => loadTrash(instanceId, false));
+            void restoreTrashEntry(instanceId, entry.id);
           }
         },
         {
@@ -415,15 +407,12 @@ export const useFileManagerContextMenusController = ({
           icon: <Trash2 size={14} />,
           danger: true,
           onSelect: () => {
-            if (desktopApi === null) {
-              return;
-            }
-            void desktopApi.files.emptyTrash().then(() => loadTrash(instanceId, false));
+            void emptyTrash(instanceId);
           }
         }
       ]
     });
-  }, [contextMenuModel, desktopApi, labels.contextEmptyTrash, labels.contextRestore, loadTrash, selectTrashEntry, statesRef]);
+  }, [contextMenuModel, emptyTrash, labels.contextEmptyTrash, labels.contextRestore, restoreTrashEntry, selectTrashEntry, statesRef]);
 
   const openTrashContextMenu = useCallback((instanceId: string, anchorX: number, anchorY: number) => {
     contextMenuModel.openMenu({

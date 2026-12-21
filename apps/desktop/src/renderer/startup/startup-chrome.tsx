@@ -1,6 +1,5 @@
 import {
   useEffect,
-  useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
@@ -8,29 +7,11 @@ import {
   type RefObject
 } from "react";
 import { Volume2, VolumeX } from "@lyra/icons";
-import {
-  normalizeUiFontSizePx,
-  observeSystemPrefersDark,
-  readSystemPrefersDark,
-  resolveThemeVars as resolveThemeVariables,
-  resolveWorkbenchThemeId,
-  type WorkbenchThemeId
-} from "@workbench/theme";
-import {
-  getDesktopApi,
-  syncCssVarsToDocumentRoot,
-  syncDocumentThemeTone,
-  syncWindowThemeSource
-} from "@workbench/shell/service";
 import { LYRA_ASCII_LOGO } from "@workbench/ai-panel/lyra-agents/features/chat/ascii-logo";
 import startupAudioUrl from "../assets/audio/mountain-moon-mission.mp3";
-import { readStoredUiFontSizePx } from "./startup-preferences";
+import { useStartupAudio, type StartupAudioState } from "./use-startup-theme";
 
-export type StartupAudioState = {
-  readonly isEnabled: boolean;
-  readonly manuallyToggled: boolean;
-  readonly autoplayFailed: boolean;
-};
+export type { StartupAudioState } from "./use-startup-theme";
 
 export const AnimatedAsciiLogo = () => (
   <pre className="lyra-startup-ascii-logo" aria-label="Lyra" role="img">
@@ -123,50 +104,7 @@ const StartupAudioControl = ({
   readonly onLeave: () => void;
   readonly onStateChange: (state: StartupAudioState) => void;
 }) => {
-  const audioRef = useRef<HTMLAudioElement>(null);
-  const [isEnabled, setIsEnabled] = useState(true);
-  const [manuallyToggled, setManuallyToggled] = useState(false);
-  const [autoplayFailed, setAutoplayFailed] = useState(false);
-
-  const updateState = (next: StartupAudioState): void => {
-    setIsEnabled(next.isEnabled);
-    setManuallyToggled(next.manuallyToggled);
-    setAutoplayFailed(next.autoplayFailed);
-    onStateChange(next);
-  };
-
-  useEffect(() => {
-    const audio = audioRef.current;
-    if (audio === null) {
-      return;
-    }
-    audio.volume = 0.18;
-    void audio.play().then(
-      () => updateState({ isEnabled: true, manuallyToggled: false, autoplayFailed: false }),
-      () => updateState({ isEnabled: false, manuallyToggled: false, autoplayFailed: true })
-    );
-    return () => {
-      audio.pause();
-      audio.currentTime = 0;
-    };
-  }, []);
-
-  const toggleAudio = (): void => {
-    const audio = audioRef.current;
-    if (audio === null) {
-      return;
-    }
-    if (audio.paused) {
-      void audio.play().then(
-        () => updateState({ isEnabled: true, manuallyToggled: true, autoplayFailed: false }),
-        () => updateState({ isEnabled: false, manuallyToggled: true, autoplayFailed: true })
-      );
-      return;
-    }
-    audio.pause();
-    updateState({ isEnabled: false, manuallyToggled: true, autoplayFailed: false });
-  };
-
+  const { audioRef, isEnabled, toggleAudio } = useStartupAudio(onStateChange);
   const Icon = isEnabled ? Volume2 : VolumeX;
   return (
     <>
@@ -192,24 +130,6 @@ const StartupAudioControl = ({
       </button>
     </>
   );
-};
-
-export const useStartupTheme = (
-  theme: WorkbenchThemeId,
-  desktopApi: ReturnType<typeof getDesktopApi>
-): void => {
-  const [prefersDark, setPrefersDark] = useState(readSystemPrefersDark);
-  useEffect(() => observeSystemPrefersDark(setPrefersDark), []);
-  useLayoutEffect(() => {
-    const vars = resolveThemeVariables(theme, prefersDark);
-    const resolvedTheme = resolveWorkbenchThemeId(theme, prefersDark);
-    syncCssVarsToDocumentRoot({
-      ...vars,
-      "--lyra-ui-font-size": `${normalizeUiFontSizePx(readStoredUiFontSizePx())}px`
-    });
-    syncDocumentThemeTone(resolvedTheme);
-    syncWindowThemeSource(desktopApi, theme);
-  }, [desktopApi, prefersDark, theme]);
 };
 
 export const StartupFrame = ({

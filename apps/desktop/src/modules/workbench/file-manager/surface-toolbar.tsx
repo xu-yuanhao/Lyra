@@ -14,17 +14,16 @@ import { Fragment } from "react";
 
 import { AppButton, AppIconButton } from "@renderer/ui/components";
 
-import type { FileManagerSurfaceRenderModel } from "./surface-model";
+import type { FileManagerBreadcrumbModel } from "./surface-model";
 import type { FileManagerSurfaceChromeProps } from "./surface-view-types";
 
 const FileManagerBreadcrumbs = ({
-  renderModel,
+  breadcrumb,
   onOpenBreadcrumb
 }: {
-  readonly renderModel: FileManagerSurfaceRenderModel;
+  readonly breadcrumb: FileManagerBreadcrumbModel;
   readonly onOpenBreadcrumb: (path: string) => void;
 }) => {
-  const breadcrumb = renderModel.breadcrumb;
   if (breadcrumb.kind === "home") {
     return null;
   }
@@ -101,7 +100,7 @@ export const FileManagerToolbarContent = ({
       </div>
 
       <FileManagerBreadcrumbs
-        renderModel={renderModel}
+        breadcrumb={renderModel.breadcrumb}
         onOpenBreadcrumb={actions.onOpenBreadcrumb}
       />
 

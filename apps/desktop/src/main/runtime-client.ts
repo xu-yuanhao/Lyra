@@ -412,16 +412,86 @@ export const stopRuntimeDaemon = async (storageRoot: string): Promise<void> => {
   ];
   for (const socketPath of sockets) {
     if (process.platform === "win32") {
-      try {
-        fs.unlinkSync(socketPath);
-      } catch {
-        // pipe already gone
-      }
+      await stopStaleWindowsRuntime(socketPath);
       continue;
     }
     await stopStaleUnixRuntime(socketPath);
   }
 };
+
+// A named pipe cannot be unlinked, so a dev start cannot clear the lock by
+// deleting it the way the Unix path does. The daemons it must remove are the
+// ones bound to these exact pipe names (the dev storage root), so kill the
+// lyrad processes whose --socket argument matches, wait for the pipes to
+// disappear, and let the next start bind cleanly. Belt and braces with the
+// daemon-side host-pid tether: this is for daemons whose spawner is already
+// gone.
+const stopStaleWindowsRuntime = async (pipePath: string): Promise<void> => {
+  const pipeName = pipePath.replace(/^\\\\\.\\pipe\\/i, "");
+  if (pipeName.length === 0) {
+    return;
+  }
+  const { execFile } = await import("node:child_process");
+  const pipeLiteral = `'${pipePath.replace(/'/g, "''")}'`;
+  const listPids = await new Promise<string>((resolve, reject) => {
+    execFile(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        `$pipe = [regex]::Escape(${pipeLiteral}); ` +
+        `$pattern = '(?:^|\\s)--socket\\s+(?:"' + $pipe + '"|' + $pipe + ')(?=\\s|$)'; ` +
+        "(Get-CimInstance Win32_Process -Filter \"Name='lyrad.exe'\" " +
+        "| Where-Object { $_.CommandLine -match $pattern }).ProcessId"
+      ],
+      { timeout: 10_000, windowsHide: true },
+      (error, stdout) => {
+        if (error) reject(error);
+        else resolve(stdout);
+      }
+    );
+  });
+  const pids = [...new Set(
+    listPids
+      .split(/\s+/)
+      .map((line) => Number.parseInt(line.trim(), 10))
+      .filter((pid) => Number.isInteger(pid) && pid > 0 && pid !== process.pid)
+  )];
+  if (pids.length === 0) {
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    execFile(
+      "taskkill.exe",
+      pids.flatMap((pid) => ["/PID", String(pid)] as const).concat(["/T", "/F"]),
+      { timeout: 10_000, windowsHide: true },
+      () => resolve()
+    );
+  });
+  const deadline = Date.now() + 3_000;
+  while (Date.now() < deadline) {
+    if (await pipeAvailable(pipeName)) {
+      return;
+    }
+    await sleep(100);
+  }
+  throw new Error(`Lyra runtime still holds ${pipePath} after shutdown`);
+};
+
+const pipeAvailable = (pipeName: string): Promise<boolean> =>
+  new Promise((resolve) => {
+    const probe = net.createConnection(`\\\\.\\pipe\\${pipeName}`);
+    const settle = (available: boolean): void => {
+      probe.destroy();
+      resolve(available);
+    };
+    probe.once("connect", () => settle(false));
+    probe.once("error", (error: NodeJS.ErrnoException) => {
+      // ENOENT: no server is listening on the pipe any more.
+      settle(error.code === "ENOENT");
+    });
+  });
 
 const stopStaleUnixRuntime = async (socketPath: string): Promise<void> => {
   const lockPath = unixRuntimeLockPath(socketPath);
@@ -457,7 +527,6 @@ export const createLyraRuntimeClient = (
   const maxRuntimeFrameBytes = options.maxRuntimeFrameBytes ?? MAX_RUNTIME_FRAME_BYTES;
   let socket: net.Socket | null = null;
   let child: ChildProcessWithoutNullStreams | null = null;
-  let buffer = "";
   let disposed = false;
   let startPromise: Promise<void> | null = null;
   let runtimeConnected = false;
@@ -505,7 +574,12 @@ export const createLyraRuntimeClient = (
     const promise = new Promise<unknown>((resolve, reject) => {
       pending.set(id, { resolve, reject });
     });
-    writeEnvelope({ kind: "request", id, method, payload });
+    try {
+      writeEnvelope({ kind: "request", id, method, payload });
+    } catch (error) {
+      pending.delete(id);
+      throw error;
+    }
     return await promise as T;
   };
 
@@ -628,9 +702,11 @@ export const createLyraRuntimeClient = (
   };
 
   const attachSocket = (connected: net.Socket): void => {
+    let buffer = "";
     socket = connected;
     connected.setEncoding("utf8");
     connected.on("data", (chunk: string) => {
+      if (socket !== connected) return;
       buffer += chunk;
       const parts = buffer.split("\n");
       buffer = parts.pop() ?? "";
@@ -658,11 +734,8 @@ export const createLyraRuntimeClient = (
       }
     });
     connected.on("close", () => {
-      if (socket === connected) {
-        socket = null;
-      }
-      buffer = "";
-      startPromise = null;
+      if (socket !== connected) return;
+      socket = null;
       noteRuntimeDisconnected();
       if (disposed) {
         return;
@@ -706,6 +779,10 @@ export const createLyraRuntimeClient = (
       env: {
         ...buildRuntimeDaemonEnv(process.env, options, process.execPath),
         LYRA_DAEMON_WATCHER_BIN: binaryPath,
+        // This utility process is the daemon's host. lyrad exits when this
+        // pid dies, so a crashed desktop cannot leave daemons holding the
+        // runtime pipes and locks (the orphaned-lyrad outage).
+        LYRA_DAEMON_HOST_PID: String(process.pid),
         ...(options.hostRole === undefined ? {} : { LYRA_HOST_ROLE: options.hostRole })
       }
     });
@@ -739,13 +816,8 @@ export const createLyraRuntimeClient = (
       console.warn(
         `[lyra-runtime] runtime daemon exited code=${code ?? "null"} signal=${signal ?? "null"}`
       );
-      if (runtimeConnected === false) {
-        return;
-      }
-      socket = null;
-      startPromise = null;
-      noteRuntimeDisconnected();
-      rejectAllPending("Lyra runtime daemon exited");
+      // The connection may be served by an already-running daemon. Only its
+      // own socket closing can invalidate the handshake or pending requests.
     });
   };
 
@@ -855,8 +927,8 @@ export const createLyraRuntimeClient = (
         recovered: connectionGeneration > 1
       });
     } catch (error) {
-      socket?.destroy();
-      socket = null;
+      connected.destroy();
+      if (socket === connected) socket = null;
       throw error;
     }
   };
@@ -865,12 +937,17 @@ export const createLyraRuntimeClient = (
     if (disposed) {
       throw new Error("Lyra runtime client already disposed");
     }
-    if (socket !== null && socket.destroyed === false) {
+    if (runtimeConnected && socket !== null && socket.destroyed === false) {
       return;
     }
     if (startPromise !== null) {
       await startPromise;
       return;
+    }
+    if (socket?.destroyed) {
+      socket = null;
+      noteRuntimeDisconnected();
+      rejectAllPending("Lyra runtime socket closed");
     }
 
     startPromise = (async () => {
@@ -900,13 +977,7 @@ export const createLyraRuntimeClient = (
         }
       }
 
-      if (process.platform === "win32") {
-        try {
-          fs.unlinkSync(socketPath);
-        } catch {
-          // pipe/socket file may not exist or already removed
-        }
-      } else {
+      if (process.platform !== "win32") {
         await stopStaleUnixRuntime(socketPath);
       }
       spawnDaemon();
@@ -937,9 +1008,7 @@ export const createLyraRuntimeClient = (
     try {
       await startPromise;
     } finally {
-      if (socket === null || socket.destroyed) {
-        startPromise = null;
-      }
+      startPromise = null;
     }
   };
 
@@ -987,6 +1056,8 @@ export const runtimeClientInternalsForTests = {
   collectPidsUsingPath,
   resolveRuntimeHostRequestTimeoutMs,
   readRuntimeHelloV2Response,
+  stopStaleWindowsRuntime,
+  pipeAvailable,
   PROTOCOL_MIN_VERSION,
   PROTOCOL_MAX_VERSION,
   MAX_RUNTIME_FRAME_BYTES

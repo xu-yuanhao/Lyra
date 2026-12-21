@@ -141,15 +141,6 @@ const HOTSPOT_BASELINE: Record<string, HotspotBudget> = {
     maxHostRefs: 140,
     maxControlFlowRefs: 190
   },
-  "apps/desktop/src/modules/workbench/software-store/view.tsx": {
-    reason: "Existing software store orchestration surface; update state was moved to a focused hook and remaining catalog operations should split before further growth.",
-    maxSourceLines: 791,
-    maxDimensions: 5,
-    maxImports: 14,
-    maxStatefulRefs: 22,
-    maxHostRefs: 54,
-    maxControlFlowRefs: 82
-  },
   "apps/desktop/src/preload/index.ts": {
     reason: "Existing preload bridge registration surface; additions must move to focused bridge modules.",
     maxSourceLines: 1796,
@@ -167,15 +158,6 @@ const HOTSPOT_BASELINE: Record<string, HotspotBudget> = {
     maxStatefulRefs: 5,
     maxHostRefs: 1,
     maxControlFlowRefs: 139
-  },
-  "apps/desktop/src/modules/workbench/settings-ai/view.tsx": {
-    reason: "Existing AI settings surface hotspot; split models, skills, and MCP panels before growing.",
-    maxSourceLines: 2174,
-    maxDimensions: 4,
-    maxImports: 9,
-    maxStatefulRefs: 61,
-    maxHostRefs: 2,
-    maxControlFlowRefs: 108
   },
   "crates/lyra-agent-plugins/src/lib.rs": {
     reason: "Existing plugin crate root; registration and runtime behavior should split before growing.",

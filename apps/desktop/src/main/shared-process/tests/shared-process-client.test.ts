@@ -178,7 +178,7 @@ describe("shared-process-client", () => {
     client.dispose();
   });
 
-  test("dispose 发送 dispose 消息并 kill 进程", () => {
+  test("dispose 先请求优雅停机,确认后才 kill 进程", async () => {
     const ctx = createFakeUtilityProcess();
     electronMock.utilityProcess.fork.mockReturnValue(ctx.fakeProc);
 
@@ -190,8 +190,13 @@ describe("shared-process-client", () => {
 
     client.dispose();
 
+    // dispose 先发消息并等待 utility 确认,而不是立刻 kill:
+    // 立刻 kill 会打断 utility 对自己 lyrad 子进程的清理(孤儿守护进程故障)。
     expect(ctx.findSent("dispose")?.type).toBe("dispose");
-    expect(ctx.killed).toBe(true);
+    expect(ctx.killed).toBe(false);
+
+    ctx.emitFromUtility({ type: "disposed" });
+    await vi.waitFor(() => expect(ctx.killed).toBe(true));
   });
 
   test("shutdown waits for utility acknowledgement before killing the process", async () => {

@@ -63,7 +63,8 @@ const renderController = (options: {
   const mountDevice = options.mountDevice ?? vi.fn(async () => undefined);
 
   const hook = renderHook(() => useFileManagerContextMenusController({
-    desktopApi: null,
+    movePathsToTrash: vi.fn(),
+    restoreTrashEntry: vi.fn(),
     contextMenuModel,
     labels,
     platform: "linux",
@@ -177,7 +178,8 @@ describe("file manager context menus", () => {
       }
     } as unknown as FileManagerStateStore;
     const { result } = renderHook(() => useFileManagerContextMenusController({
-      desktopApi: null,
+      movePathsToTrash: vi.fn(),
+      restoreTrashEntry: vi.fn(),
       contextMenuModel,
       labels,
       platform: "linux",

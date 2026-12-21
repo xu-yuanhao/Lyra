@@ -3,7 +3,7 @@ import { cloneElement, createContext, isValidElement, useContext, useEffect, use
 
 import { AppButton } from "@renderer/ui/components";
 import { t } from "@workbench/i18n";
-import { writeClipboardText } from "../../../../../../shared/clipboard";
+import { useCodeBlockCopy } from "./use-code-block-copy";
 import { MarkdownCitationButton } from "./markdown-citation";
 
 type CodeElementProps = ComponentProps<"code"> & { "data-block"?: string };
@@ -42,26 +42,9 @@ function MarkdownCodeBlock({ code, language, children }: {
     return () => document.removeEventListener("selectionchange", sync);
   }, [selectionActive, streaming]);
   const [wrapped, setWrapped] = useState(false);
-  const [feedback, setFeedback] = useState<{ code: string; copied: boolean } | null>(null);
-  const copyAttempt = useRef(0);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => () => {
-    copyAttempt.current += 1;
-    if (timer.current !== null) clearTimeout(timer.current);
-  }, []);
-
-  const result = feedback?.code === code ? feedback : null;
+  const { result, copy } = useCodeBlockCopy(code);
   const copyLabel = result === null ? t("richText.codeBlock.copy")
     : result.copied ? t("dialog.copiedAction") : t("richText.codeBlock.copyFailed");
-  const copy = async () => {
-    const attempt = ++copyAttempt.current;
-    const copied = await writeClipboardText(code);
-    if (attempt !== copyAttempt.current) return;
-    setFeedback({ code, copied });
-    if (timer.current !== null) clearTimeout(timer.current);
-    timer.current = setTimeout(() => setFeedback(null), 2_000);
-  };
-
   return (
     <div ref={rootRef} className="lyra-markdown-code-block" data-wrap={wrapped} dir="ltr">
       <div className="lyra-markdown-code-header">

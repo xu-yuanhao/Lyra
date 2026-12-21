@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 
 import type { WorkspaceTab } from "../../../../../workspace-tabs/types";
 import {
@@ -8,6 +8,7 @@ import { resetWorkbenchStateStorageForTests } from "../../../../../state-storage
 import {
   knownFaviconUrlForUrl,
   parseComposerHttpUrl,
+  resolveWebsiteFaviconUrl,
   websiteLinkLabel
 } from "../web-link";
 
@@ -82,5 +83,20 @@ describe("web links", () => {
     expect(websiteLinkLabel("https://www.example.com:8443/path")).toBe(
       "example.com:8443/path"
     );
+  });
+
+  test("resolves website favicons only through an explicitly injected resolver", async () => {
+    expect(await resolveWebsiteFaviconUrl("https://injected-only.example/docs")).toBeNull();
+
+    const resolver = vi.fn(async () => ({
+      iconUrl: "lyra-file://preview?path=injected.ico"
+    }));
+    expect(await resolveWebsiteFaviconUrl("https://injected-only.example/docs", resolver)).toBe(
+      "lyra-file://preview?path=injected.ico"
+    );
+    expect(resolver).toHaveBeenCalledWith({
+      baseUrl: "https://injected-only.example",
+      publicOnly: true
+    });
   });
 });

@@ -11,6 +11,8 @@ import {
   createRuntimeUpdateCoordinator
 } from "../coordinator";
 
+const downloadStorageRoot = "/lyra/data/download-manager";
+
 const deferred = <T>() => {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((resolvePromise) => {
@@ -29,6 +31,9 @@ const createRuntime = () => {
       return { sessionId: "terminal-1", shell: "zsh" };
     }
     if (method === "download.list") {
+      if ((payload as { storageRoot?: string }).storageRoot !== downloadStorageRoot) {
+        throw new Error("storageRoot is required");
+      }
       return {
         tasks: [{ id: "restored-download", state: "downloading" }]
       };
@@ -61,7 +66,7 @@ describe("runtime activity tracking client", () => {
   test("tracks agent turns and terminal sessions until terminal runtime events", async () => {
     const runtime = createRuntime();
     const coordinator = createRuntimeUpdateCoordinator();
-    const tracked = createRuntimeActivityTrackingClient(runtime.client, coordinator);
+    const tracked = createRuntimeActivityTrackingClient(runtime.client, coordinator, downloadStorageRoot);
 
     await tracked.client.request("agent.turn.send", { sessionId: "agent-1" });
     await tracked.client.request("terminal.sessions.create", {});
@@ -89,7 +94,7 @@ describe("runtime activity tracking client", () => {
   test("only active download execution blocks a runtime update", async () => {
     const runtime = createRuntime();
     const coordinator = createRuntimeUpdateCoordinator();
-    const tracked = createRuntimeActivityTrackingClient(runtime.client, coordinator);
+    const tracked = createRuntimeActivityTrackingClient(runtime.client, coordinator, downloadStorageRoot);
 
     runtime.emit("download.runtime", {
       kind: "snapshot",
@@ -116,7 +121,7 @@ describe("runtime activity tracking client", () => {
   test("does not resurrect a short-lived terminal when exit arrives before create response", async () => {
     const runtime = createRuntime();
     const coordinator = createRuntimeUpdateCoordinator();
-    const tracked = createRuntimeActivityTrackingClient(runtime.client, coordinator);
+    const tracked = createRuntimeActivityTrackingClient(runtime.client, coordinator, downloadStorageRoot);
     const createResult = deferred<unknown>();
     runtime.request.mockImplementationOnce(() => createResult.promise);
 
@@ -136,7 +141,7 @@ describe("runtime activity tracking client", () => {
   test("keeps the latest LSP document content and replays it after restart", async () => {
     const runtime = createRuntime();
     const coordinator = createRuntimeUpdateCoordinator();
-    const tracked = createRuntimeActivityTrackingClient(runtime.client, coordinator);
+    const tracked = createRuntimeActivityTrackingClient(runtime.client, coordinator, downloadStorageRoot);
     const base = {
       sessionId: "editor-1",
       filePath: "/repo/main.ts",
@@ -166,7 +171,7 @@ describe("runtime activity tracking client", () => {
   test("recovers restartable state and refreshes downloads after daemon reconnect", async () => {
     const runtime = createRuntime();
     const coordinator = createRuntimeUpdateCoordinator();
-    const tracked = createRuntimeActivityTrackingClient(runtime.client, coordinator);
+    const tracked = createRuntimeActivityTrackingClient(runtime.client, coordinator, downloadStorageRoot);
     const document = {
       sessionId: "editor-1",
       filePath: "/repo/main.rs",
@@ -199,7 +204,9 @@ describe("runtime activity tracking client", () => {
 
     await vi.waitFor(() => {
       expect(runtime.request).toHaveBeenCalledWith("lsp.documents.open", document);
-      expect(runtime.request).toHaveBeenCalledWith("download.list", {});
+      expect(runtime.request).toHaveBeenCalledWith("download.list", {
+        storageRoot: downloadStorageRoot
+      });
       expect(coordinator.readStatus().blockers).toEqual([{
         kind: "download-task",
         id: "restored-download",
@@ -212,7 +219,7 @@ describe("runtime activity tracking client", () => {
   test("stops admitting new work once a staged update waits for a safe point", async () => {
     const runtime = createRuntime();
     const coordinator = createRuntimeUpdateCoordinator();
-    const tracked = createRuntimeActivityTrackingClient(runtime.client, coordinator);
+    const tracked = createRuntimeActivityTrackingClient(runtime.client, coordinator, downloadStorageRoot);
     coordinator.markActive({ kind: "terminal-session", id: "shell", restartable: false });
     const update = coordinator.applyUpdate({
       stage: async () => undefined,

@@ -948,6 +948,7 @@ const createPowerSaveBlockerController = (): {
 };
 
 const loadRendererInDevelopment = (window: BrowserWindow, rendererUrl: string): void => {
+  const contents = window.webContents;
   const maxAttempts = 60;
   let attempt = 0;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -974,18 +975,19 @@ const loadRendererInDevelopment = (window: BrowserWindow, rendererUrl: string): 
 
   const cleanup = (): void => {
     clearRetry();
-    window.webContents.off("did-fail-load", onFailLoad);
+    if (!contents.isDestroyed()) contents.off("did-fail-load", onFailLoad);
   };
 
   const tryLoad = (): void => {
+    if (window.isDestroyed()) return;
     attempt += 1;
     void window.loadURL(rendererUrl);
   };
 
-  window.webContents.on("did-fail-load", onFailLoad);
-  window.webContents.once("did-finish-load", cleanup);
+  contents.on("did-fail-load", onFailLoad);
+  contents.once("did-finish-load", cleanup);
   window.once("closed", cleanup);
-  window.webContents.once("destroyed", cleanup);
+  contents.once("destroyed", cleanup);
   tryLoad();
 };
 

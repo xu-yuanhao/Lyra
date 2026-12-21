@@ -1,6 +1,9 @@
 import { useEffect } from "react";
 
 import type { LyraDesktopApi } from "../../../shared/desktop-bridge";
+import type { WorkspaceTab } from "../workspace-tabs/types";
+import { AGENT_PROJECT_TREE_APP_ID } from "./service";
+import type { AgentProjectTreeModel } from "./types";
 import { isProjectTreeFindQuery } from "../shell/navigation-input";
 import {
   getProjectTreeFileSearch,
@@ -8,6 +11,19 @@ import {
 } from "./file-search";
 
 const SEARCH_DEBOUNCE_MS = 300;
+
+export const useActiveProjectTreeOmniboxSearch = (
+  desktopApi: LyraDesktopApi | null,
+  activeTab: WorkspaceTab | null | undefined,
+  model: AgentProjectTreeModel,
+  query: string
+): void => {
+  const instanceId = activeTab?.pageKind === "app" && activeTab.appId === AGENT_PROJECT_TREE_APP_ID
+    ? activeTab.appInstanceId
+    : undefined;
+  const rootPath = instanceId === undefined ? null : model.getState(instanceId)?.rootPath ?? activeTab?.filePath ?? null;
+  useProjectTreeOmniboxSearch({ desktopApi, instanceId, rootPath, query });
+};
 
 export const useProjectTreeOmniboxSearch = ({
   desktopApi,

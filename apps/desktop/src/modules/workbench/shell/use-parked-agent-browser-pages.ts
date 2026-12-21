@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState, type MutableRefObject } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
+  destroyAgentBrowserPreviewWatch,
+  promoteAgentBrowserPreviewTab,
   registerAgentBrowserPreviewWorkspace
 } from "../ai-panel/lyra-agents/hooks/agent-browser-preview-workspace";
 import type { EmbeddedBrowserPageDescriptor } from "./use-workbench-browser-runtime";
@@ -26,7 +28,8 @@ export const useParkedAgentBrowserPages = (
   tabsModelRef: WorkspaceTabsRef
 ): {
   readonly parkedAgentBrowserPages: readonly EmbeddedBrowserPageDescriptor[];
-  readonly parkedAgentBrowserPagesRef: MutableRefObject<readonly EmbeddedBrowserPageDescriptor[]>;
+  readonly closeEmbeddedBrowserTab: (tabId: string) => boolean;
+  readonly activateEmbeddedBrowserTab: (tabId: string) => boolean;
 } => {
   const [parkedAgentBrowserPages, setParkedAgentBrowserPages] = useState<
     readonly EmbeddedBrowserPageDescriptor[]
@@ -115,5 +118,13 @@ export const useParkedAgentBrowserPages = (
     });
   }, [tabsModelRef]);
 
-  return { parkedAgentBrowserPages, parkedAgentBrowserPagesRef };
+  const closeEmbeddedBrowserTab = useCallback((tabId: string): boolean => {
+    if (!parkedAgentBrowserPagesRef.current.some((entry) => entry.tabId === tabId)) {
+      return false;
+    }
+    destroyAgentBrowserPreviewWatch([tabId]);
+    return true;
+  }, []);
+
+  return { parkedAgentBrowserPages, closeEmbeddedBrowserTab, activateEmbeddedBrowserTab: promoteAgentBrowserPreviewTab };
 };

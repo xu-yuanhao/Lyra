@@ -16,10 +16,9 @@ import {
   renderFileManagerLocationIcon
 } from "./icon-registry";
 import { OverflowMarqueeText } from "./overflow-marquee";
-import { FileManagerImagePreview, isPreviewableImageEntry } from "./preview";
+import { FileManagerImagePreview } from "./preview";
 import type { FileManagerSurfaceActions } from "./surface-view-types";
 import type {
-  FileManagerAppState,
   FileManagerSurfaceLabels
 } from "./types";
 
@@ -29,9 +28,9 @@ export const FileManagerDraftInput = ({
   actions,
   variant
 }: {
-  readonly draft: NonNullable<FileManagerAppState["createDraft"]>;
+  readonly draft: { readonly isDirectory: boolean; readonly value: string };
   readonly labels: FileManagerSurfaceLabels;
-  readonly actions: FileManagerSurfaceActions;
+  readonly actions: Pick<FileManagerSurfaceActions, "onDraftValueChange" | "onCommitCreateDraft" | "onCancelCreateDraft">;
   readonly variant: "list" | "large";
 }) => {
   const onKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
@@ -45,7 +44,7 @@ export const FileManagerDraftInput = ({
     }
   };
   const icon =
-    draft.kind === "directory"
+    draft.isDirectory
       ? renderFileManagerLocationIcon({ id: "draft", title: "", kind: "directory", path: "" })
       : renderFileManagerEntryIcon({ id: "draft", name: "", path: "", kind: "file", isHidden: false });
   const input = (
@@ -53,7 +52,7 @@ export const FileManagerDraftInput = ({
       className="lyra-file-manager-create-input"
       value={draft.value}
       placeholder={
-        draft.kind === "directory"
+        draft.isDirectory
           ? labels.createPlaceholderDirectory
           : labels.createPlaceholderFile
       }
@@ -108,6 +107,7 @@ export const FileManagerDraftInput = ({
 
 export const FileManagerLargeEntryTile = ({
   entry,
+  previewSource,
   isActive,
   onSelect,
   onOpen,
@@ -116,6 +116,7 @@ export const FileManagerLargeEntryTile = ({
   onDragEnd
 }: {
   entry: FileManagerEntry;
+  readonly previewSource: string | null | undefined;
   readonly isActive: boolean;
   readonly onSelect: (event: ReactMouseEvent<HTMLButtonElement>) => void;
   readonly onOpen: () => void;
@@ -140,9 +141,9 @@ export const FileManagerLargeEntryTile = ({
     onDragEnd={onDragEnd}
   >
     <div className="lyra-file-manager-large-tile-preview">
-      {isPreviewableImageEntry(entry) ? (
+      {previewSource !== undefined ? (
         <FileManagerImagePreview
-          entry={entry}
+          src={previewSource}
           className="lyra-file-manager-large-tile-image"
         />
       ) : renderFileManagerEntryIcon(entry)}
@@ -159,6 +160,7 @@ export const FileManagerLargeEntryTile = ({
 
 export const FileManagerLargeTrashTile = ({
   entry,
+  previewSource,
   isActive,
   onSelect,
   onContextMenu,
@@ -166,6 +168,7 @@ export const FileManagerLargeTrashTile = ({
   onDragEnd
 }: {
   readonly entry: FileManagerTrashEntry;
+  readonly previewSource: string | null | undefined;
   readonly isActive: boolean;
   readonly onSelect: () => void;
   readonly onContextMenu: (event: ReactMouseEvent<HTMLButtonElement>) => void;
@@ -188,9 +191,9 @@ export const FileManagerLargeTrashTile = ({
     onDragEnd={onDragEnd}
   >
     <div className="lyra-file-manager-large-tile-preview">
-      {isPreviewableImageEntry(entry) ? (
+      {previewSource !== undefined ? (
         <FileManagerImagePreview
-          entry={entry}
+          src={previewSource}
           className="lyra-file-manager-large-tile-image"
         />
       ) : renderFileManagerEntryIcon(entry)}

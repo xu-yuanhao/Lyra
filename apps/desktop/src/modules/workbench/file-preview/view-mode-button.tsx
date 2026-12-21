@@ -8,8 +8,8 @@ import {
 } from "@renderer/ui/components";
 import { t } from "@workbench/i18n";
 
-import { previewKindFromPath, type FilePreviewLayout } from "./kinds";
-import { setFilePreviewLayout, useFilePreviewLayout } from "./layout-store";
+import type { FilePreviewLayout } from "./kinds";
+import { useFilePreviewMode } from "./layout-store";
 
 const OPTIONS: ReadonlyArray<{
   readonly value: FilePreviewLayout;
@@ -31,12 +31,20 @@ export const FilePreviewModeButton = ({
 }: {
   readonly filePath: string | null;
 }) => {
-  const kind = filePath === null ? null : previewKindFromPath(filePath);
-  const layout = useFilePreviewLayout(filePath ?? "");
-  if (filePath === null || kind === null) {
-    return null;
-  }
-  const TriggerIcon = kind === "paper" ? BookOpen : Eye;
+  const mode = useFilePreviewMode(filePath);
+  return mode === null ? null : <FilePreviewModeMenu {...mode} />;
+};
+
+const FilePreviewModeMenu = ({
+  isPaper,
+  layout,
+  onSelectLayout
+}: {
+  readonly isPaper: boolean;
+  readonly layout: FilePreviewLayout;
+  readonly onSelectLayout: (layout: FilePreviewLayout) => void;
+}) => {
+  const TriggerIcon = isPaper ? BookOpen : Eye;
   return (
     <AppMenu>
       <AppMenuTrigger asChild>
@@ -56,9 +64,7 @@ export const FilePreviewModeButton = ({
             <AppMenuItem
               key={option.value}
               className="lyra-app-menu-item-with-icon"
-              onSelect={() => {
-                setFilePreviewLayout(filePath, option.value);
-              }}
+              onSelect={() => onSelectLayout(option.value)}
             >
               <Icon size={14} aria-hidden="true" />
               <span className="lyra-app-menu-item-label">{t(option.labelKey)}</span>

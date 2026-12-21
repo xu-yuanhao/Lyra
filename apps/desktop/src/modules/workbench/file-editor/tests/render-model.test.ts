@@ -82,7 +82,7 @@ describe("createFileEditorRenderModel", () => {
       label: "Close diff",
       active: true
     });
-    expect(model?.toolbar.reviewActions?.decisionState).toBe("rejected");
+    expect(model?.toolbar.reviewActions).toMatchObject({ showUndo: false, rejectActive: true });
     expect(model?.toolbar.reviewActions?.canAcceptAll).toBe(true);
   });
 

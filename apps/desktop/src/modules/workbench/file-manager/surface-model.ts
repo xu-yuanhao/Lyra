@@ -1,3 +1,4 @@
+import { resolveImagePreviewSource } from "./preview-source";
 import type {
   FileManagerDevice,
   FileManagerDisk,
@@ -148,16 +149,18 @@ export type FileManagerFavoritesModel = {
 
 export type FileManagerDirectoryEntryItem = {
   readonly entry: FileManagerEntry;
+  readonly previewSource: string | null | undefined;
   readonly active: boolean;
 };
 
 export type FileManagerTrashEntryItem = {
   readonly entry: FileManagerTrashEntry;
+  readonly previewSource: string | null | undefined;
   readonly active: boolean;
 };
 
 export type FileManagerDirectoryModel = {
-  readonly createDraft: FileManagerAppState["createDraft"];
+  readonly createDraft: { readonly isDirectory: boolean; readonly value: string } | undefined;
   readonly entries: readonly FileManagerDirectoryEntryItem[];
   readonly isEmpty: boolean;
 };
@@ -213,8 +216,7 @@ export type FileManagerChooserBarModel =
       readonly kind: "ai-project-bind" | "downloads-directory" | "ai-image-attach" | "ai-file-attach";
       readonly promptLabel: string;
       readonly confirmLabel: string;
-      readonly path: string | null;
-      readonly selectionPlaceholder: string;
+      readonly selectionLabel: string;
       readonly canConfirm: boolean;
     }
   | null;
@@ -619,10 +621,14 @@ const deriveBodyModel = (
     return {
       kind: "directory",
       directory: {
-        createDraft: state.createDraft,
+        createDraft: state.createDraft === undefined ? undefined : {
+          isDirectory: state.createDraft.kind === "directory",
+          value: state.createDraft.value
+        },
         entries: state.entries.map((entry) => ({
           entry,
-          active: state.selectedEntryIds.includes(entry.id)
+          active: state.selectedEntryIds.includes(entry.id),
+          previewSource: state.presentationMode === "large" ? resolveImagePreviewSource(entry) : undefined
         })),
         isEmpty: state.entries.length === 0
       }
@@ -647,7 +653,8 @@ const deriveBodyModel = (
     trash: {
       entries: state.trashEntries.map((entry) => ({
         entry,
-        active: entry.id === state.selectedTrashEntryId
+        active: entry.id === state.selectedTrashEntryId,
+        previewSource: state.presentationMode === "large" ? resolveImagePreviewSource(entry) : undefined
       })),
       isEmpty: state.trashEntries.length === 0
     }
@@ -746,8 +753,7 @@ export const deriveFileManagerSurfaceModel = (
             kind: chooser.kind,
             promptLabel: chooser.promptLabel,
             confirmLabel: chooser.confirmLabel,
-            path: canConfirmCurrentDirectory ? state.currentLocation?.path ?? null : null,
-            selectionPlaceholder: chooser.selectPlaceholder,
+            selectionLabel: (canConfirmCurrentDirectory ? state.currentLocation?.path : null) ?? chooser.selectPlaceholder,
             canConfirm: canConfirmCurrentDirectory
           }
         : chooser?.kind === "ai-image-attach"
@@ -755,8 +761,7 @@ export const deriveFileManagerSurfaceModel = (
               kind: "ai-image-attach",
               promptLabel: chooser.promptLabel,
               confirmLabel: chooser.confirmLabel,
-              path: canConfirmSelectedImage ? selectedImagePath : null,
-              selectionPlaceholder: chooser.selectPlaceholder,
+              selectionLabel: (canConfirmSelectedImage ? selectedImagePath : null) ?? chooser.selectPlaceholder,
               canConfirm: canConfirmSelectedImage
             }
           : chooser?.kind === "ai-file-attach"
@@ -764,8 +769,7 @@ export const deriveFileManagerSurfaceModel = (
                 kind: "ai-file-attach",
                 promptLabel: chooser.promptLabel,
                 confirmLabel: chooser.confirmLabel,
-                path: canConfirmSelectedFile ? selectedFilePath : null,
-                selectionPlaceholder: chooser.selectPlaceholder,
+                selectionLabel: (canConfirmSelectedFile ? selectedFilePath : null) ?? chooser.selectPlaceholder,
                 canConfirm: canConfirmSelectedFile
               }
             : null,

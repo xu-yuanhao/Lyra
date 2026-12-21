@@ -16,13 +16,10 @@ export const FileManagerContent = ({
 }: FileManagerSurfaceViewProps) => (
   <section
     className="lyra-file-manager-content"
-    onContextMenu={(event) => {
-      if (renderModel.viewKind !== "directory" && renderModel.viewKind !== "trash") {
-        return;
-      }
+    onContextMenu={actions.onContentContextMenu !== undefined ? (event) => {
       event.preventDefault();
-      actions.onContentContextMenu(event.clientX, event.clientY);
-    }}
+      actions.onContentContextMenu?.(event.clientX, event.clientY);
+    } : undefined}
   >
     <div className="lyra-file-manager-content-scroll">
       {renderModel.body.kind === "loading" ? (
@@ -57,16 +54,22 @@ export const FileManagerContent = ({
         labels={labels}
         actions={actions}
       />
-      <FileManagerDirectoryContent
-        renderModel={renderModel}
-        labels={labels}
-        actions={actions}
-      />
-      <FileManagerTrashContent
-        renderModel={renderModel}
-        labels={labels}
-        actions={actions}
-      />
+      {renderModel.body.kind === "directory" ? (
+        <FileManagerDirectoryContent
+          directory={renderModel.body.directory}
+          isLargeMode={renderModel.toolbar.isLargeMode}
+          labels={labels}
+          actions={actions}
+        />
+      ) : null}
+      {renderModel.body.kind === "trash" ? (
+        <FileManagerTrashContent
+          trash={renderModel.body.trash}
+          isLargeMode={renderModel.toolbar.isLargeMode}
+          labels={labels}
+          actions={actions}
+        />
+      ) : null}
       {renderModel.body.kind === "downloads" ? (
         <FileManagerDownloadsSlot
           fileManagerInstanceId={instanceId}

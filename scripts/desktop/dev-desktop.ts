@@ -29,18 +29,22 @@ const stagedNativeDir = (): string => {
   return path.join(desktopRoot, "native", target.id);
 };
 
-const nativesAreStaged = (): boolean => {
-  const dir = stagedNativeDir();
-  const binary = process.platform === "win32" ? "lyrad.exe" : "lyrad";
-  return existsSync(path.join(dir, binary));
-};
+const runtimeBinary = process.platform === "win32" ? "lyrad.exe" : "lyrad";
+const stagedRuntimeBinary = (): string => path.join(stagedNativeDir(), runtimeBinary);
+const nativesAreStaged = (): boolean => existsSync(stagedRuntimeBinary());
 
 const sourcesNeedRebuild = async (): Promise<boolean> => {
   if (nativesAreStaged() === false) {
     return true;
   }
-  const sourceNewest = await collectNewestMtime(SOURCE_ROOTS);
-  const stagedNewest = await collectNewestMtime([stagedNativeDir()]);
+  const [sourceNewest, stagedNewest, builtRuntime, stagedRuntime] = await Promise.all([
+    collectNewestMtime(SOURCE_ROOTS),
+    collectNewestMtime([stagedNativeDir()]),
+    collectNewestMtime([path.join(repoRoot, "target", "debug", runtimeBinary)]),
+    collectNewestMtime([stagedRuntimeBinary()])
+  ]);
+  // Another staged artifact can be recent even when Windows kept lyrad.exe locked.
+  if (builtRuntime > stagedRuntime) return true;
   return shouldSkipNativeCargo(sourceNewest, stagedNewest === 0 ? null : stagedNewest) === false;
 };
 
@@ -133,10 +137,14 @@ const main = async (): Promise<void> => {
     return ok;
   };
 
+  const runtimeRoot = resolveLyraStorageRoots({ isPackaged: false }).modules.runtime;
+  await stopRuntimeDaemon(runtimeRoot);
+  console.info("[lyra-dev] stopped any lyrad still bound to the dev socket");
+
   const needsNative = await sourcesNeedRebuild();
   if (needsNative) {
     const reason = nativesAreStaged()
-      ? "Rust sources are newer than staged natives; building before Electron starts"
+      ? "Staged natives are stale; updating before Electron starts"
       : "no staged natives; building before Electron starts";
     const ok = await rebuildNative(reason);
     if (ok === false) {
@@ -145,10 +153,6 @@ const main = async (): Promise<void> => {
   } else {
     console.info("[lyra-dev] staged natives are current; skipping cargo");
   }
-
-  const runtimeRoot = resolveLyraStorageRoots({ isPackaged: false }).modules.runtime;
-  await stopRuntimeDaemon(runtimeRoot);
-  console.info("[lyra-dev] stopped any lyrad still bound to the dev socket");
 
   startElectronVite();
   watchNativeSources(() => {

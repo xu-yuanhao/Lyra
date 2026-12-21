@@ -23,7 +23,14 @@ import type {
   AgentMcpServerRequest,
   AgentMcpServerUpsertRequest,
   AgentProviderProfileSaveRequest,
+  LyraDesktopApi,
 } from "../../../shared/desktop-bridge";
+
+export type SettingsAiSubscriptionLoginBridge = {
+  readonly startAccountLogin: NonNullable<LyraDesktopApi["agent"]>["startAccountLogin"];
+  readonly completeAccountLogin: NonNullable<LyraDesktopApi["agent"]>["completeAccountLogin"];
+  readonly openExternal: LyraDesktopApi["openExternal"];
+};
 
 export type SettingsAiLabels = {
   readonly categoryLabel: string;
@@ -299,6 +306,7 @@ export type SettingsAiModel = {
   ) => Promise<void>;
   readonly switchAgentAccount?: (request: AgentAccountRequest) => Promise<void>;
   readonly removeAgentAccount?: (request: AgentAccountRequest) => Promise<void>;
+  readonly subscriptionLogin?: SettingsAiSubscriptionLoginBridge | null;
   // Open verification URL in a workbench browser tab instead of Electron window
   readonly openPageInNewTab?: (url: string, title?: string) => void;
 };

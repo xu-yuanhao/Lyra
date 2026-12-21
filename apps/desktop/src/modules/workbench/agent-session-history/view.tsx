@@ -2,7 +2,6 @@ import {
   useCallback,
   useEffect,
   useMemo,
-  useRef,
   useState,
   type KeyboardEvent,
   type MouseEvent
@@ -32,220 +31,38 @@ import {
   Trash2
 } from "@lyra/icons";
 
-import { applyAgentRuntimeEventToSnapshot } from "../agent-session-view-model";
+import { useSessionHistoryDialogs } from "./use-session-history-dialogs";
+import { useSessionHistoryData } from "./use-session-history-data";
+import { useSessionHistoryLocate } from "./use-session-history-locate";
+import { useBrowserHistoryPreview } from "./use-browser-history-preview";
 import { BrailleSpinner } from "../ai-panel/lyra-agents/components/BrailleSpinner";
 import { MessageCitationText } from "../ai-panel/lyra-agents/features/chat/MessageCitationText";
-import { inlineReferenceLabel } from "../ai-panel/lyra-agents/features/chat/message-citation";
 import type {
   AgentGitStatusSnapshot,
-  AgentRuntimeEvent,
   AgentSessionSummary
 } from "../../../shared/desktop-bridge";
 import { t } from "@workbench/i18n";
-import type { FileManagerFavorite } from "../../../shared/file-manager";
-import {
-  filterBrowserHistoryEntries,
-  type BrowserHistoryEntry
-} from "../browser-history/service";
 import { useWorkbenchTitlebarContribution } from "../shell/titlebar-context";
 import { ContextMenuHost, useContextMenuModel } from "../context-menu";
 import {
-  AgentSessionPreviewPane,
-  projectFolderNameFromPath
+  AgentSessionPreviewPane
 } from "./agent-session-preview-pane";
+import {
+  displayHomeRelativePath,
+  fallbackFaviconUrlFromEntry,
+  faviconFallbackLabel,
+  formatCompactSessionAge,
+  hostnameFromUrl,
+  sessionAgeSource,
+  sessionDisplayTitle,
+  sessionRawTitle
+} from "./session-history-format";
+import { RECENT_SESSION_GROUP_ID, useSessionHistoryLists, type ProjectSessionGroup } from "./use-session-history-lists";
 import type {
   AgentSessionHistoryCategory,
-  AgentSessionHistoryPreviewState,
-  AgentSessionHistoryState,
-  AgentSessionHistorySurfaceProps
+  AgentSessionHistorySurfaceProps,
+  BrowserHistoryEntry
 } from "./types";
-
-const EMPTY_STATE: AgentSessionHistoryState = {
-  sessionsDir: null,
-  sessions: []
-};
-
-const EMPTY_PREVIEW_STATE: AgentSessionHistoryPreviewState = {
-  sessionId: null,
-  snapshot: null
-};
-
-const normalize = (value: string): string => value.trim().toLocaleLowerCase();
-
-type ProjectSessionGroup = {
-  readonly id: string;
-  readonly name: string;
-  readonly path: string;
-  readonly sessions: readonly AgentSessionSummary[];
-};
-
-const RECENT_SESSION_GROUP_ID = "__recent__";
-
-const groupProjectSessions = (
-  sessions: readonly AgentSessionSummary[],
-  recentGroupName: string
-): readonly ProjectSessionGroup[] => {
-  const groups = new Map<string, AgentSessionSummary[]>();
-  sessions.forEach((session) => {
-    const workingDir = session.workingDir?.trim();
-    const groupId = workingDir === undefined || workingDir.length === 0
-      ? RECENT_SESSION_GROUP_ID
-      : workingDir;
-    const group = groups.get(groupId);
-    if (group === undefined) {
-      groups.set(groupId, [session]);
-    } else {
-      group.push(session);
-    }
-  });
-
-  return Array.from(groups.entries()).map(([path, groupSessions]) => {
-    const isRecentGroup = path === RECENT_SESSION_GROUP_ID;
-    return {
-      id: path,
-      name: isRecentGroup ? recentGroupName : projectFolderNameFromPath(path),
-      path: isRecentGroup ? recentGroupName : path,
-      sessions: groupSessions
-    };
-  });
-};
-
-const sessionSearchText = (session: AgentSessionSummary): string =>
-  normalize([
-    session.title,
-    session.customTitle,
-    session.saveLabel,
-    session.shortName
-  ].filter(Boolean).join(" "));
-
-const filterSessions = (
-  sessions: readonly AgentSessionSummary[],
-  query: string
-): readonly AgentSessionSummary[] => {
-  const normalizedQuery = normalize(query);
-  if (normalizedQuery.length === 0) {
-    return sessions;
-  }
-  return sessions.filter((session) => sessionSearchText(session).includes(normalizedQuery));
-};
-
-const hostnameFromUrl = (value: string): string => {
-  try {
-    return new URL(value).hostname.replace(/^www\./u, "");
-  } catch (_error) {
-    return value;
-  }
-};
-
-const fallbackFaviconUrlFromEntry = (entry: BrowserHistoryEntry): string | undefined => {
-  try {
-    return new URL("/favicon.ico", entry.url).href;
-  } catch (_error) {
-    return undefined;
-  }
-};
-
-const faviconFallbackLabel = (entry: BrowserHistoryEntry): string => {
-  const label = hostnameFromUrl(entry.url).trim();
-  return (label[0] ?? "?").toLocaleUpperCase();
-};
-
-const sessionFavoriteId = (sessionId: string): string => `agent-session:${sessionId}`;
-
-const displayHomeRelativePath = (value: string): string => {
-  const normalized = value.trim();
-  const homePrefix = normalized.match(/^(\/Users\/[^/]+|\/home\/[^/]+)/u)?.[1];
-  if (homePrefix === undefined) {
-    return normalized;
-  }
-  const rest = normalized.slice(homePrefix.length);
-  return rest.length === 0 ? "~" : `~${rest}`;
-};
-
-const formatCompactSessionAge = (value: string, now = Date.now()): string => {
-  const timestamp = Date.parse(value);
-  if (!Number.isFinite(timestamp)) {
-    return "";
-  }
-  const elapsedMs = Math.max(0, now - timestamp);
-  const minutes = Math.round(elapsedMs / 60_000);
-  if (minutes < 1) {
-    return "now";
-  }
-  if (minutes < 60) {
-    return `${minutes}m`;
-  }
-  const hours = Math.round(minutes / 60);
-  if (hours < 24) {
-    return `${hours}h`;
-  }
-  return `${Math.round(hours / 24)}d`;
-};
-
-const sessionAgeSource = (session: AgentSessionSummary): string =>
-  session.lastActiveAt?.trim() || session.updatedAt;
-
-const sessionRawTitle = (session: AgentSessionSummary): string =>
-  session.customTitle?.trim() || session.title;
-
-const sessionDisplayTitle = (session: AgentSessionSummary): string =>
-  inlineReferenceLabel(
-    sessionRawTitle(session),
-    session.transcriptCitations ?? [],
-    session.pageCitations ?? [],
-    session.inlineImages ?? [],
-    session.fileAttachments ?? []
-  );
-
-const runningIdsFromSessions = (sessions: readonly AgentSessionSummary[]): ReadonlySet<string> =>
-  new Set(sessions.filter((session) => session.status === "running").map((session) => session.id));
-
-const runtimeEventSessionId = (event: AgentRuntimeEvent): string | null => {
-  if (event.kind === "sessionSnapshot") {
-    return event.snapshot.id;
-  }
-  if ("sessionId" in event) {
-    return event.sessionId;
-  }
-  return null;
-};
-
-const runtimeEventIsRunning = (event: AgentRuntimeEvent): boolean | null => {
-  if (event.kind === "sessionSnapshot") {
-    return event.snapshot.turnStatus === "running";
-  }
-  if (event.kind === "turnStarted" || event.kind === "turnRecovered") {
-    return true;
-  }
-  if (
-    event.kind === "turnFinished"
-    || event.kind === "turnCompleted"
-    || event.kind === "turnFailed"
-    || event.kind === "turnInterrupted"
-  ) {
-    return false;
-  }
-  if (event.kind === "turnStateChanged") {
-    const state = event.state as string;
-    return state !== "completed"
-      && state !== "cancelled"
-      && state !== "cancelled_by_user"
-      && state !== "interrupted";
-  }
-  return null;
-};
-
-const sessionToFavorite = (session: AgentSessionSummary): FileManagerFavorite => {
-  const workingDir = session.workingDir?.trim();
-  return {
-    id: sessionFavoriteId(session.id),
-    title: sessionDisplayTitle(session),
-    path: sessionFavoriteId(session.id),
-    kind: "agent-session",
-    sessionId: session.id,
-    ...(workingDir === undefined || workingDir.length === 0 ? {} : { workingDir })
-  };
-};
 
 const BrowserHistoryFavicon = ({ entry }: { readonly entry: BrowserHistoryEntry }) => {
   const [failed, setFailed] = useState(false);
@@ -568,20 +385,13 @@ const BrowserHistoryPreviewPane = ({
   entry,
   labels,
   previewPageId,
-  onPreviewHostChange
+  handlePreviewHostRef
 }: {
   readonly entry: BrowserHistoryEntry | null;
   readonly labels: AgentSessionHistorySurfaceProps["labels"];
   readonly previewPageId?: string;
-  readonly onPreviewHostChange?: (tabId: string, element: HTMLElement | null) => void;
+  readonly handlePreviewHostRef: (element: HTMLElement | null) => void;
 }) => {
-  const handlePreviewHostRef = useCallback((element: HTMLElement | null): void => {
-    if (previewPageId === undefined) {
-      return;
-    }
-    onPreviewHostChange?.(previewPageId, element);
-  }, [onPreviewHostChange, previewPageId]);
-
   if (entry === null) {
     return (
       <aside className="lyra-agent-history-preview" aria-label={labels.categoryBrowserHistory}>
@@ -608,533 +418,41 @@ const BrowserHistoryPreviewPane = ({
 
 export const AgentSessionHistorySurface = ({
   desktopApi,
-  labels,
-  activeSessionId = null,
-  query = "",
   refreshRequestKey = 0,
-  locateRequest = null,
-  browserHistory = [],
-  browserHistoryPreviewPageId,
+  onSessionDeleted,
+  onCreateProjectSession,
+  openDialog,
+  onOpenSession,
+  onOpenBrowserHistoryEntry,
   onBrowserHistoryPreviewChange,
   onBrowserHistoryPreviewHostChange,
-  onOpenSession,
-  onCreateProjectSession,
-  onSessionDeleted,
-  onOpenBrowserHistoryEntry,
-  openDialog
+  query = "",
+  locateRequest = null,
+  browserHistory = [],
+  ...props
 }: AgentSessionHistorySurfaceProps) => {
-  const [state, setState] = useState<AgentSessionHistoryState>(EMPTY_STATE);
+  const pageId = props.browserHistoryPreviewPageId;
+  const handlePreviewHostRef = useCallback((element: HTMLElement | null) => {
+    if (pageId !== undefined) onBrowserHistoryPreviewHostChange?.(pageId, element);
+  }, [pageId, onBrowserHistoryPreviewHostChange]);
+  const data = useSessionHistoryData(
+    desktopApi, props.labels.runtimeUnavailable, refreshRequestKey, onSessionDeleted, sessionDisplayTitle
+  );
+  const dialogs = useSessionHistoryDialogs(props.labels, openDialog, sessionDisplayTitle, data);
   const [category, setCategory] = useState<AgentSessionHistoryCategory>("sessions");
-  const [loading, setLoading] = useState(true);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [openingSessionId, setOpeningSessionId] = useState<string | null>(null);
-  const [preview, setPreview] = useState<AgentSessionHistoryPreviewState>(EMPTY_PREVIEW_STATE);
-  const [selectedBrowserHistoryEntryId, setSelectedBrowserHistoryEntryId] = useState<string | null>(null);
-  const [collapsedProjectGroupIds, setCollapsedProjectGroupIds] = useState<ReadonlySet<string>>(() => new Set());
-  const [operationSessionId, setOperationSessionId] = useState<string | null>(null);
-  const [runningSessionIds, setRunningSessionIds] = useState<ReadonlySet<string>>(() => new Set());
-  const [gitByWorkingDir, setGitByWorkingDir] = useState<
-    Readonly<Record<string, AgentGitStatusSnapshot | null>>
-  >({});
-  const gitByWorkingDirRef = useRef(gitByWorkingDir);
-  const gitInflightRef = useRef(new Set<string>());
+  const lists = useSessionHistoryLists(
+    data.state.sessions, browserHistory, category, query, props.labels.groupRecent, data.reconcilePreview
+  );
+  useSessionHistoryLocate(locateRequest, setCategory, data.previewSession, lists.setSelectedBrowserHistoryEntryId);
+  useBrowserHistoryPreview(
+    props.browserHistoryPreviewPageId,
+    category === "browser-history" ? lists.selectedBrowserHistoryEntry : null,
+    onBrowserHistoryPreviewChange
+  );
   const contextMenu = useContextMenuModel();
-  const refreshRequestKeyRef = useRef(refreshRequestKey);
-  const locateRequestKeyRef = useRef(0);
-
-  const loadSessions = useCallback(async (): Promise<void> => {
-    if (desktopApi?.agent === undefined) {
-      setState(EMPTY_STATE);
-      setRunningSessionIds(new Set());
-      setErrorMessage(labels.runtimeUnavailable);
-      setLoading(false);
-      return;
-    }
-
-    setLoading(true);
-    try {
-      const response = await desktopApi.agent.listSessions({ limit: 500 });
-      setState({
-        sessionsDir: response.sessionsDir,
-        sessions: response.sessions
-      });
-      setRunningSessionIds(runningIdsFromSessions(response.sessions));
-      setErrorMessage(null);
-    } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : String(error));
-    } finally {
-      setLoading(false);
-    }
-  }, [desktopApi, labels.runtimeUnavailable]);
-
-  useEffect(() => {
-    void loadSessions();
-  }, [loadSessions]);
-
-  useEffect(() => {
-    if (refreshRequestKeyRef.current === refreshRequestKey) {
-      return;
-    }
-    refreshRequestKeyRef.current = refreshRequestKey;
-    void loadSessions();
-  }, [loadSessions, refreshRequestKey]);
-
-  useEffect(() => {
-    const agentApi = desktopApi?.agent;
-    if (agentApi === undefined) return undefined;
-    return agentApi.onEvent((event) => {
-      const sessionId = runtimeEventSessionId(event);
-      const running = runtimeEventIsRunning(event);
-      if (sessionId !== null && running !== null) {
-        setRunningSessionIds((current) => {
-          const isRunning = current.has(sessionId);
-          if (isRunning === running) {
-            return current;
-          }
-          const next = new Set(current);
-          if (running) {
-            next.add(sessionId);
-          } else {
-            next.delete(sessionId);
-          }
-          return next;
-        });
-      }
-      setPreview((current) => {
-        if (current.snapshot === null) return current;
-        if (event.kind === "sessionSnapshot") {
-          if (event.snapshot.id !== current.sessionId) return current;
-          return {
-            sessionId: event.snapshot.id,
-            snapshot: event.snapshot
-          };
-        }
-        if ("sessionId" in event && event.sessionId !== current.sessionId) {
-          return current;
-        }
-        return {
-          ...current,
-          snapshot: applyAgentRuntimeEventToSnapshot(current.snapshot, event)
-        };
-      });
-    });
-  }, [desktopApi]);
-
-  const categorySessions = useMemo(() => ({
-    sessions: state.sessions.filter((session) => !session.archived),
-    "archived-sessions": state.sessions.filter((session) => session.archived)
-  }), [state.sessions]);
-  const selectedSessions = category === "browser-history"
-    ? []
-    : categorySessions[category];
-  const filteredSessions = useMemo(
-    () => filterSessions(selectedSessions, query),
-    [query, selectedSessions]
-  );
-  const filteredBrowserHistory = useMemo(
-    () => filterBrowserHistoryEntries(browserHistory, query),
-    [browserHistory, query]
-  );
-  const projectSessionGroups = useMemo(
-    () => groupProjectSessions(filteredSessions, labels.groupRecent),
-    [filteredSessions, labels.groupRecent]
-  );
-
-  useEffect(() => {
-    if (category !== "browser-history") {
-      return;
-    }
-    setSelectedBrowserHistoryEntryId((current) => {
-      if (current !== null && filteredBrowserHistory.some((entry) => entry.id === current)) {
-        return current;
-      }
-      return filteredBrowserHistory[0]?.id ?? null;
-    });
-  }, [category, filteredBrowserHistory]);
-
-  useEffect(() => {
-    if (selectedBrowserHistoryEntryId === null) {
-      return;
-    }
-    if (browserHistory.some((entry) => entry.id === selectedBrowserHistoryEntryId)) {
-      return;
-    }
-    setSelectedBrowserHistoryEntryId(null);
-  }, [browserHistory, selectedBrowserHistoryEntryId]);
-
-  useEffect(() => {
-    if (loading) {
-      return;
-    }
-    setPreview((current) => {
-      if (current.sessionId === null) {
-        return current;
-      }
-      if (category === "browser-history") {
-        return EMPTY_PREVIEW_STATE;
-      }
-      return selectedSessions.some((session) => session.id === current.sessionId)
-        ? current
-        : EMPTY_PREVIEW_STATE;
-    });
-  }, [category, loading, selectedSessions]);
-
-  gitByWorkingDirRef.current = gitByWorkingDir;
-
-  const loadGitStatus = useCallback((workingDir: string): void => {
-    const trimmed = workingDir.trim();
-    if (trimmed.length === 0 || gitInflightRef.current.has(trimmed)) {
-      return;
-    }
-    if (Object.prototype.hasOwnProperty.call(gitByWorkingDirRef.current, trimmed)) {
-      return;
-    }
-    const readGitStatus = desktopApi?.agent?.readGitStatus;
-    if (typeof readGitStatus !== "function") {
-      return;
-    }
-    gitInflightRef.current.add(trimmed);
-    void readGitStatus({ workingDir: trimmed })
-      .then((snapshot) => {
-        setGitByWorkingDir((current) => ({ ...current, [trimmed]: snapshot }));
-      })
-      .catch(() => {
-        setGitByWorkingDir((current) => ({ ...current, [trimmed]: null }));
-      })
-      .finally(() => {
-        gitInflightRef.current.delete(trimmed);
-      });
-  }, [desktopApi]);
-
-  const categoryOptions = useMemo(() => [
-    {
-      id: "sessions" as const,
-      label: labels.categorySessions,
-      count: categorySessions.sessions.length
-    },
-    {
-      id: "archived-sessions" as const,
-      label: labels.categoryArchivedSessions,
-      count: categorySessions["archived-sessions"].length
-    },
-    {
-      id: "browser-history" as const,
-      label: labels.categoryBrowserHistory,
-      count: browserHistory.length
-    }
-  ], [
-    browserHistory.length,
-    categorySessions,
-    labels.categoryArchivedSessions,
-    labels.categoryBrowserHistory,
-    labels.categorySessions
-  ]);
-
-  useWorkbenchTitlebarContribution(useMemo(() => ({
-    ariaLabel: labels.categoryFilter,
-    controls: (
-      <div
-        className="lyra-titlebar-context-group lyra-history-titlebar-categories"
-        aria-label={labels.categoryFilter}
-      >
-        {categoryOptions.map((option) => (
-          <AppToolbarButton
-            key={option.id}
-            type="button"
-            className={
-              category === option.id
-                ? "lyra-titlebar-context-text-button lyra-titlebar-context-button-active lyra-history-titlebar-category"
-                : "lyra-titlebar-context-text-button lyra-history-titlebar-category"
-            }
-            active={category === option.id}
-            aria-pressed={category === option.id}
-            onClick={() => setCategory(option.id)}
-          >
-            <span>{option.label}</span>
-            <span className="lyra-history-titlebar-category-count">{option.count}</span>
-          </AppToolbarButton>
-        ))}
-      </div>
-    )
-  }), [category, categoryOptions, labels.categoryFilter]));
-
-  const previewSession = useCallback(async (sessionId: string): Promise<void> => {
-    if (desktopApi?.agent === undefined) {
-      setErrorMessage(labels.runtimeUnavailable);
-      return;
-    }
-    const workingDir = state.sessions.find((session) => session.id === sessionId)?.workingDir?.trim();
-    if (workingDir !== undefined && workingDir.length > 0) {
-      loadGitStatus(workingDir);
-    }
-    setOpeningSessionId(sessionId);
-    setPreview((current) => ({
-      sessionId,
-      snapshot: current.sessionId === sessionId ? current.snapshot : null
-    }));
-    try {
-      const snapshot = await desktopApi.agent.readSession({ sessionId });
-      setPreview((current) =>
-        current.sessionId === sessionId
-          ? { sessionId, snapshot }
-          : current
-      );
-      setErrorMessage(null);
-    } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : String(error));
-    } finally {
-      setOpeningSessionId(null);
-    }
-  }, [desktopApi, labels.runtimeUnavailable, loadGitStatus, state.sessions]);
-
-  useEffect(() => {
-    if (locateRequest === null || locateRequest.requestKey === locateRequestKeyRef.current) {
-      return;
-    }
-    locateRequestKeyRef.current = locateRequest.requestKey;
-    if (locateRequest.target.kind === "session") {
-      const locateCategory =
-        (locateRequest.target.category as string) === "project-sessions"
-          ? "sessions"
-          : locateRequest.target.category;
-      setCategory(locateCategory);
-      void previewSession(locateRequest.target.sessionId);
-      return;
-    }
-    setCategory("browser-history");
-    setSelectedBrowserHistoryEntryId(locateRequest.target.entryId);
-  }, [locateRequest, previewSession]);
-
-  const openInAiPanel = useCallback(async (sessionId: string): Promise<void> => {
-    await onOpenSession(sessionId);
-  }, [onOpenSession]);
-
-  const toggleProjectGroup = useCallback((groupId: string): void => {
-    setCollapsedProjectGroupIds((current) => {
-      const next = new Set(current);
-      if (next.has(groupId)) {
-        next.delete(groupId);
-      } else {
-        next.add(groupId);
-      }
-      return next;
-    });
-  }, []);
-
-  const refreshAfterMutation = useCallback(async (): Promise<void> => {
-    await loadSessions();
-  }, [loadSessions]);
-
-  const runSessionAction = useCallback(async (
-    sessionId: string,
-    action: () => Promise<void>
-  ): Promise<void> => {
-    setOperationSessionId(sessionId);
-    try {
-      await action();
-      await refreshAfterMutation();
-      setErrorMessage(null);
-    } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : String(error));
-    } finally {
-      setOperationSessionId(null);
-    }
-  }, [refreshAfterMutation]);
-
-  const toggleSaved = useCallback((session: AgentSessionSummary): void => {
-    const agentApi = desktopApi?.agent;
-    if (agentApi === undefined) {
-      setErrorMessage(labels.runtimeUnavailable);
-      return;
-    }
-    void runSessionAction(session.id, async () => {
-      if (session.saved) {
-        await agentApi.unsaveSession({ sessionId: session.id });
-        const payload = await desktopApi?.files?.readFavorites();
-        if (payload !== undefined) {
-          await desktopApi?.files?.writeFavorites({
-            favorites: payload.favorites.filter((favorite) =>
-              favorite.kind !== "agent-session" || favorite.sessionId !== session.id
-            )
-          });
-        }
-      } else {
-        await agentApi.saveSession({ sessionId: session.id, label: null });
-        const payload = await desktopApi?.files?.readFavorites();
-        if (payload !== undefined) {
-          const nextFavorite = sessionToFavorite(session);
-          await desktopApi?.files?.writeFavorites({
-            favorites: [
-              nextFavorite,
-              ...payload.favorites.filter((favorite) =>
-                favorite.id !== nextFavorite.id
-                && (favorite.kind !== "agent-session" || favorite.sessionId !== session.id)
-              )
-            ]
-          });
-        }
-      }
-    });
-  }, [desktopApi, labels.runtimeUnavailable, runSessionAction]);
-
-  const toggleArchived = useCallback((session: AgentSessionSummary): void => {
-    const agentApi = desktopApi?.agent;
-    if (agentApi === undefined) {
-      setErrorMessage(labels.runtimeUnavailable);
-      return;
-    }
-    void runSessionAction(session.id, async () => {
-      await agentApi.archiveSession({
-        sessionId: session.id,
-        archived: !session.archived
-      });
-    });
-  }, [desktopApi, labels.runtimeUnavailable, runSessionAction]);
-
-  const submitRename = useCallback(async (
-    session: AgentSessionSummary,
-    title: string | null
-  ): Promise<void> => {
-    const agentApi = desktopApi?.agent;
-    if (agentApi === undefined) {
-      setErrorMessage(labels.runtimeUnavailable);
-      return;
-    }
-    const sessionId = session.id;
-    await runSessionAction(sessionId, async () => {
-      await agentApi.renameSession({ sessionId, title });
-      const payload = await desktopApi?.files?.readFavorites();
-      if (payload !== undefined) {
-        const nextTitle = title?.trim();
-        await desktopApi?.files?.writeFavorites({
-          favorites: payload.favorites.map((favorite) =>
-            favorite.kind === "agent-session" && favorite.sessionId === sessionId
-              ? { ...favorite, title: nextTitle === undefined || nextTitle.length === 0 ? sessionDisplayTitle(session) : nextTitle }
-              : favorite
-          )
-        });
-      }
-    });
-  }, [desktopApi, labels.runtimeUnavailable, runSessionAction]);
-
-  const openRenameDialog = useCallback((session: AgentSessionSummary): void => {
-    openDialog({
-      title: labels.renameTitle,
-      source: {
-        title: labels.title,
-        subtitle: sessionDisplayTitle(session),
-        iconLabel: "AI",
-        iconTone: "accent"
-      },
-      input: {
-        id: `rename-${session.id}`,
-        label: labels.renamePlaceholder,
-        value: sessionDisplayTitle(session),
-        placeholder: labels.renamePlaceholder,
-        submitActionId: "save"
-      },
-      actions: [
-        {
-          id: "clear",
-          label: labels.clearRename,
-          onSelect: () => {
-            void submitRename(session, null);
-          }
-        },
-        {
-          id: "cancel",
-          label: labels.cancelAction
-        },
-        {
-          id: "save",
-          label: labels.saveRename,
-          tone: "primary",
-          onSelect: ({ inputValue }) => {
-            const nextTitle = inputValue?.trim() ?? "";
-            void submitRename(session, nextTitle.length === 0 ? null : nextTitle);
-          }
-        }
-      ]
-    });
-  }, [
-    labels.cancelAction,
-    labels.clearRename,
-    labels.renamePlaceholder,
-    labels.renameTitle,
-    labels.saveRename,
-    labels.title,
-    openDialog,
-    submitRename
-  ]);
-
-  const confirmDelete = useCallback(async (session: AgentSessionSummary): Promise<void> => {
-    const agentApi = desktopApi?.agent;
-    if (agentApi === undefined) {
-      setErrorMessage(labels.runtimeUnavailable);
-      return;
-    }
-    const sessionId = session.id;
-    await runSessionAction(sessionId, async () => {
-      await agentApi.deleteSession({ sessionId });
-      const payload = await desktopApi?.files?.readFavorites();
-      if (payload !== undefined) {
-        await desktopApi?.files?.writeFavorites({
-          favorites: payload.favorites.filter((favorite) =>
-            favorite.kind !== "agent-session" || favorite.sessionId !== sessionId
-          )
-        });
-      }
-      setPreview((current) =>
-        current.sessionId === sessionId ? EMPTY_PREVIEW_STATE : current
-      );
-      await onSessionDeleted?.(sessionId);
-    });
-  }, [
-    desktopApi,
-    labels.runtimeUnavailable,
-    onSessionDeleted,
-    runSessionAction
-  ]);
-
-  const openDeleteDialog = useCallback((session: AgentSessionSummary): void => {
-    openDialog({
-      title: labels.deleteConfirmTitle,
-      description: labels.deleteConfirmDescription,
-      source: {
-        title: labels.title,
-        subtitle: sessionDisplayTitle(session),
-        iconLabel: "AI",
-        iconTone: "danger"
-      },
-      actions: [
-        {
-          id: "cancel",
-          label: labels.cancelAction
-        },
-        {
-          id: "delete",
-          label: labels.deleteConfirmAction,
-          tone: "danger",
-          onSelect: () => {
-            void confirmDelete(session);
-          }
-        }
-      ]
-    });
-  }, [
-    confirmDelete,
-    labels.cancelAction,
-    labels.deleteConfirmAction,
-    labels.deleteConfirmDescription,
-    labels.deleteConfirmTitle,
-    labels.title,
-    openDialog
-  ]);
-
-  const openBrowserHistoryEntry = useCallback((entry: BrowserHistoryEntry): void => {
-    void onOpenBrowserHistoryEntry?.(entry);
-  }, [onOpenBrowserHistoryEntry]);
-
+  const { labels } = props;
+  const { operationSessionId, toggleArchived, toggleSaved } = data;
+  const { openRenameDialog } = dialogs;
   const openSessionContextMenu = useCallback((
     event: MouseEvent<HTMLElement>,
     session: AgentSessionSummary
@@ -1180,62 +498,186 @@ export const AgentSessionHistorySurface = ({
     toggleSaved
   ]);
 
+  return (
+    <AgentSessionHistoryContent
+      {...props}
+      onOpenSession={(id) => void onOpenSession(id)}
+      onOpenBrowserHistoryEntry={(entry) => void onOpenBrowserHistoryEntry?.(entry)}
+      openDeleteDialog={dialogs.openDeleteDialog}
+      menu={(
+        <ContextMenuHost
+          state={contextMenu.state}
+          onClose={contextMenu.closeMenu}
+          onSelectItem={contextMenu.selectItem}
+        />
+      )}
+      openSessionContextMenu={openSessionContextMenu}
+      handlePreviewHostRef={handlePreviewHostRef}
+      data={{
+        loading: data.loading,
+        errorMessage: data.errorMessage,
+        previewLoading: data.openingSessionId !== null && data.preview.sessionId === data.openingSessionId,
+        preview: data.preview,
+        getSessionRowStatus: (session) => ({
+          ...data.getSessionRowStatus(session),
+          active: props.activeSessionId === session.id,
+          selected: data.preview.sessionId === session.id,
+          opening: data.openingSessionId === session.id,
+          busy: operationSessionId === session.id
+        })
+      }}
+      onToggleSaved={(session) => void toggleSaved(session)}
+      onPreviewSession={(id) => void data.previewSession(id)}
+      lists={lists}
+      getCreateProjectSession={(groupId) =>
+        onCreateProjectSession === undefined || groupId === RECENT_SESSION_GROUP_ID
+          ? undefined
+          : () => void onCreateProjectSession(groupId)
+      }
+      category={category}
+      setCategory={setCategory}
+      browserHistoryCount={browserHistory.length}
+    />
+  );
+};
+
+const AgentSessionHistoryContent = ({
+  data,
+  onToggleSaved,
+  onPreviewSession,
+  labels,
+  lists,
+  category,
+  setCategory,
+  browserHistoryCount,
+  browserHistoryPreviewPageId,
+  handlePreviewHostRef,
+  onOpenSession,
+  getCreateProjectSession,
+  onOpenBrowserHistoryEntry,
+  menu,
+  openSessionContextMenu,
+  openDeleteDialog
+}: Omit<AgentSessionHistorySurfaceProps, "desktopApi" | "refreshRequestKey" | "onSessionDeleted" | "openDialog" | "query" | "locateRequest" | "browserHistory" | "onBrowserHistoryPreviewChange" | "onBrowserHistoryPreviewHostChange" | "onOpenSession" | "onOpenBrowserHistoryEntry"> &
+  Pick<ReturnType<typeof useSessionHistoryDialogs>, "openDeleteDialog"> & {
+    readonly menu: JSX.Element;
+    readonly getCreateProjectSession: (groupId: string) => (() => void) | undefined;
+    readonly openSessionContextMenu: (event: MouseEvent<HTMLElement>, session: AgentSessionSummary) => void;
+    readonly data: Pick<ReturnType<typeof useSessionHistoryData>,
+      "loading" | "errorMessage" | "preview"
+    > & {
+      readonly previewLoading: boolean;
+      readonly getSessionRowStatus: (session: AgentSessionSummary) =>
+        ReturnType<ReturnType<typeof useSessionHistoryData>["getSessionRowStatus"]> & {
+          readonly active: boolean;
+          readonly selected: boolean;
+          readonly opening: boolean;
+          readonly busy: boolean;
+        };
+    };
+    readonly onToggleSaved: (session: AgentSessionSummary) => void;
+    readonly onPreviewSession: (id: string) => void;
+    readonly lists: ReturnType<typeof useSessionHistoryLists>;
+    readonly category: AgentSessionHistoryCategory;
+    readonly setCategory: (category: AgentSessionHistoryCategory) => void;
+    readonly browserHistoryCount: number;
+    readonly handlePreviewHostRef: (element: HTMLElement | null) => void;
+    readonly onOpenSession: (id: string) => void;
+    readonly onOpenBrowserHistoryEntry: (entry: BrowserHistoryEntry) => void;
+  }) => {
+  const { loading, errorMessage, previewLoading, preview,
+    getSessionRowStatus } = data;
+  const [collapsedProjectGroupIds, setCollapsedProjectGroupIds] = useState<ReadonlySet<string>>(() => new Set());
+
+  const {
+    categorySessions, filteredSessions, filteredBrowserHistory, projectSessionGroups,
+    selectedBrowserHistoryEntryId, selectedBrowserHistoryEntry, setSelectedBrowserHistoryEntryId
+  } = lists;
+
+  const categoryOptions = useMemo(() => [
+    {
+      id: "sessions" as const,
+      label: labels.categorySessions,
+      count: categorySessions.sessions.length
+    },
+    {
+      id: "archived-sessions" as const,
+      label: labels.categoryArchivedSessions,
+      count: categorySessions["archived-sessions"].length
+    },
+    {
+      id: "browser-history" as const,
+      label: labels.categoryBrowserHistory,
+      count: browserHistoryCount
+    }
+  ], [
+    browserHistoryCount,
+    categorySessions,
+    labels.categoryArchivedSessions,
+    labels.categoryBrowserHistory,
+    labels.categorySessions
+  ]);
+
+  useWorkbenchTitlebarContribution(useMemo(() => ({
+    ariaLabel: labels.categoryFilter,
+    controls: (
+      <div
+        className="lyra-titlebar-context-group lyra-history-titlebar-categories"
+        aria-label={labels.categoryFilter}
+      >
+        {categoryOptions.map((option) => (
+          <AppToolbarButton
+            key={option.id}
+            type="button"
+            className={
+              category === option.id
+                ? "lyra-titlebar-context-text-button lyra-titlebar-context-button-active lyra-history-titlebar-category"
+                : "lyra-titlebar-context-text-button lyra-history-titlebar-category"
+            }
+            active={category === option.id}
+            aria-pressed={category === option.id}
+            onClick={() => setCategory(option.id)}
+          >
+            <span>{option.label}</span>
+            <span className="lyra-history-titlebar-category-count">{option.count}</span>
+          </AppToolbarButton>
+        ))}
+      </div>
+    )
+  }), [category, categoryOptions, labels.categoryFilter]));
+
+  const toggleProjectGroup = useCallback((groupId: string): void => {
+    setCollapsedProjectGroupIds((current) => {
+      const next = new Set(current);
+      if (next.has(groupId)) {
+        next.delete(groupId);
+      } else {
+        next.add(groupId);
+      }
+      return next;
+    });
+  }, []);
+
   const isBrowserHistoryCategory = category === "browser-history";
-  const selectedBrowserHistoryEntry =
-    selectedBrowserHistoryEntryId === null
-      ? null
-      : filteredBrowserHistory.find((entry) => entry.id === selectedBrowserHistoryEntryId) ?? null;
 
   const renderSessionRow = (session: AgentSessionSummary) => {
-    const workingDir = session.workingDir?.trim() ?? "";
     return (
     <SessionRow
       key={session.id}
       session={session}
       labels={labels}
-      active={activeSessionId === session.id}
-      selected={preview.sessionId === session.id}
-      opening={openingSessionId === session.id}
-      busy={operationSessionId === session.id}
-      running={session.status === "running" || runningSessionIds.has(session.id)}
-      gitStatus={workingDir.length === 0 ? undefined : gitByWorkingDir[workingDir]}
-      onPreview={(sessionId) => {
-        void previewSession(sessionId);
-      }}
+      {...getSessionRowStatus(session)}
+      onPreview={onPreviewSession}
       onOpen={(sessionId) => {
-        void openInAiPanel(sessionId);
+        void onOpenSession(sessionId);
       }}
       onContextMenu={openSessionContextMenu}
-      onToggleSaved={toggleSaved}
+      onToggleSaved={onToggleSaved}
       onDelete={openDeleteDialog}
     />
     );
   };
 
-  useEffect(() => () => {
-    onBrowserHistoryPreviewChange?.(null);
-  }, [onBrowserHistoryPreviewChange]);
-
-  useEffect(() => {
-    if (
-      browserHistoryPreviewPageId === undefined
-      || isBrowserHistoryCategory === false
-      || selectedBrowserHistoryEntry === null
-    ) {
-      onBrowserHistoryPreviewChange?.(null);
-      return;
-    }
-    onBrowserHistoryPreviewChange?.({
-      tabId: browserHistoryPreviewPageId,
-      url: selectedBrowserHistoryEntry.url,
-      title: selectedBrowserHistoryEntry.title
-    });
-  }, [
-    browserHistoryPreviewPageId,
-    isBrowserHistoryCategory,
-    onBrowserHistoryPreviewChange,
-    selectedBrowserHistoryEntry
-  ]);
 
   const isLoading = !isBrowserHistoryCategory && loading;
   const hasRows = isBrowserHistoryCategory
@@ -1246,11 +688,7 @@ export const AgentSessionHistorySurface = ({
     : labels.emptyTitle;
   return (
     <>
-      <ContextMenuHost
-        state={contextMenu.state}
-        onClose={contextMenu.closeMenu}
-        onSelectItem={contextMenu.selectItem}
-      />
+      {menu}
       <section className="lyra-agent-history" aria-label={labels.title}>
       {errorMessage === null ? null : (
         <AppStatusMessage className="lyra-agent-history-error" role="status" tone="error">
@@ -1278,7 +716,7 @@ export const AgentSessionHistorySurface = ({
                     labels={labels}
                     selected={selectedBrowserHistoryEntryId === entry.id}
                     onPreview={(nextEntry) => setSelectedBrowserHistoryEntryId(nextEntry.id)}
-                    onOpen={openBrowserHistoryEntry}
+                    onOpen={onOpenBrowserHistoryEntry}
                   />
                 ))}
               </div>
@@ -1286,6 +724,7 @@ export const AgentSessionHistorySurface = ({
               <div className="lyra-agent-history-group-list">
                 {projectSessionGroups.map((group) => {
                   const collapsed = collapsedProjectGroupIds.has(group.id);
+                  const createSession = getCreateProjectSession(group.id);
                   return (
                     <section
                       key={group.id}
@@ -1294,13 +733,10 @@ export const AgentSessionHistorySurface = ({
                       <ProjectGroupHeader
                         group={group}
                         collapsed={collapsed}
-                        canCreateSession={
-                          onCreateProjectSession !== undefined
-                          && group.id !== RECENT_SESSION_GROUP_ID
-                        }
+                        canCreateSession={createSession !== undefined}
                         onToggle={() => toggleProjectGroup(group.id)}
                         onCreateSession={() => {
-                          onCreateProjectSession?.(group.id);
+                          createSession?.();
                         }}
                       />
                       {collapsed ? null : (
@@ -1326,15 +762,13 @@ export const AgentSessionHistorySurface = ({
             {...(browserHistoryPreviewPageId === undefined
               ? {}
               : { previewPageId: browserHistoryPreviewPageId })}
-            {...(onBrowserHistoryPreviewHostChange === undefined
-              ? {}
-              : { onPreviewHostChange: onBrowserHistoryPreviewHostChange })}
+            handlePreviewHostRef={handlePreviewHostRef}
           />
         ) : (
           <AgentSessionPreviewPane
             snapshot={preview.snapshot}
             labels={labels}
-            loading={openingSessionId !== null && preview.sessionId === openingSessionId}
+            loading={previewLoading}
           />
         )}
       </section>

@@ -292,6 +292,7 @@ export const createAppSurfaceRenderModel = (
     if (state === null) {
       return { kind: "empty" };
     }
+    const agent = context.desktopApi?.agent;
     return {
       kind: "agentPlanBoard",
       props: {
@@ -302,8 +303,14 @@ export const createAppSurfaceRenderModel = (
           context.agentPlanBoardModel.openManagedPlan(appInstanceId, planId),
         onDeleteManagedPlan: (planId) =>
           context.agentPlanBoardModel.deleteManagedPlan(appInstanceId, planId),
-        onRefreshManager: () =>
-          context.agentPlanBoardModel.refreshManager(appInstanceId),
+        ...(agent?.respondPlanReview === undefined ? {} : {
+          onResumePlan: async () => {
+            await agent.respondPlanReview({ sessionId: state.agentSessionId, action: "resume" });
+            if (state.mode === "manager") {
+              await context.agentPlanBoardModel.refreshManager(appInstanceId);
+            }
+          }
+        }),
         onRevisePlan: (request) =>
           context.agentPlanBoardModel.revisePlan(appInstanceId, request),
         openDialog: context.agentSessionHistory.openDialog

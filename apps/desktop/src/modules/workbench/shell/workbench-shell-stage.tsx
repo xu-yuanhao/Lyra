@@ -20,10 +20,12 @@ import {
   WorkbenchChromeToolbarContextSlot,
   WorkbenchTitlebarContextProvider
 } from "./workbench-chrome-ui";
+import { WorkbenchChromeCommandExecutorProvider } from "./workbench-chrome-composer-meta";
+import { executeWorkspaceAppCommand } from "../workspace-apps";
 import { TitlebarElementPickerButton } from "./titlebar-element-picker-button";
 import { AgentBrowserActivityOverlay } from "./agent-browser-activity-overlay";
 import { AGENT_PROJECT_TREE_APP_ID } from "../agent-project-tree";
-import { useProjectTreeOmniboxSearch } from "../agent-project-tree/use-omnibox-search";
+import { useActiveProjectTreeOmniboxSearch } from "../agent-project-tree/use-omnibox-search";
 import {
   clearDockProblemsSelection,
   closeDockProblemsTab,
@@ -56,6 +58,8 @@ export const WorkbenchShellStage = ({
   browserSearchModel,
   contextMenuModel,
   desktopApi,
+  windowMaterialMode,
+  isMac,
   fileEditorModel,
   fileManagerModel,
   globalDialogModel,
@@ -157,21 +161,7 @@ export const WorkbenchShellStage = ({
     onOpenDirectoryPath: openDirectoryFromNavigation,
     onRunTerminalCommand
   });
-  const activeProjectTreeInstanceId =
-    activeTab?.pageKind === "app" && activeTab.appId === AGENT_PROJECT_TREE_APP_ID
-      ? activeTab.appInstanceId
-      : undefined;
-  const activeProjectTreeRoot = activeProjectTreeInstanceId === undefined
-    ? null
-    : agentProjectTreeModel.getState(activeProjectTreeInstanceId)?.rootPath
-      ?? activeTab?.filePath
-      ?? null;
-  useProjectTreeOmniboxSearch({
-    desktopApi,
-    instanceId: activeProjectTreeInstanceId,
-    rootPath: activeProjectTreeRoot,
-    query: titlebarNavigation.value
-  });
+  useActiveProjectTreeOmniboxSearch(desktopApi, activeTab, agentProjectTreeModel, titlebarNavigation.value);
   const titlebarElementPicker = useTitlebarElementPickerModel({
     desktopApi,
     activeTab,
@@ -350,7 +340,6 @@ export const WorkbenchShellStage = ({
       locale
     }
   });
-  const isMac = desktopApi?.appMeta.platform === "darwin";
   const workbenchPresentationState = useMemo(
     () => ({
       isMac,
@@ -493,7 +482,6 @@ export const WorkbenchShellStage = ({
             activeTabId={activeTab?.id ?? null}
             {...titlebarNavigation}
             activeBrowserTabId={activeBrowserTabId}
-            browserChromePopoverBridge={desktopApi?.browserShell}
             trailingControl={
               titlebarElementPicker.visible ? (
                 <TitlebarElementPickerButton
@@ -515,7 +503,7 @@ export const WorkbenchShellStage = ({
         labels={labels.terminal}
         themeSignature={[
           resolvedThemeId,
-          desktopApi?.appMeta.windowMaterialMode ?? "opaque",
+          windowMaterialMode,
           preferencesModel.preferences.windowMaterialEnabled ? "material" : "solid"
         ].join(":")}
         uiThemeId={resolvedThemeId}
@@ -577,6 +565,7 @@ export const WorkbenchShellStage = ({
       </>
     )
   });
+
   const shellAdapterProps = useWorkbenchShellAdapterProps({
     rootRef,
     rootClassName,
@@ -593,9 +582,16 @@ export const WorkbenchShellStage = ({
     onRootDragStartCapture
   });
 
+  const executeChromeCommand = useCallback(
+    (commandId: string) => executeWorkspaceAppCommand(commandId, {}),
+    []
+  );
+
   return (
-    <WorkbenchTitlebarContextProvider activeScopeId={visibleWorkspaceLayout.mode === "split" ? visibleWorkspaceLayout.focusedSplitTabId : visibleWorkspaceLayout.activeTabId}>
-      <ShellAdapter {...shellAdapterProps} />
-    </WorkbenchTitlebarContextProvider>
+    <WorkbenchChromeCommandExecutorProvider value={executeChromeCommand}>
+      <WorkbenchTitlebarContextProvider activeScopeId={visibleWorkspaceLayout.mode === "split" ? visibleWorkspaceLayout.focusedSplitTabId : visibleWorkspaceLayout.activeTabId}>
+        <ShellAdapter {...shellAdapterProps} />
+      </WorkbenchTitlebarContextProvider>
+    </WorkbenchChromeCommandExecutorProvider>
   );
 };

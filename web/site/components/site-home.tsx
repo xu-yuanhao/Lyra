@@ -1,13 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { useGSAP } from "@gsap/react";
 import gsap from "gsap";
 import Lenis from "lenis";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
 import type { SiteCopy, SiteLocale } from "@/lib/i18n";
-import { getDictionary, isSiteLocale } from "@/lib/i18n";
-import type { SiteTheme } from "@/lib/site-preferences";
+import { useSitePreferences } from "@/lib/use-site-preferences";
 import { getWorkbenchCameraFrame, getWorkbenchFlowLayout, getWorkbenchFlowOffset, getWorkbenchFrameSize, getWorkbenchRevealState } from "@/lib/workbench-reveal";
 import { clampSiteScrollTarget, createSiteWheelMotion, getSiteWheelDelta, rebaseWorkbenchScroll, SITE_SCROLL_DURATION, siteScrollEase } from "@/lib/site-scroll";
 import { ContactSection } from "./contact-section";
@@ -27,25 +26,7 @@ type SiteHomeProps = {
 export function SiteHome({ locale: routeLocale }: SiteHomeProps) {
   const root = useRef<HTMLElement>(null);
   const hiddenStoryDistance = useRef(0);
-  const [locale, setLocale] = useState(routeLocale);
-  const copy = getDictionary(locale);
-  const [theme, setTheme] = useState<SiteTheme | null>(null);
-
-  useEffect(() => {
-    const current =
-      document.documentElement.dataset.theme === "dark" ? "dark" : "light";
-    setTheme(current);
-    document.documentElement.lang = locale === "zh" ? "zh-CN" : "en";
-  }, [locale]);
-
-  useEffect(() => {
-    const navigate = () => {
-      const language = location.pathname.split("/")[1];
-      if (isSiteLocale(language)) setLocale(language);
-    };
-    window.addEventListener("popstate", navigate);
-    return () => window.removeEventListener("popstate", navigate);
-  }, []);
+  const { locale, copy, theme, handleThemeChange, handleLocaleChange } = useSitePreferences(routeLocale);
 
   useEffect(() => {
     let smoother: Lenis | null = null;
@@ -179,24 +160,6 @@ export function SiteHome({ locale: routeLocale }: SiteHomeProps) {
       delete document.documentElement.dataset.workbenchSiteActive;
     };
   }, []);
-
-  const handleThemeChange = useCallback((nextTheme: SiteTheme) => {
-    document.documentElement.dataset.theme = nextTheme;
-    document.documentElement.style.colorScheme = nextTheme;
-    localStorage.setItem("lyra-site-theme", nextTheme);
-    setTheme(nextTheme);
-  }, []);
-
-  const handleLocaleChange = useCallback(
-    (nextLocale: SiteLocale) => {
-      setLocale(nextLocale);
-      // A language preference is not a new workspace. Keep the iframe, tabs,
-      // panel geometry, scroll boundary and film clock mounted.
-      window.history.replaceState(window.history.state, "", `/${nextLocale}${window.location.search}${window.location.hash}`);
-      document.title = getDictionary(nextLocale).metadata.title;
-    },
-    []
-  );
 
   useGSAP(
     () => {

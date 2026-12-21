@@ -32,6 +32,22 @@ export type AiPanelSessionTabReferences = {
   readonly transcriptCitations: readonly AgentTranscriptCitation[];
 };
 
+export const useActiveDraftTab = (
+  tabs: readonly AiPanelSessionTab[],
+  activeTabId: string | null,
+  activeSessionId: string | null,
+  onUpdate?: (tabId: string, workingDir: string) => void
+) => {
+  const activeTab = tabs.find((tab) => tab.tabId === activeTabId)
+    ?? tabs.find((tab) => tab.sessionId === activeSessionId);
+  const draft = activeTab?.sessionId === null ? activeTab : null;
+  const draftId = draft?.tabId ?? null;
+  const updateWorkingDir = useCallback((workingDir: string): void => {
+    if (draftId !== null) onUpdate?.(draftId, workingDir);
+  }, [draftId, onUpdate]);
+  return { workingDir: draft?.draftWorkingDir ?? null, updateWorkingDir };
+};
+
 export type AiPanelSessionTab = {
   readonly tabId: string;
   readonly sessionId: string | null;

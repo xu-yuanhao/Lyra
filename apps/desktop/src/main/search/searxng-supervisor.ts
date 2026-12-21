@@ -1,7 +1,7 @@
 import { type ChildProcess, type SpawnOptions } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, win32 } from "node:path";
 
 import {
   spawnManagedChildProcess,
@@ -112,11 +112,20 @@ export const probeSearxngEndpoint = (
     };
     try {
       const url = new URL(endpoint);
-      url.searchParams.set("q", "lyra");
-      url.searchParams.set("format", "json");
+      url.pathname = url.pathname.replace(/\/search$/u, "/healthz");
+      url.search = "";
       const request = http.get(url, { timeout: timeoutMs }, (response) => {
-        response.resume();
-        finish(response.statusCode !== undefined && response.statusCode < 500);
+        let body = "";
+        response.setEncoding("utf8");
+        response.on("data", (chunk: string) => {
+          body += chunk;
+          if (body.length > 16) {
+            finish(false);
+            response.destroy();
+          }
+        });
+        response.on("end", () => finish(response.statusCode === 200 && body.trim() === "OK"));
+        response.on("error", () => finish(false));
       });
       request.on("error", () => finish(false));
       request.on("timeout", () => {
@@ -174,6 +183,7 @@ export const startSearxngSupervisor = ({
   resourcesPath,
   cwd = process.cwd(),
   env = process.env,
+  platform = process.platform,
   enabled,
   hooks = {}
 }: {
@@ -181,6 +191,7 @@ export const startSearxngSupervisor = ({
   readonly resourcesPath: string;
   readonly cwd?: string;
   readonly env?: NodeJS.ProcessEnv;
+  readonly platform?: NodeJS.Platform;
   readonly enabled?: boolean;
   readonly hooks?: SearxngSupervisorHooks;
 }): SearxngSupervisor => {
@@ -200,7 +211,7 @@ export const startSearxngSupervisor = ({
   const log = hooks.log ?? ((message: string) => console.info(`[lyra-searxng] ${message}`));
   const warn = hooks.warn ?? ((message: string) => console.warn(`[lyra-searxng] ${message}`));
   const resolveBash = hooks.resolveBash ?? (async (): Promise<string | null> => {
-    if (process.platform !== "win32") {
+    if (platform !== "win32") {
       return existsSync("/bin/bash") ? "/bin/bash" : "bash";
     }
     const fromEnv = env.LYRA_GIT_BASH_PATH?.trim();
@@ -244,7 +255,11 @@ export const startSearxngSupervisor = ({
     }
     const current = child;
     child = null;
-    terminate(current);
+    if (current.stdin) {
+      current.stdin.end();
+    } else {
+      terminate(current);
+    }
   };
 
   const runTick = async (): Promise<void> => {
@@ -287,11 +302,16 @@ export const startSearxngSupervisor = ({
       requestTick(backoffMs);
       return;
     }
-    const bashPath = await resolveBash();
+    // Git Bash supplies a shell, not Python. Keep the default Windows venv on WSL's filesystem.
+    const wslPath = platform === "win32" && !env.LYRA_SEARXNG_PYTHON?.trim()
+      ? win32.join(env.SystemRoot ?? "C:\\Windows", "System32", "wsl.exe")
+      : null;
+    const useWsl = wslPath !== null && existsSync(wslPath);
+    const command = useWsl ? wslPath : await resolveBash();
     if (isCurrent() === false) {
       return;
     }
-    if (bashPath === null) {
+    if (command === null) {
       warn("bash is unavailable; retrying");
       backoffMs = nextBackoffMs(backoffMs);
       requestTick(backoffMs);
@@ -309,40 +329,65 @@ export const startSearxngSupervisor = ({
       }
     };
     const repoRoot = resolveSearxngRepoRoot(startScript, existsSync);
+    const settings = platform === "win32" && !startScript.startsWith("/") && win32.isAbsolute(startScript)
+      ? win32.join(win32.dirname(startScript), "settings.yml")
+      : join(dirname(startScript), "settings.yml");
     const childEnv: NodeJS.ProcessEnv = {
       ...env,
       LYRA_SEARXNG_HOME: home,
       LYRA_SEARXNG_PORT: resolveSearxngPort(endpoint, env),
       LYRA_SEARXNG_FOREGROUND: "1",
-      LYRA_SEARXNG_SETTINGS: join(dirname(startScript), "settings.yml"),
+      LYRA_SEARXNG_SETTINGS: env.LYRA_SEARXNG_SETTINGS?.trim() || settings,
       PYTHONUNBUFFERED: "1"
     };
     if (repoRoot !== undefined) {
       childEnv.LYRA_SEARXNG_REPO = repoRoot;
     }
+    let args = [startScript];
+    if (useWsl) {
+      if (!env.LYRA_SEARXNG_HOME?.trim()) delete childEnv.LYRA_SEARXNG_HOME;
+      const forwarded = [
+        "LYRA_SEARXNG_HOME", "LYRA_SEARXNG_PORT", "LYRA_SEARXNG_FOREGROUND",
+        "LYRA_SEARXNG_SETTINGS", "LYRA_SEARXNG_REPO", "LYRA_SEARXNG_SRC", "PYTHONUNBUFFERED"
+      ];
+      childEnv.WSLENV = [
+        ...(env.WSLENV ?? "").split(":").filter((entry) =>
+          entry && !forwarded.includes(entry.split("/")[0] ?? "")
+        ),
+        ...forwarded.flatMap((name) => {
+          const value = childEnv[name];
+          if (!value) return [];
+          return [`${name}${win32.isAbsolute(value) && !value.startsWith("/") ? "/p" : ""}`];
+        })
+      ].join(":");
+      args = ["--exec", "bash", "-c", 'exec bash "$(wslpath -u "$1")" --wsl-supervised', "lyra-searxng", startScript];
+    }
     try {
-      const spawned = spawnChild(bashPath, [startScript], {
+      const spawned = spawnChild(command, args, {
         env: childEnv,
         cwd: home,
-        stdio: typeof logFd === "number"
-          ? ["ignore", logFd, logFd]
-          : ["ignore", "ignore", "ignore"]
+        stdio: [useWsl ? "pipe" : "ignore", logFd, logFd]
       });
       closeFd();
       child = spawned;
       announcedExisting = false;
       log(`starting local instance via ${startScript}`);
-      spawned.once("exit", () => {
+      spawned.once("exit", (code, signal) => {
         if (child !== spawned) {
           return;
         }
         child = null;
-        announcedReady = false;
         if (disposed) {
           return;
         }
         tickGeneration += 1;
-        requestTick(0);
+        // A crash should restart a running service, not immediately repeat failed provisioning.
+        requestTick(announcedReady || code === 0 ? 0 : backoffMs);
+        backoffMs = nextBackoffMs(backoffMs);
+        announcedReady = false;
+        if (code !== 0) {
+          warn(`local instance exited (${signal ?? code}); see ${logFile}`);
+        }
       });
       spawned.once("error", (error) => {
         warn(`spawn failed: ${error instanceof Error ? error.message : String(error)}`);

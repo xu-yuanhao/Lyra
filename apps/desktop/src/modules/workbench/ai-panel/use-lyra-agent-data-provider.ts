@@ -1808,10 +1808,27 @@ export const useLyraAgentDataProvider = (
     });
   }, [onOpenSubagent, state.session?.id]);
 
+  const chatMessages = useMemo(() => {
+    void locale;
+    return agentSessionToChatMessages(state.session);
+  }, [locale, state.session]);
+
+  const sessionMeta = useMemo(() => {
+    void locale;
+    return agentSessionMetaWithDraftWorkingDir(
+      agentSessionToSessionMeta(state.session),
+      state.session === null ? activeDraftWorkingDir : null
+    );
+  }, [activeDraftWorkingDir, locale, state.session]);
+
+  const sessionTodos = useMemo(() => {
+    void locale;
+    return agentSessionToTodos(state.session);
+  }, [locale, state.session]);
+
   const data = useMemo(() => {
     const messageSession = state.session;
     const totalMessageCount = messageSession?.messages.length ?? 0;
-    const chatMessages = agentSessionToChatMessages(messageSession);
     const turnRunning = state.session?.follow.running ?? state.loading;
     const lastChatMessage = chatMessages.at(-1);
     // While a turn is running but the agent has not yet emitted its own message
@@ -1839,7 +1856,7 @@ export const useLyraAgentDataProvider = (
           ]
         : chatMessages;
     const input: CreateDataProviderValueInput = {
-      session: agentSessionMetaWithDraftWorkingDir(agentSessionToSessionMeta(state.session), state.session === null ? activeDraftWorkingDir : null),
+      session: sessionMeta,
       messages,
       messageWindow: {
         visibleCount: state.session?.messageWindow?.count ?? totalMessageCount,
@@ -1847,7 +1864,7 @@ export const useLyraAgentDataProvider = (
         totalCount: state.session?.messageWindow?.total ?? totalMessageCount,
         canLoadEarlier: state.session?.messageWindow?.hasEarlier === true
       },
-      todos: agentSessionToTodos(state.session),
+      todos: sessionTodos,
       projectTodo: state.session?.projectTodo ?? null,
       diffFiles: [] satisfies DiffFileEntry[],
       decisions: pendingClarifications.slice(0, 1),
@@ -1975,6 +1992,9 @@ export const useLyraAgentDataProvider = (
     sendMessage,
     openSubagent,
     activeDraftWorkingDir,
+    chatMessages,
+    sessionMeta,
+    sessionTodos,
     state.session,
     state.loading,
     renameSession,

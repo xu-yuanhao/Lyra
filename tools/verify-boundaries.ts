@@ -161,6 +161,29 @@ const forbiddenPatternRules: readonly ForbiddenPatternRule[] = [
       "Workbench FS port must not depend on Node fs fallback implementation."
   },
   {
+    scopePrefix: "apps/desktop/src/",
+    pattern: /\bgetDesktopApi\b/,
+    excludePathPattern: /\/tests\/|\.test\.tsx?$/,
+    message:
+      "Implicit getDesktopApi() service locator is forbidden. Inject desktopApi or narrow capability ports explicitly from the composition root."
+  },
+  {
+    scopePrefix: "apps/desktop/src/modules/workbench/",
+    pattern: /\blyraDesktop\b/,
+    excludePathPattern:
+      /\/tests\/|\.test\.tsx?$|^apps\/desktop\/src\/modules\/workbench\/(?:state-storage\/service|i18n\/i18n-instance|theme\/service)\.ts$/,
+    message:
+      "Workbench modules must not read window.lyraDesktop directly. Inject desktopApi or narrow capability ports explicitly."
+  },
+  {
+    scopePrefix: "apps/desktop/src/renderer/",
+    pattern: /\blyraDesktop\b/,
+    excludePathPattern:
+      /\/tests\/|\.test\.tsx?$|^apps\/desktop\/src\/renderer\/(?:main\.tsx|lyra-desktop\.d\.ts|test\/)/,
+    message:
+      "Only renderer/main.tsx may read window.lyraDesktop. Inject desktopApi into startup gates and hooks explicitly."
+  },
+  {
     scopePrefix: "apps/desktop/src/modules/workbench/",
     // The ban is on reaching the browser's storage. A field read such as
     // `result.localStorage` and an object key such as `localStorage: {...}`

@@ -1,6 +1,7 @@
 import type { WorkspaceTab } from "../workspace-tabs/types";
 import {
   resolveManualWebSearchTargets,
+  resolveNextSearchEngineSelection,
   resolveWebSearchTarget
 } from "../browser-search/service";
 import type { WorkspaceSearchEngineSelection } from "../workspace-tabs";
@@ -64,6 +65,23 @@ export const applySearchEngineSelection = async (
       selection
     },
     { target: "active-tab" }
+  );
+};
+
+export const selectSearchEngine = (
+  context: WorkspaceSurfaceRenderContext,
+  query: string,
+  currentSelection: WorkspaceSearchEngineSelection,
+  clickedEngineId: string | "auto"
+): void => {
+  void applySearchEngineSelection(
+    context,
+    query,
+    resolveNextSearchEngineSelection({
+      currentMode: currentSelection.mode,
+      currentEngineIds: currentSelection.engineIds,
+      clickedEngineId
+    })
   );
 };
 
@@ -137,18 +155,13 @@ export const createSearchResultsModel = (
     onSourceFilterChange: (nextSourceFilter) => {
       context.onSearchResultsSourceFilterChange(nextSourceFilter);
     },
-    onSearchEngineSelectionChange: (nextSelection) => {
-      void applySearchEngineSelection(
+    onSelectSearchEngine: (clickedEngineId) => {
+      selectSearchEngine(
         context,
         tab.searchQuery ?? tab.query ?? tab.inputValue,
-        nextSelection
+        selection,
+        clickedEngineId
       );
-    },
-    onSwitchToWebSearch: () => {
-      void (async () => {
-        const query = tab.searchQuery ?? tab.query ?? tab.inputValue;
-        await applySearchEngineSelection(context, query, { mode: "auto", engineIds: [] });
-      })();
     },
     sharedStartRect: context.browserSearchModel.sharedTransitionRect,
     onInputChange: context.tabsModel.updateActiveInput,

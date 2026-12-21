@@ -30,6 +30,8 @@ import { FILE_EDITOR_LSP_LANGUAGE_IDS } from "./types";
 import type { LspLocation } from "../../../shared/desktop-bridge";
 
 export type FileEditorRuntimeState = {
+  readonly onSave: () => void;
+  readonly onRetry: () => void;
   readonly hostRef: RefObject<HTMLDivElement>;
   readonly attachHost: (node: HTMLDivElement | null) => void;
   readonly diffHostRef: RefObject<HTMLDivElement>;
@@ -597,9 +599,11 @@ export const useFileEditorRuntime = ({
 
     let textModel = textModelRef.current;
     if (textModel === null || isFileEditorTextModelDisposed(textModel)) {
+      applyingStateRef.current = true;
       textModel = acquireFileEditorTextModel(monaco, state);
       textModelRef.current = textModel;
       editor.setModel(textModel);
+      applyingStateRef.current = false;
     }
 
     if (textModel.getLanguageId() !== state.languageId) {
@@ -644,7 +648,7 @@ export const useFileEditorRuntime = ({
       }
       applyingStateRef.current = false;
     }
-  }, [state?.content, state?.instanceId, state?.languageId, touchInstance]);
+  }, [editorReady, state?.content, state?.instanceId, state?.languageId, touchInstance]);
 
   useEffect(() => {
     if (state === null) {
@@ -895,6 +899,12 @@ export const useFileEditorRuntime = ({
 
   return {
     hostRef,
+    onSave: () => {
+      if (state !== null) void model.save(state.instanceId, "manual");
+    },
+    onRetry: () => {
+      if (state !== null) void model.openFile(state.instanceId, state.filePath);
+    },
     attachHost,
     diffHostRef,
     editorReady,

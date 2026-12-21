@@ -1,4 +1,4 @@
-import { getDesktopApi } from "../shell/service";
+import type { LyraDesktopApi } from "../../../shared/desktop-bridge";
 
 export type HtmlPreviewPlan =
   | { readonly kind: "static" }
@@ -8,6 +8,14 @@ export type HtmlPreviewPlan =
       readonly command: string;
       readonly url: string;
     };
+
+export type FilePreviewHost = {
+  readonly readTextFile?: (path: string) => Promise<string | null>;
+  readonly fileExists?: (path: string) => Promise<boolean>;
+  readonly startPreviewCommand?: (
+    plan: Extract<HtmlPreviewPlan, { readonly kind: "command" }>
+  ) => Promise<void>;
+};
 
 const parentDirectory = (filePath: string): string | null => {
   const trimmed = filePath.replace(/[\\/]+$/u, "");
@@ -25,31 +33,51 @@ const joinPath = (directory: string, name: string): string => {
 
 const startedCwds = new Set<string>();
 
-const readText = async (path: string): Promise<string | null> => {
-  const desktopApi = getDesktopApi();
-  if (desktopApi?.files.readTextFile === undefined) {
-    return null;
+export const createFilePreviewHost = (desktopApi: LyraDesktopApi | null): FilePreviewHost => ({
+  readTextFile: async (path: string): Promise<string | null> => {
+    if (desktopApi?.files.readTextFile === undefined) {
+      return null;
+    }
+    try {
+      const result = await desktopApi.files.readTextFile({ path });
+      return result.kind === "text" ? result.content : null;
+    } catch {
+      return null;
+    }
+  },
+  fileExists: async (path: string): Promise<boolean> => {
+    if (desktopApi?.files.statFile === undefined) {
+      return false;
+    }
+    try {
+      const stat = await desktopApi.files.statFile({ path });
+      return stat.exists && stat.isDirectory === false;
+    } catch {
+      return false;
+    }
+  },
+  startPreviewCommand: async (plan: Extract<HtmlPreviewPlan, { readonly kind: "command" }>): Promise<void> => {
+    if (desktopApi?.terminal.createSession === undefined) {
+      return;
+    }
+    await desktopApi.terminal.createSession({
+      title: "HTML preview",
+      cwd: plan.cwd,
+      mode: "command",
+      command: plan.command,
+      persist: false,
+      cols: 80,
+      rows: 24,
+      source: "system"
+    });
   }
-  try {
-    const result = await desktopApi.files.readTextFile({ path });
-    return result.kind === "text" ? result.content : null;
-  } catch {
-    return null;
-  }
-};
+});
 
-export const fileExists = async (path: string): Promise<boolean> => {
-  const desktopApi = getDesktopApi();
-  if (desktopApi?.files.statFile === undefined) {
-    return false;
-  }
-  try {
-    const stat = await desktopApi.files.statFile({ path });
-    return stat.exists && stat.isDirectory === false;
-  } catch {
-    return false;
-  }
-};
+const readText = async (path: string, host?: FilePreviewHost): Promise<string | null> =>
+  host?.readTextFile === undefined ? null : host.readTextFile(path);
+
+export const fileExists = async (path: string, host?: FilePreviewHost): Promise<boolean> =>
+  host?.fileExists === undefined ? false : host.fileExists(path);
 
 const commandForPackage = (
   cwd: string,
@@ -89,17 +117,20 @@ const commandForPackage = (
   };
 };
 
-export const detectHtmlPreviewPlan = async (filePath: string): Promise<HtmlPreviewPlan> => {
+export const detectHtmlPreviewPlan = async (
+  filePath: string,
+  host?: FilePreviewHost
+): Promise<HtmlPreviewPlan> => {
   let cursor = parentDirectory(filePath);
   for (let depth = 0; depth < 8 && cursor !== null; depth += 1) {
     const packagePath = joinPath(cursor, "package.json");
-    const packageJson = await readText(packagePath);
+    const packageJson = await readText(packagePath, host);
     if (packageJson !== null) {
       const hasViteConfig =
-        await fileExists(joinPath(cursor, "vite.config.ts")) ||
-        await fileExists(joinPath(cursor, "vite.config.js")) ||
-        await fileExists(joinPath(cursor, "vite.config.mts")) ||
-        await fileExists(joinPath(cursor, "vite.config.mjs"));
+        await fileExists(joinPath(cursor, "vite.config.ts"), host) ||
+        await fileExists(joinPath(cursor, "vite.config.js"), host) ||
+        await fileExists(joinPath(cursor, "vite.config.mts"), host) ||
+        await fileExists(joinPath(cursor, "vite.config.mjs"), host);
       const plan = commandForPackage(cursor, packageJson, hasViteConfig);
       if (plan !== null) {
         return plan;
@@ -112,26 +143,16 @@ export const detectHtmlPreviewPlan = async (filePath: string): Promise<HtmlPrevi
 
 export const htmlPreviewPlanFromPackageJson = commandForPackage;
 
-export const startHtmlPreviewCommand = async (plan: Extract<HtmlPreviewPlan, { kind: "command" }>): Promise<void> => {
-  if (startedCwds.has(plan.cwd)) {
-    return;
-  }
-  const desktopApi = getDesktopApi();
-  if (desktopApi?.terminal.createSession === undefined) {
+export const startHtmlPreviewCommand = async (
+  plan: Extract<HtmlPreviewPlan, { kind: "command" }>,
+  host?: FilePreviewHost
+): Promise<void> => {
+  if (startedCwds.has(plan.cwd) || host?.startPreviewCommand === undefined) {
     return;
   }
   startedCwds.add(plan.cwd);
   try {
-    await desktopApi.terminal.createSession({
-      title: "HTML preview",
-      cwd: plan.cwd,
-      mode: "command",
-      command: plan.command,
-      persist: false,
-      cols: 80,
-      rows: 24,
-      source: "system"
-    });
+    await host.startPreviewCommand(plan);
   } catch {
     startedCwds.delete(plan.cwd);
   }

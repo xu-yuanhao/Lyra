@@ -1,3 +1,5 @@
+import { parseUnifiedDiff } from "../agent-session-view-model/tool-parsing/diff";
+import { looksLikeUnifiedDiff } from "../syntax/language-from-path";
 import type {
   FileEditorAppState,
   FileEditorChangeReviewItem,
@@ -5,8 +7,6 @@ import type {
   FileEditorLabels,
   FileEditorSurfaceVariant
 } from "./types";
-
-export type FileEditorReviewDecisionState = "accepted" | "rejected" | "pending";
 
 export type FileEditorReviewActionModel = {
   readonly item: FileEditorChangeReviewItem;
@@ -19,7 +19,8 @@ export type FileEditorReviewActionModel = {
   readonly canGoPrevious: boolean;
   readonly canGoNext: boolean;
   readonly canAcceptAll: boolean;
-  readonly decisionState: FileEditorReviewDecisionState;
+  readonly showUndo: boolean;
+  readonly rejectActive: boolean;
 };
 
 export type FileEditorToolbarModel = {
@@ -54,6 +55,7 @@ export type FileEditorBodyModel =
       readonly kind: "editor";
       readonly showLoadingSkeleton: boolean;
       readonly hostClassName: string;
+      readonly unifiedDiffHunks: ReturnType<typeof parseUnifiedDiff>["hunks"];
       readonly diffHostClassName: string;
     };
 
@@ -134,12 +136,8 @@ const createReviewActions = ({
     canGoPrevious: canGoToPreviousEditorWorkItem,
     canGoNext: canGoToNextEditorWorkItem,
     canAcceptAll: canAcceptAllEditorWorkItems,
-    decisionState:
-      activeEditorWorkItem.decision === "accepted"
-        ? "accepted"
-        : activeEditorWorkItem.decision === "rejected"
-          ? "rejected"
-          : "pending"
+    showUndo: activeEditorWorkItem.decision === "accepted",
+    rejectActive: activeEditorWorkItem.decision === "rejected"
   };
 };
 
@@ -222,6 +220,9 @@ export const createFileEditorRenderModel = ({
       : {
           kind: "editor",
           showLoadingSkeleton,
+          unifiedDiffHunks: !isDiffMode && looksLikeUnifiedDiff(state.content)
+            ? parseUnifiedDiff(state.content).hunks
+            : [],
           hostClassName:
             isDiffMode
               ? "lyra-file-editor-host lyra-file-editor-host-hidden"

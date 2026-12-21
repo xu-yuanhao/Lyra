@@ -1,10 +1,4 @@
-import type { LyraDesktopApi } from "../../../shared/desktop-bridge";
 import { t } from "../i18n";
-import type { SettingsAiLabels, SettingsAiModel } from "../settings-ai";
-import type { GlobalDialogModel } from "../global-dialog";
-import type { SoftwareStoreSurfaceProps } from "../software-store";
-import type { SettingsImportLabels } from "../settings-import";
-import type { SettingsDownloadsLabels } from "../settings-downloads";
 import { UI_FONT_SIZE_OPTIONS } from "../theme";
 import {
   createWorkbenchSettingsSchema,
@@ -13,7 +7,6 @@ import {
 } from "./settings-schema";
 import type {
   BrowserSettingsSurfaceProps,
-  LanguagePickerLabels,
   SettingsOption
 } from "./settings-surface-types";
 
@@ -45,11 +38,6 @@ export type SettingsBooleanChoiceControlDescriptor = {
 export type SettingsLanguagePickerControlDescriptor = {
   readonly kind: "language-picker";
   readonly label: string;
-  readonly value: BrowserSettingsSurfaceProps["localeValue"];
-  readonly options: BrowserSettingsSurfaceProps["localeOptions"];
-  readonly labels: LanguagePickerLabels;
-  readonly desktopApi: BrowserSettingsSurfaceProps["desktopApi"];
-  readonly onChange: BrowserSettingsSurfaceProps["onLocaleChange"];
 };
 
 export type SettingsTextControlDescriptor = {
@@ -95,45 +83,32 @@ export type SettingsInlineStatusActionControlDescriptor = {
 export type SettingsAiCustomControlDescriptor = {
   readonly kind: "custom";
   readonly customKind: "ai-mcp" | "ai-models" | "ai-skills";
-  readonly labels: SettingsAiLabels;
-  readonly model: SettingsAiModel;
-  readonly openDialog: GlobalDialogModel["openDialog"];
 };
 
 export type SettingsLoginManagerCustomControlDescriptor = {
   readonly kind: "custom";
   readonly customKind: "login-manager";
-  readonly title: string;
-  readonly repairLabel: string;
-  readonly description: string;
-  readonly startFailedDescription: string;
 };
 
 export type SettingsSoftwareStoreCustomControlDescriptor = {
   readonly kind: "custom";
   readonly customKind: "software-store";
-  readonly props: SoftwareStoreSurfaceProps;
 };
 
 export type SettingsImportCustomControlDescriptor = {
   readonly kind: "custom";
   readonly customKind: "import-settings";
-  readonly desktopApi: LyraDesktopApi | null;
-  readonly labels: SettingsImportLabels;
 };
 
 export type SettingsDownloadsCustomControlDescriptor = {
   readonly kind: "custom";
   readonly customKind: "downloads";
-  readonly desktopApi: LyraDesktopApi | null;
-  readonly labels: SettingsDownloadsLabels;
-  readonly onChooseDirectory: () => Promise<string | null>;
 };
 
 export type SettingsCustomControlDescriptor =
   | SettingsAiCustomControlDescriptor
   | SettingsLoginManagerCustomControlDescriptor
-  | { readonly kind: "custom"; readonly customKind: "projects"; readonly desktopApi: LyraDesktopApi | null }
+  | { readonly kind: "custom"; readonly customKind: "projects" }
   | SettingsImportCustomControlDescriptor
   | SettingsDownloadsCustomControlDescriptor
   | SettingsSoftwareStoreCustomControlDescriptor;
@@ -388,12 +363,7 @@ const createSectionControl = (
         controls: [
           {
             kind: "language-picker",
-            label: props.languageLabel,
-            options: props.localeOptions,
-            value: props.localeValue,
-            labels: props.languagePickerLabels,
-            desktopApi: props.desktopApi,
-            onChange: props.onLocaleChange
+            label: props.languageLabel
           }
         ]
       });
@@ -524,10 +494,7 @@ const createSectionControl = (
         controls: [
           {
             kind: "custom",
-            customKind: "downloads",
-            desktopApi: props.desktopApi,
-            labels: props.downloadsLabels,
-            onChooseDirectory: props.onChooseDownloadDirectory
+            customKind: "downloads"
           }
         ]
       });
@@ -580,11 +547,7 @@ const createSectionControl = (
         controls: [
           {
             kind: "custom",
-            customKind: "login-manager",
-            title: props.loginManagerCategoryLabel,
-            repairLabel: props.softwareStore.labels.repairModule,
-            description: props.softwareStore.labels.moduleUnavailableDescription,
-            startFailedDescription: props.softwareStore.labels.moduleStartFailed
+            customKind: "login-manager"
           }
         ]
       });
@@ -596,8 +559,7 @@ const createSectionControl = (
         controls: [
           {
             kind: "custom",
-            customKind: "software-store",
-            props: props.softwareStore
+            customKind: "software-store"
           }
         ]
       });
@@ -761,10 +723,7 @@ const createSectionControl = (
         controls: [
           {
             kind: "custom",
-            customKind: "ai-models",
-            labels: props.aiLabels,
-            model: props.aiModel,
-            openDialog: props.openDialog
+            customKind: "ai-models"
           }
         ]
       });
@@ -776,10 +735,7 @@ const createSectionControl = (
         controls: [
           {
             kind: "custom",
-            customKind: "ai-skills",
-            labels: props.aiLabels,
-            model: props.aiModel,
-            openDialog: props.openDialog
+            customKind: "ai-skills"
           }
         ]
       });
@@ -791,15 +747,12 @@ const createSectionControl = (
         controls: [
           {
             kind: "custom",
-            customKind: "ai-mcp",
-            labels: props.aiLabels,
-            model: props.aiModel,
-            openDialog: props.openDialog
+            customKind: "ai-mcp"
           }
         ]
       });
     case "projects":
-      return createSettingsSection({ id: sectionId, label: t("settings.projectsCategoryLabel"), frame: "none", controls: [{ kind: "custom", customKind: "projects", desktopApi: props.desktopApi }] });
+      return createSettingsSection({ id: sectionId, label: t("settings.projectsCategoryLabel"), frame: "none", controls: [{ kind: "custom", customKind: "projects" }] });
     case "importSettings":
       return createSettingsSection({
         id: sectionId,
@@ -807,9 +760,7 @@ const createSectionControl = (
         frame: "none",
         controls: [{
           kind: "custom",
-          customKind: "import-settings",
-          desktopApi: props.desktopApi,
-          labels: props.importSettingsLabels
+          customKind: "import-settings"
         }]
       });
     case "actCache":

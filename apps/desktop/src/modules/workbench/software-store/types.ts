@@ -164,6 +164,7 @@ export type SoftwareStoreSurfaceProps = {
   readonly onOpenBuiltinApp: (appId: SoftwareStoreBuiltinAppId) => void;
   /** Core-owned resolver for the declarative, non-URL settings route. */
   readonly onOpenSettingsRoute: (route: string) => void;
+  readonly onExecuteModuleCommand?: (commandId: string) => Promise<unknown>;
   /** Notifies parent of the current detail heading (null = browse mode). */
   readonly onHeadingChange?: (heading: string | null) => void;
 };

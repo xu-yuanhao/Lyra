@@ -108,7 +108,8 @@ const admissionKindForMethod = (method: string): RuntimeActivityKind | undefined
 
 export const createRuntimeActivityTrackingClient = (
   runtimeClient: LyraRuntimeClient,
-  coordinator: RuntimeUpdateCoordinator
+  coordinator: RuntimeUpdateCoordinator,
+  downloadStorageRoot: string
 ): RuntimeActivityTrackingClient => {
   const lspDocuments = new Map<string, LspDocumentRequest>();
   const finishedAgentTurns = new Set<string>();
@@ -218,7 +219,9 @@ export const createRuntimeActivityTrackingClient = (
     }
     recoveryInFlight = (async () => {
       await replayDocuments();
-      const downloads = await runtimeClient.request<unknown>("download.list", {});
+      const downloads = await runtimeClient.request<unknown>("download.list", {
+        storageRoot: downloadStorageRoot
+      });
       syncDownloadValue(downloads);
     })()
       .catch((error) => {

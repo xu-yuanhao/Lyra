@@ -47,33 +47,34 @@ import {
 } from "./CitationComposerInput";
 import {
   hasComposerContent,
-  segmentsToCitations,
-  segmentsToPlainText,
   type ComposerInsertableCitation,
   type ComposerSegment
 } from "./message-citation";
-import { segmentsToImages } from "./composer-image";
-import { segmentsToFileAttachments } from "./composer-file";
-import { segmentsToPageCitations } from "./page-citation";
+import { useComposerSend } from "./use-composer-send";
+import { resolveComposerModelSelection } from "./composer-model-selection";
+import {
+  composerModelTriggerLabel,
+  groupComposerModelsByProvider
+} from "./composer-model";
+import { useComposerAttachmentRequest } from "./use-composer-attachment-request";
 import {
   ComposerAttachMenuLeadingIcon,
   TerminalTabAttachMenuIcon,
   WorkspaceTabAttachMenuIcon
 } from "./composer-attach-menu-icons";
 import { buildTerminalTabPageCitation } from "./terminal-tab-citation";
-import { buildWorkspaceTabPageCitation, citedImageViewerAttachment } from "./workspace-tab-citation";
+import { resolveWorkspaceTabAttachment } from "./workspace-tab-citation";
 import { t } from "@workbench/i18n";
 import type { TerminalDockTab } from "../../../../terminal-dock/types";
 import type { WorkspaceTab } from "../../../../workspace-tabs/types";
 import type {
   AgentImageAttachment,
   ComposerModelControls,
-  ComposerPermissionModeControls,
-  ModelOption
+  ComposerPermissionModeControls
 } from "../../core/types";
 import type { AgentFileAttachment } from "./composer-file";
 import { AgentProviderBrandIcon } from "../../../../agent-provider-brand-icon";
-import { getDesktopApi } from "../../../../shell/service";
+
 
 
 const TOOLBAR_ICON_SIZE = 14;
@@ -126,45 +127,10 @@ const reasoningEffortLabel = (option: string): string => {
   }
 };
 
-/**
- * Composer trigger shows just the model name ("beam-free" / "deepseek-v4-pro");
- * the provider prefix stays in the menu rows, the group header and the provider
- * icon, where it already carries the context.
- * Model ids may be bare ("beam-free") or provider-qualified, and the full
- * label may prefix either form. Strip against provider aliases first, then
- * against the first segment of a provider-qualified model id — e.g. an
- * "opencode"-route provider whose ids read "opencode-zen-free/beam-free".
- */
-export const composerModelTriggerLabel = (model: ModelOption): string => {
-  const separator = model.model.indexOf("/");
-  const aliases = [model.provider, model.providerId, model.providerKey];
-  if (separator > 0) {
-    aliases.push(model.model.slice(0, separator));
-  }
-  for (const alias of aliases) {
-    const providerName = alias?.trim();
-    if (
-      providerName !== undefined
-      && providerName.length > 0
-      && model.label.length > providerName.length + 1
-      && model.label.slice(0, providerName.length).toLowerCase() === providerName.toLowerCase()
-      && model.label[providerName.length] === "/"
-    ) {
-      return model.label.slice(providerName.length + 1);
-    }
-  }
-  const bareModel = model.model.trim();
-  if (
-    bareModel.length > 0
-    && bareModel !== model.label
-    && model.label.endsWith(`/${bareModel}`)
-  ) {
-    return bareModel;
-  }
-  return model.label;
-};
+export { composerModelTriggerLabel } from "./composer-model";
 
 export function Composer({
+  onDismissScreenshotPreview,
   onSend,
   onCaptureWorkspaceScreenshot,
   onCaptureWindowScreenshot,
@@ -190,6 +156,7 @@ export function Composer({
   pendingFiles = [],
   pendingFilesNonce = 0,
 }: {
+  onDismissScreenshotPreview?: () => void;
   onSend: (
     text: string,
     images?: readonly AgentImageAttachment[],
@@ -229,14 +196,10 @@ export function Composer({
   const [segments, setSegments] = useState<ComposerSegment[]>([]);
   const [attachmentMenuOpen, setAttachmentMenuOpen] = useState(false);
   const [attachmentSubmenuId, setAttachmentSubmenuId] = useState<string | null>(null);
-  const [attachmentBusy, setAttachmentBusy] = useState(false);
-  const [cancelBusy, setCancelBusy] = useState(false);
-  const [sendBusy, setSendBusy] = useState(false);
-  const [sendError, setSendError] = useState<string | null>(null);
+  const { attachmentBusy, requestAttachment } = useComposerAttachmentRequest();
   const [sendLogoVisible, setSendLogoVisible] = useState(false);
   const composerRootRef = useRef<HTMLFormElement>(null);
   const composerInputRef = useRef<CitationComposerInputHandle>(null);
-  const sendInFlightRef = useRef(false);
   const sendLogoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const showSendLogoBurst = () => {
@@ -250,78 +213,47 @@ export function Composer({
     }, SEND_LOGO_BURST_MS);
   };
 
-  const submit = async () => {
-    if (disabledReason !== undefined || sendInFlightRef.current) return;
-    const committedSegments = composerInputRef.current?.readSegments() ?? segments;
-    if (!hasComposerContent(committedSegments)) return;
-    const text = segmentsToPlainText(committedSegments).trim();
-    const citations = segmentsToCitations(committedSegments);
-    const pageCitations = segmentsToPageCitations(committedSegments);
-    const fileCitations = segmentsToFileAttachments(committedSegments);
-    const images = segmentsToImages(committedSegments);
-    sendInFlightRef.current = true;
-    setSendBusy(true);
-    setSendError(null);
-    showSendLogoBurst();
-    try {
-      await onSend(
-        text,
-        images,
-        citations.length > 0 ? citations : undefined,
-        pageCitations.length > 0 ? pageCitations : undefined,
-        fileCitations.length > 0 ? fileCitations : undefined,
-        committedSegments
-      );
+  const { submit, sendBusy, sendError, cancelBusy, cancelTurn } = useComposerSend({
+    onCancelTurn,
+    disabled: disabledReason !== undefined,
+    readSegments: () => composerInputRef.current?.readSegments() ?? segments,
+    onSend,
+    onStart: showSendLogoBurst,
+    onSuccess: () => {
       setSegments([]);
       composerInputRef.current?.clear();
       setAttachmentMenuOpen(false);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "Failed to send message.";
-      setSendError(message);
-    } finally {
-      sendInFlightRef.current = false;
-      setSendBusy(false);
     }
-  };
+  });
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     void submit();
   };
 
-  const pickFileAttachment = async () => {
-    if (onPickFileFromFileManager === undefined) return;
-    setAttachmentBusy(true);
-    try {
-      const result = await onPickFileFromFileManager();
-      if (result !== null) {
+  const pickFileAttachment = () => requestAttachment(
+    onPickFileFromFileManager,
+    (result) => {
         if (result.kind === "image") {
           composerInputRef.current?.insertImage(result.attachment);
         } else {
           composerInputRef.current?.insertFile(result.attachment);
         }
         composerInputRef.current?.focus();
-      }
+    },
+    () => {
       setAttachmentMenuOpen(false);
       setAttachmentSubmenuId(null);
-    } finally {
-      setAttachmentBusy(false);
     }
-  };
+  );
 
   const insertWorkspaceTabCitation = (tab: WorkspaceTab) => {
-    const image = citedImageViewerAttachment(tab);
-    if (image !== null) {
-      composerInputRef.current?.insertImage(image);
-      composerInputRef.current?.focus();
-      setAttachmentMenuOpen(false);
-      setAttachmentSubmenuId(null);
-      return;
+    const attachment = resolveWorkspaceTabAttachment(tab);
+    if (attachment.kind === "image") {
+      composerInputRef.current?.insertImage(attachment.image);
+    } else {
+      composerInputRef.current?.insertCitation(attachment);
     }
-    composerInputRef.current?.insertCitation({
-      kind: "page",
-      citation: buildWorkspaceTabPageCitation(tab)
-    });
     composerInputRef.current?.focus();
     setAttachmentMenuOpen(false);
     setAttachmentSubmenuId(null);
@@ -337,22 +269,12 @@ export function Composer({
     setAttachmentSubmenuId(null);
   };
 
-  const captureAttachment = async (
+  const captureAttachment = (
     capture: (() => Promise<AgentImageAttachment | null>) | undefined
-  ) => {
-    if (capture === undefined) return;
-    setAttachmentBusy(true);
-    try {
-      const attachment = await capture();
-      if (attachment !== null) {
-        composerInputRef.current?.insertImage(attachment);
-        composerInputRef.current?.focus();
-      }
-      setAttachmentMenuOpen(false);
-    } finally {
-      setAttachmentBusy(false);
-    }
-  };
+  ) => requestAttachment(capture, (attachment) => {
+    composerInputRef.current?.insertImage(attachment);
+    composerInputRef.current?.focus();
+  }, () => setAttachmentMenuOpen(false));
 
   const handleImageAttachmentsAccepted = (attachments: readonly AgentImageAttachment[]) => {
     for (const attachment of attachments) {
@@ -360,7 +282,7 @@ export function Composer({
     }
     if (attachments.length > 0) {
       composerInputRef.current?.focus();
-      void getDesktopApi()?.screenshotPreview.dismiss().catch(() => undefined);
+      onDismissScreenshotPreview?.();
     }
   };
 
@@ -368,7 +290,7 @@ export function Composer({
     if (pendingCitation === null || pendingCitationNonce === 0) return;
     composerInputRef.current?.insertCitation(pendingCitation);
     composerInputRef.current?.focus();
-  }, [pendingCitation, pendingCitationNonce]);
+  }, [onDismissScreenshotPreview, pendingCitation, pendingCitationNonce]);
 
   useEffect(() => {
     if (pendingImages.length === 0 || pendingImagesNonce === 0) return;
@@ -376,8 +298,8 @@ export function Composer({
       composerInputRef.current?.insertImage(attachment);
     }
     composerInputRef.current?.focus();
-    void getDesktopApi()?.screenshotPreview.dismiss().catch(() => undefined);
-  }, [pendingImages, pendingImagesNonce]);
+    onDismissScreenshotPreview?.();
+  }, [onDismissScreenshotPreview, pendingImages, pendingImagesNonce]);
 
   useEffect(() => {
     if (pendingFiles.length === 0 || pendingFilesNonce === 0) return;
@@ -398,14 +320,7 @@ export function Composer({
   const showPauseButton = isTurnRunning && !hasDraft;
   const primaryActionMode = sendLogoVisible ? "sending" : showPauseButton ? "pause" : "send";
   const primaryActionLabel = primaryActionMode === "pause" ? t("lyra-agents-composer.pause") : t("lyra-agents-composer.send");
-  const configuredModels = (modelControls?.models ?? []).filter((model) => model.available && model.enabled);
-  // ponytail: 优先信任 Rust 算好的权威 `selected` 标记（两字段 AND），避免纯模型名
-  // 匹配在同名跨 provider 模型时命中错误条目。回退仍按 (model, provider) 两字段匹配。
-  const selectedModel =
-    configuredModels.find((model) => model.selected)
-    ?? configuredModels.find((model) => model.model === modelControls?.currentModel
-        && (model.providerKey ?? model.providerId ?? model.provider) === modelControls?.currentProvider)
-    ?? null;
+  const { configuredModels, selectedModel, onOptionSubmenuSelect } = resolveComposerModelSelection(modelControls);
   const modelPickerOptions = configuredModels.map((model) => ({
     value: model.id,
     label: model.label,
@@ -504,22 +419,10 @@ export function Composer({
           : [])
       ];
 
-  // ponytail: O(n) grouping via Map — models are <50 so even O(n²) would be fine
-  const modelPickerGroups: readonly AppModelMenuGroup[] = (() => {
-    const map = new Map<string, AppModelMenuGroup>();
-    configuredModels.forEach((model, i) => {
-      const key = model.providerKey ?? model.providerId ?? model.provider ?? model.id;
-      const existing = map.get(key);
-      const option = modelPickerOptions[i];
-      if (option === undefined) return;
-      if (existing) {
-        map.set(key, { ...existing, options: [...existing.options, option] });
-      } else {
-        map.set(key, { label: model.provider ?? model.providerId ?? key, options: [option] });
-      }
-    });
-    return [...map.values()];
-  })();
+  const modelPickerGroups: readonly AppModelMenuGroup[] = groupComposerModelsByProvider(
+    configuredModels,
+    modelPickerOptions
+  );
   const openModelSettingsHandler = modelControls?.openModelSettings ?? onOpenModelSettings;
   const showComposerControlGroup =
     (modelControls !== null && modelControls !== undefined)
@@ -744,16 +647,7 @@ export function Composer({
                     void modelControls.updateReasoningEffort(nextValue);
                   }
                 }] : []}
-                onOptionSubmenuSelect={(modelId, submenuId, nextValue) => {
-                  void (async () => {
-                    if (modelId !== (selectedModel?.id ?? "")) {
-                      await modelControls.switchModel(modelId);
-                    }
-                    if (submenuId === "reasoning") {
-                      await modelControls.updateReasoningEffort(nextValue);
-                    }
-                  })();
-                }}
+                onOptionSubmenuSelect={onOptionSubmenuSelect}
                 submenus={modelParameterSubmenus}
                 disabled={modelControls.isSwitching}
               />
@@ -808,11 +702,7 @@ export function Composer({
             aria-label={primaryActionLabel}
             title={primaryActionLabel}
             onClick={primaryActionMode === "pause"
-              ? () => {
-                  if (cancelBusy) return;
-                  setCancelBusy(true);
-                  void Promise.resolve(onCancelTurn()).finally(() => setCancelBusy(false));
-                }
+              ? () => void cancelTurn()
               : undefined}
           >
             {primaryActionMode === "sending" || primaryActionMode === "pause" ? (

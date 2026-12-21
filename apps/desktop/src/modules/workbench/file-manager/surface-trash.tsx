@@ -11,24 +11,25 @@ import { preventContextMenuDefaults } from "./surface-view-events";
 import type { FileManagerSurfaceChromeProps } from "./surface-view-types";
 
 export const FileManagerTrashContent = ({
-  renderModel,
+  trash,
+  isLargeMode,
   labels,
   actions
-}: FileManagerSurfaceChromeProps) => {
-  if (renderModel.body.kind !== "trash") {
-    return null;
-  }
-  const trash = renderModel.body.trash;
-  if (renderModel.toolbar.isLargeMode) {
+}: Pick<FileManagerSurfaceChromeProps, "labels" | "actions"> & {
+  readonly trash: Extract<FileManagerSurfaceChromeProps["renderModel"]["body"], { kind: "trash" }>["trash"];
+  readonly isLargeMode: boolean;
+}) => {
+  if (isLargeMode) {
     return (
       <div className="lyra-app-content-column lyra-app-content-column-wide lyra-file-manager-list-shell">
         <div className="lyra-app-group lyra-file-manager-large-grid">
           {trash.isEmpty ? (
             <AppEmptyState className="lyra-file-manager-empty-state" title={labels.emptyTrashState} />
-          ) : trash.entries.map(({ entry, active }) => (
+          ) : trash.entries.map(({ entry, active, previewSource }) => (
             <FileManagerLargeTrashTile
               key={entry.id}
               entry={entry}
+              previewSource={previewSource}
               isActive={active}
               onSelect={() => {
                 actions.onSelectTrashEntry(entry.id);

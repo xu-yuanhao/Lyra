@@ -1,4 +1,4 @@
-import { useEffect, useState, type MutableRefObject } from "react";
+import { useEffect, useRef, useState, type MutableRefObject } from "react";
 
 import type { WorkbenchThemeVars } from "../theme";
 
@@ -16,9 +16,9 @@ export const THEME_TRANSITION_DURATION_MS = 420;
 
 export const useThemeTransition = (
   themeVars: WorkbenchThemeVars,
-  previousThemeVarsRef: MutableRefObject<WorkbenchThemeVars>,
   rootRef: MutableRefObject<HTMLElement | null>
 ): boolean => {
+  const previousThemeVarsRef = useRef(themeVars);
   const [isThemeTransitioning, setIsThemeTransitioning] = useState(false);
 
   useEffect(() => {

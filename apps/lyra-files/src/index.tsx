@@ -1,7 +1,7 @@
 import { createFirstPartyAppModule } from "@lyra/first-party-app-kit";
 
-import { isRecord } from "./parse";
-import { COMMANDS, FilesSurface } from "./surface";
+import { FilesSurface } from "./surface";
+import { filesCommandHandlers } from "./use-files";
 
 export { parseFilesModuleState } from "./parse";
 export type { FilesModuleState } from "./types";
@@ -18,14 +18,7 @@ export const lyraAppModule = createFirstPartyAppModule({
       { id: "lyra.files.status", title: "Files" }
     ]
   },
-  commandHandlers: {
-    "lyra.files.refresh": (host, input) =>
-      host.executeCommand(COMMANDS.navigate, isRecord(input)
-        ? { ...input, direction: "refresh" }
-        : { direction: "refresh" }),
-    "lyra.files.open-home": (host, input) =>
-      host.executeCommand(COMMANDS.openHome, input)
-  },
+  commandHandlers: filesCommandHandlers,
   surfaces: {
     "file-manager": {
       title: "Files",

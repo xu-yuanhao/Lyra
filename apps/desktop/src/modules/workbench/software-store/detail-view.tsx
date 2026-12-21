@@ -11,12 +11,8 @@ import {
 } from "@lyra/icons";
 import type { ReactNode } from "react";
 
+import type { WorkspaceAppActiveModuleSnapshot } from "../workspace-apps";
 import {
-  readWorkspaceAppActiveModule,
-  type WorkspaceAppActiveModuleSnapshot
-} from "../workspace-apps";
-import {
-  findBuiltinApp,
   formatDate,
   getAgentAccessLabel,
   getSoftwareAgentAccess,
@@ -30,22 +26,19 @@ import {
   ItemIcon
 } from "./catalog-item-view";
 import type {
-  SoftwareStoreLabels,
-  SoftwareStoreSurfaceProps
+  SoftwareStoreLabels
 } from "./types";
 
 export const SoftwareDetail = ({
   item,
   labels,
-  onOpenBuiltinApp
+  action
 }: {
   readonly item: BuiltinSoftwareItem;
   readonly labels: SoftwareStoreLabels;
-  readonly onOpenBuiltinApp: SoftwareStoreSurfaceProps["onOpenBuiltinApp"];
+  readonly action: { readonly open: (() => void) | undefined; readonly title: string; readonly label: string };
 }) => {
   const software = item.software;
-  const builtinApp = findBuiltinApp(labels, software);
-  const openable = software.source === "builtin" && builtinApp?.openable === true;
   return (
     <article className="lyra-software-store-detail-panel">
       <header className="lyra-software-store-detail-head">
@@ -59,16 +52,12 @@ export const SoftwareDetail = ({
           <AppButton
             variant="outline"
             size="sm"
-            disabled={!openable}
-            title={builtinApp?.openDisabledReason ?? labels.openBuiltin}
-            onClick={() => {
-              if (openable && builtinApp !== undefined) {
-                onOpenBuiltinApp(builtinApp.id);
-              }
-            }}
+            disabled={action.open === undefined}
+            title={action.title}
+            onClick={action.open}
           >
             <Play size={14} aria-hidden="true" />
-            <span>{openable ? labels.openBuiltin : labels.openUnavailable}</span>
+            <span>{action.label}</span>
           </AppButton>
         </span>
       </header>
@@ -148,7 +137,7 @@ const ModuleContributionMetadata = ({
   </span>
 );
 
-const ActiveModuleContributions = ({
+export const ActiveModuleContributions = ({
   snapshot,
   labels,
   busy,
@@ -278,43 +267,32 @@ const ActiveModuleContributions = ({
 
 export const ComponentDetail = ({
   item,
+  moduleDetail,
   labels,
-  busy,
   onActivate,
   onRollback,
   onRepair,
-  onExecuteCommand,
-  onOpenSettings
+  contributions
 }: {
   readonly item: ComponentSoftwareItem;
+  readonly moduleDetail: {
+    readonly rendererStatus: string;
+    readonly statusLabel: string;
+    readonly showRepair: boolean;
+    readonly showRollback: boolean;
+    readonly restartToApply: boolean;
+    readonly canRepair: boolean;
+    readonly canRollback: boolean;
+    readonly canActivate: boolean;
+  };
   readonly labels: SoftwareStoreLabels;
-  readonly busy: boolean;
   readonly onActivate: () => void;
   readonly onRollback: () => void;
   readonly onRepair: () => void;
-  readonly onExecuteCommand: (commandId: string) => void;
-  readonly onOpenSettings: (route: string) => void;
+  readonly contributions: JSX.Element | null;
 }) => {
   const component = item.component;
-  const rendererSnapshot = component.kind === "app"
-    ? readWorkspaceAppActiveModule(component.componentId)
-    : undefined;
-  const activeSnapshot = rendererSnapshot?.version === component.active
-    ? rendererSnapshot
-    : undefined;
-  const independentlyLoaded = activeSnapshot?.moduleState === "loaded"
-    && activeSnapshot.surfaceCapable;
-  const rendererStatus = rendererSnapshot !== undefined
-    && rendererSnapshot.version !== component.active
-      ? labels.moduleVersionMismatch
-      : activeSnapshot?.moduleState === "compatibility-fallback"
-        ? labels.moduleFallback
-        : independentlyLoaded
-          ? labels.moduleLoaded
-          : labels.moduleMissing;
-  const canRepair = component.kind === "app"
-    && component.active !== undefined
-    && !independentlyLoaded;
+  const { rendererStatus, statusLabel, showRepair, showRollback, restartToApply, canRepair, canRollback, canActivate } = moduleDetail;
   return (
     <article className="lyra-software-store-detail-panel">
       <header className="lyra-software-store-detail-head">
@@ -325,22 +303,22 @@ export const ComponentDetail = ({
           <h2>{component.componentId}</h2>
         </div>
         <span className="lyra-software-store-detail-actions">
-          {component.kind !== "app" ? null : (
+          {!showRepair ? null : (
             <AppButton
               variant="outline"
               size="sm"
-              disabled={busy || !canRepair}
+              disabled={!canRepair}
               onClick={onRepair}
             >
               <PackageOpen size={14} aria-hidden="true" />
               <span>{labels.repairModule}</span>
             </AppButton>
           )}
-          {component.kind === "core" ? null : (
+          {!showRollback ? null : (
             <AppButton
               variant="outline"
               size="sm"
-              disabled={busy || component.previous === undefined}
+              disabled={!canRollback}
               onClick={onRollback}
             >
               <History size={14} aria-hidden="true" />
@@ -350,15 +328,15 @@ export const ComponentDetail = ({
           <AppButton
             variant="outline"
             size="sm"
-            disabled={busy || component.pending === undefined}
+            disabled={!canActivate}
             onClick={onActivate}
           >
-            {component.kind === "core" ? (
+            {restartToApply ? (
               <RefreshCw size={14} aria-hidden="true" />
             ) : (
               <Play size={14} aria-hidden="true" />
             )}
-            <span>{component.kind === "core" ? labels.restartAndApply : labels.activate}</span>
+            <span>{restartToApply ? labels.restartAndApply : labels.activate}</span>
           </AppButton>
         </span>
       </header>
@@ -367,9 +345,7 @@ export const ComponentDetail = ({
         <DetailFact label={labels.categoryLabel}>{component.kind}</DetailFact>
         <DetailFact label={labels.versionLabel}>{component.active ?? "-"}</DetailFact>
         <DetailFact label={labels.statusLabel}>
-          {component.pending === undefined
-            ? labels.activeBadge
-            : `${labels.pendingBadge}: ${component.pending}`}
+          {statusLabel}
         </DetailFact>
         {component.kind !== "app" ? null : (
           <DetailFact label={labels.contributionsLabel}>{rendererStatus}</DetailFact>
@@ -386,15 +362,7 @@ export const ComponentDetail = ({
           ))}
         </ul>
       </section>
-      {component.kind !== "app" || activeSnapshot === undefined ? null : (
-        <ActiveModuleContributions
-          snapshot={activeSnapshot}
-          labels={labels}
-          busy={busy}
-          onExecuteCommand={onExecuteCommand}
-          onOpenSettings={onOpenSettings}
-        />
-      )}
+      {contributions}
     </article>
   );
 };
@@ -402,20 +370,23 @@ export const ComponentDetail = ({
 export const UiuxDetail = ({
   item,
   labels,
-  busy,
+  statusLabel,
+  canChangeTrust,
+  canActivate,
   onTrust,
   onRevoke,
   onActivate
 }: {
   readonly item: UiuxSoftwareItem;
+  readonly statusLabel: string;
   readonly labels: SoftwareStoreLabels;
-  readonly busy: boolean;
-  readonly onTrust: () => void;
-  readonly onRevoke: () => void;
+  readonly canChangeTrust: boolean;
+  readonly canActivate: boolean;
+  readonly onTrust: (() => void) | undefined;
+  readonly onRevoke: (() => void) | undefined;
   readonly onActivate: () => void;
 }) => {
   const installed = item.installed;
-  const canActivate = installed === undefined || installed.trustState === "trusted";
   return (
     <article className="lyra-software-store-detail-panel">
       <header className="lyra-software-store-detail-head">
@@ -426,21 +397,21 @@ export const UiuxDetail = ({
           <h2>{item.name}</h2>
         </div>
         <span className="lyra-software-store-detail-actions">
-          {installed === undefined ? null : installed.trustState === "trusted" ? (
-            <AppButton variant="outline" size="sm" disabled={busy} onClick={onRevoke}>
+          {onRevoke !== undefined ? (
+            <AppButton variant="outline" size="sm" disabled={!canChangeTrust} onClick={onRevoke}>
               <ShieldOff size={14} aria-hidden="true" />
               <span>{labels.revokeTrust}</span>
             </AppButton>
-          ) : (
-            <AppButton variant="outline" size="sm" disabled={busy} onClick={onTrust}>
+          ) : onTrust !== undefined ? (
+            <AppButton variant="outline" size="sm" disabled={!canChangeTrust} onClick={onTrust}>
               <ShieldCheck size={14} aria-hidden="true" />
               <span>{labels.trust}</span>
             </AppButton>
-          )}
+          ) : null}
           <AppButton
             variant="outline"
             size="sm"
-            disabled={busy || item.active || item.pending || !canActivate}
+            disabled={!canActivate}
             onClick={onActivate}
           >
             {item.active
@@ -455,11 +426,7 @@ export const UiuxDetail = ({
         <DetailFact label={labels.versionLabel}>{item.version}</DetailFact>
         <DetailFact label={labels.sourceLabel}>{item.sourceLabel}</DetailFact>
         <DetailFact label={labels.statusLabel}>
-          {item.pending
-            ? labels.pendingBadge
-            : item.active
-              ? labels.activeBadge
-              : installed?.trustState ?? labels.builtinBadge}
+          {statusLabel}
         </DetailFact>
         {installed === undefined ? null : (
           <>

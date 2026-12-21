@@ -6,10 +6,9 @@ import {
 } from "@renderer/ui/components";
 import { Check, Copy } from "@lyra/icons";
 import type { FormEvent } from "react";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 
-import { writeClipboardText } from "../../../shared/clipboard";
-import { getDesktopApi } from "../shell/service";
+import { useDialogCopy } from "./use-dialog-copy";
 
 import type { GlobalDialogActionContext, GlobalDialogState } from "./types";
 
@@ -30,7 +29,6 @@ const toActionLayoutClassName = (count: number): string => {
 };
 
 const DEFAULT_SOURCE_ICON_LABEL = "APP";
-const COPIED_MARK_DURATION_MS = 1600;
 
 const resolveSourceIconLabel = (source: GlobalDialogState["source"]): string => {
   if (source === undefined) {
@@ -46,63 +44,20 @@ const resolveSourceIconLabel = (source: GlobalDialogState["source"]): string => 
   return fallback.length > 0 ? fallback : DEFAULT_SOURCE_ICON_LABEL;
 };
 
-const setWorkbenchModalOcclusion = (active: boolean): void => {
-  void getDesktopApi()?.browserShell?.setModalOcclusion?.({ active });
-};
-
 export const GlobalDialogHost = ({
   state,
   onClose,
   onSelectAction
 }: GlobalDialogHostProps) => {
-  const [copiedItemId, setCopiedItemId] = useState<string | null>(null);
+  const { copiedItemId, onCopyItem } = useDialogCopy(state.isOpen);
   const [inputValue, setInputValue] = useState("");
-  const copiedResetTimerRef = useRef<number | null>(null);
   const formId = useId();
 
-  const clearCopiedResetTimer = useCallback((): void => {
-    if (copiedResetTimerRef.current !== null) {
-      window.clearTimeout(copiedResetTimerRef.current);
-      copiedResetTimerRef.current = null;
-    }
-  }, []);
-
-  const onCopyItem = useCallback((itemId: string, value: string): void => {
-    void (async () => {
-      const copied = await writeClipboardText(value);
-      if (copied === false) {
-        return;
-      }
-
-      setCopiedItemId(itemId);
-      clearCopiedResetTimer();
-      copiedResetTimerRef.current = window.setTimeout(() => {
-        setCopiedItemId((currentId) =>
-          currentId === itemId ? null : currentId
-        );
-        copiedResetTimerRef.current = null;
-      }, COPIED_MARK_DURATION_MS);
-    })();
-  }, [clearCopiedResetTimer]);
-
   useEffect(() => {
     if (state.isOpen === false) {
-      setWorkbenchModalOcclusion(false);
-      return;
-    }
-    setWorkbenchModalOcclusion(true);
-    return () => {
-      setWorkbenchModalOcclusion(false);
-    };
-  }, [state.isOpen]);
-
-  useEffect(() => {
-    if (state.isOpen === false) {
-      setCopiedItemId(null);
       setInputValue("");
-      clearCopiedResetTimer();
     }
-  }, [clearCopiedResetTimer, state.isOpen]);
+  }, [state.isOpen]);
 
   useEffect(() => {
     if (state.isOpen === false) {
@@ -122,13 +77,6 @@ export const GlobalDialogHost = ({
     }
     onSelectAction(submitActionId, { inputValue });
   }, [inputValue, onSelectAction, state.input, submitActionId]);
-
-  useEffect(
-    () => () => {
-      clearCopiedResetTimer();
-    },
-    [clearCopiedResetTimer]
-  );
 
   const actionsClassName = [
     "lyra-global-dialog-actions",

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useUserGateActivity } from "./use-user-gate-activity";
 
 import type { AgentPlanReviewRespondAction, AgentPlanSnapshot } from "../../../../../../shared/agent";
 import type { ComposerPermissionMode, DecisionQuestion, PermissionRequest } from "../../core/types";
@@ -6,9 +6,9 @@ import { DecisionPanel } from "./DecisionPanel";
 import { PermissionPanel } from "./PermissionPanel";
 import { PlanReviewPanel } from "./PlanReviewPanel";
 
-export const USER_GATE_IDLE_MS = 10_000;
+export { USER_GATE_IDLE_MS, planReviewGateId } from "./use-user-gate-activity";
 
-type UserGateHostProps = {
+export type UserGateHostProps = {
   readonly sessionId: string;
   readonly permissionMode: ComposerPermissionMode;
   readonly showDecisions: boolean;
@@ -28,16 +28,28 @@ type UserGateHostProps = {
   readonly touchActivity?: ((request: { readonly gateId: string }) => Promise<unknown>) | null;
 };
 
-type VisibleGate = {
-  readonly id: string;
-  readonly kind: "clarification" | "permission" | "plan_review";
-};
-
-export const planReviewGateId = (sessionId: string): string => `plan-review:${sessionId}`;
-
 export function UserGateHost({
   sessionId,
   permissionMode,
+  autoResolve = null,
+  touchActivity = null,
+  ...props
+}: UserGateHostProps) {
+  const { hostRef, visibleGateCount } = useUserGateActivity({
+    sessionId,
+    permissionMode,
+    showDecisions: props.showDecisions,
+    showPermission: props.showPermission,
+    decisions: props.decisions,
+    permissions: props.permissions,
+    planReview: props.planReview,
+    autoResolve,
+    touchActivity
+  });
+  return <UserGateView {...props} hostRef={hostRef} visibleGateCount={visibleGateCount} />;
+}
+
+function UserGateView({
   showDecisions,
   showPermission,
   decisions,
@@ -48,94 +60,11 @@ export function UserGateHost({
   onDenyPermission,
   onOpenPlanReview,
   onRespondPlanReview,
-  autoResolve = null,
-  touchActivity = null
-}: UserGateHostProps) {
-  const hostRef = useRef<HTMLDivElement | null>(null);
-  const lastActivityAtRef = useRef(Date.now());
-  const inFlightRef = useRef(false);
-  const visibleGates = useMemo<readonly VisibleGate[]>(() => {
-    const gates: VisibleGate[] = [];
-    if (showPermission) {
-      for (const permission of permissions) {
-        gates.push({ id: permission.id, kind: "permission" });
-      }
-    }
-    if (showDecisions) {
-      for (const decision of decisions) {
-        gates.push({ id: decision.id, kind: "clarification" });
-      }
-    }
-    if (planReview !== null && planReview.phase === "reviewing") {
-      gates.push({ id: planReviewGateId(sessionId), kind: "plan_review" });
-    }
-    return gates;
-  }, [decisions, permissions, planReview, sessionId, showDecisions, showPermission]);
-  const gateKey = visibleGates.map((gate) => gate.id).join("|");
-
-  useEffect(() => {
-    lastActivityAtRef.current = Date.now();
-  }, [gateKey]);
-
-  useEffect(() => {
-    const host = hostRef.current;
-    if (host === null || visibleGates.length === 0) {
-      return;
-    }
-    const bump = (): void => {
-      lastActivityAtRef.current = Date.now();
-      const gateId = visibleGates[0]?.id;
-      if (gateId !== undefined && touchActivity !== null) {
-        void touchActivity({ gateId });
-      }
-    };
-    const events: Array<keyof HTMLElementEventMap> = [
-      "pointerdown",
-      "keydown",
-      "input",
-      "focusin"
-    ];
-    for (const event of events) {
-      host.addEventListener(event, bump);
-    }
-    return () => {
-      for (const event of events) {
-        host.removeEventListener(event, bump);
-      }
-    };
-  }, [touchActivity, visibleGates]);
-
-  useEffect(() => {
-    if (
-      permissionMode !== "autonomous"
-      || autoResolve === null
-      || visibleGates.length === 0
-    ) {
-      return;
-    }
-    const tick = window.setInterval(() => {
-      if (inFlightRef.current) {
-        return;
-      }
-      if (Date.now() - lastActivityAtRef.current < USER_GATE_IDLE_MS) {
-        return;
-      }
-      const gateId = visibleGates[0]?.id;
-      if (gateId === undefined) {
-        return;
-      }
-      inFlightRef.current = true;
-      void autoResolve({ gateId }).finally(() => {
-        inFlightRef.current = false;
-        lastActivityAtRef.current = Date.now();
-      });
-    }, 250);
-    return () => {
-      window.clearInterval(tick);
-    };
-  }, [autoResolve, permissionMode, visibleGates]);
-
-  if (visibleGates.length === 0) {
+  hostRef,
+  visibleGateCount
+}: Omit<UserGateHostProps, "sessionId" | "permissionMode" | "autoResolve" | "touchActivity">
+  & Pick<ReturnType<typeof useUserGateActivity>, "hostRef" | "visibleGateCount">) {
+  if (visibleGateCount === 0) {
     return null;
   }
 
@@ -143,7 +72,7 @@ export function UserGateHost({
     <div
       ref={hostRef}
       className="lyra-agents-user-gate-host"
-      data-user-gate-count={String(visibleGates.length)}
+      data-user-gate-count={String(visibleGateCount)}
     >
       {showPermission && permissions.length > 0 ? (
         <PermissionPanel

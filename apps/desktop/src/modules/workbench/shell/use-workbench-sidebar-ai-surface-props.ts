@@ -1,5 +1,6 @@
-import { useMemo } from "react";
-
+import { useCallback, useMemo } from "react";
+import type { WorkspaceTabsModel } from "../workspace-tabs/types";
+import type { TerminalDockModel } from "../terminal-dock/types";
 import type { I18nKey } from "../i18n";
 import type { WorkbenchPreferences } from "../preferences";
 import type { SettingsAiModel } from "../settings-ai";
@@ -7,6 +8,16 @@ import type { LyraDesktopApi } from "../../../shared/desktop-bridge";
 import type { GlobalDialogModel } from "../global-dialog";
 import type { AiPanelSide } from "./use-panel-layout";
 import type { AiPanelSurfaceProps } from "../ai-panel";
+
+export const useSidebarAiTabQueries = (
+  { tabs, activeTab }: Pick<WorkspaceTabsModel, "tabs" | "activeTab">,
+  { dockTabs, workspaceTabs }: Pick<TerminalDockModel, "dockTabs" | "workspaceTabs">
+) => {
+  const listWorkspaceTabs = useCallback(() => tabs, [tabs]);
+  const resolveActiveWorkspaceTab = useCallback(() => activeTab, [activeTab]);
+  const listTerminalTabs = useCallback(() => [...dockTabs, ...workspaceTabs], [dockTabs, workspaceTabs]);
+  return { listWorkspaceTabs, resolveActiveWorkspaceTab, listTerminalTabs };
+};
 
 type SidebarAiPreferences = Pick<
   WorkbenchPreferences,

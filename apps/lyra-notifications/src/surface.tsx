@@ -1,12 +1,10 @@
 import { LyraAppState } from "@lyra/first-party-app-kit";
 import { ArrowUpRight, ChevronDown, ChevronRight } from "@lyra/icons";
-import { useMemo, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
 import { NotificationMarkdownBody } from "./markdown";
-import {
-  renderNotificationSourceIcon,
-  type NotificationSourceIconKey
-} from "./icons";
+import { renderNotificationSourceIcon } from "./icons";
+import type { useNotifications } from "./use-notifications";
 import type {
   NotificationCenterLabels,
   NotificationItem
@@ -18,87 +16,6 @@ export type {
   NotificationItem,
   NotificationTarget
 } from "./types";
-
-const formatTimestamp = (timestamp: number, locale: string): string =>
-  new Intl.DateTimeFormat(locale, {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit"
-  }).format(timestamp);
-
-const formatRelativeAge = (timestamp: number, locale: string): string => {
-  const deltaSec = Math.round((timestamp - Date.now()) / 1000);
-  const formatter = new Intl.RelativeTimeFormat(locale, { numeric: "auto", style: "narrow" });
-  const abs = Math.abs(deltaSec);
-  if (abs < 60) {
-    return formatter.format(deltaSec, "second");
-  }
-  const minutes = Math.round(deltaSec / 60);
-  if (Math.abs(minutes) < 60) {
-    return formatter.format(minutes, "minute");
-  }
-  const hours = Math.round(deltaSec / 3600);
-  if (Math.abs(hours) < 24) {
-    return formatter.format(hours, "hour");
-  }
-  return formatter.format(Math.round(deltaSec / 86400), "day");
-};
-
-const sidebarPreview = (item: NotificationItem): string => {
-  const title = item.title.trim();
-  const preview = item.preview.trim();
-  if (title.length === 0) {
-    return preview;
-  }
-  if (preview.length === 0) {
-    return title;
-  }
-  return title.length <= preview.length ? title : preview;
-};
-
-const sourceGroupKey = (item: NotificationItem): string =>
-  `${item.sourceTitle}\0${item.sourceIconKey}`;
-
-type NotificationSourceGroup = {
-  readonly key: string;
-  readonly sourceTitle: string;
-  readonly sourceIconKey: NotificationSourceIconKey;
-  readonly items: readonly NotificationItem[];
-  readonly unreadCount: number;
-};
-
-const groupNotifications = (
-  notifications: readonly NotificationItem[]
-): readonly NotificationSourceGroup[] => {
-  const groups: NotificationSourceGroup[] = [];
-  const indexByKey = new Map<string, number>();
-  for (const item of notifications) {
-    const key = sourceGroupKey(item);
-    const existing = indexByKey.get(key);
-    if (existing === undefined) {
-      indexByKey.set(key, groups.length);
-      groups.push({
-        key,
-        sourceTitle: item.sourceTitle,
-        sourceIconKey: item.sourceIconKey,
-        items: [item],
-        unreadCount: item.readAt === undefined ? 1 : 0
-      });
-      continue;
-    }
-    const group = groups[existing];
-    if (group === undefined) {
-      continue;
-    }
-    groups[existing] = {
-      ...group,
-      items: [...group.items, item],
-      unreadCount: group.unreadCount + (item.readAt === undefined ? 1 : 0)
-    };
-  }
-  return groups;
-};
 
 const NotificationDetailBody = ({
   item,
@@ -136,9 +53,9 @@ const NotificationDetailBody = ({
 
 export const NotificationCenterChrome = ({
   labels,
-  locale,
-  notifications,
-  selectedNotificationId,
+  selectedTimeLabel,
+  groups,
+  selected,
   error,
   onSelectNotification,
   onOpenNotificationSource,
@@ -146,9 +63,9 @@ export const NotificationCenterChrome = ({
   onRetry
 }: {
   readonly labels: NotificationCenterLabels;
-  readonly locale: string;
-  readonly notifications: readonly NotificationItem[];
-  readonly selectedNotificationId: string | null;
+  readonly selectedTimeLabel: string;
+  readonly groups: ReturnType<typeof useNotifications>["groups"];
+  readonly selected: NotificationItem | null;
   readonly error: string | null;
   readonly onSelectNotification: (notificationId: string) => void;
   readonly onOpenNotificationSource: (notificationId: string) => void;
@@ -156,18 +73,6 @@ export const NotificationCenterChrome = ({
   readonly onRetry: () => void;
 }): ReactNode => {
   const [collapsedKeys, setCollapsedKeys] = useState<ReadonlySet<string>>(() => new Set());
-  const groups = useMemo(() => groupNotifications(notifications), [notifications]);
-  const selected = useMemo(() => {
-    if (notifications.length === 0) {
-      return null;
-    }
-    if (selectedNotificationId === null) {
-      return notifications[0] ?? null;
-    }
-    return notifications.find((entry) => entry.id === selectedNotificationId)
-      ?? notifications[0]
-      ?? null;
-  }, [notifications, selectedNotificationId]);
 
   return (
     <section
@@ -177,7 +82,7 @@ export const NotificationCenterChrome = ({
     >
       <section className="lyra-app-sidebar-split lyra-notification-center-body">
         <aside className="lyra-app-sidebar-nav lyra-notification-center-list" aria-label={labels.listTitle}>
-          {notifications.length === 0 ? (
+          {groups.length === 0 ? (
             <LyraAppState className="lyra-notification-center-empty" kind="empty" title={labels.emptyTitle} />
           ) : groups.map((group) => {
             const collapsed = collapsedKeys.has(group.key);
@@ -241,9 +146,9 @@ export const NotificationCenterChrome = ({
                       <span className="lyra-app-object-row-icon" aria-hidden="true" />
                       <span className="lyra-app-object-row-main">
                         <span className="lyra-app-object-row-head">
-                          <span className="lyra-app-object-row-title">{sidebarPreview(item)}</span>
+                          <span className="lyra-app-object-row-title">{item.sidebarTitle}</span>
                           <span className="lyra-app-object-row-meta lyra-app-sidebar-row-age">
-                            {formatRelativeAge(item.createdAt, locale)}
+                            {item.ageLabel}
                           </span>
                         </span>
                       </span>
@@ -276,7 +181,7 @@ export const NotificationCenterChrome = ({
                   <strong>{selected.title}</strong>
                   <small>{selected.sourceTitle}</small>
                 </div>
-                <time>{formatTimestamp(selected.createdAt, locale)}</time>
+                <time>{selectedTimeLabel}</time>
               </header>
               <section className="lyra-notification-center-detail-content">
                 <NotificationDetailBody

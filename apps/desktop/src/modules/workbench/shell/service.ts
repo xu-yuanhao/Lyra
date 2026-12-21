@@ -3,16 +3,19 @@ import { useEffect } from "react";
 import type { I18nKey, WorkbenchLocale } from "../i18n";
 import {
   WORKBENCH_THEME_IDS,
-  resolveWorkbenchNativeThemeSource,
   type WorkbenchResolvedThemeId,
   type WorkbenchThemeId
+} from "../theme";
+export {
+  syncCssVarsToDocumentRoot,
+  syncDocumentThemeTone,
+  syncWindowThemeSource
 } from "../theme";
 import type {
   WorkbenchSplitOverflowPolicy,
   WorkbenchSplitThreePaneLayout,
   WorkbenchSplitTriggerMode
 } from "../preferences";
-import type { LyraDesktopApi } from "../../../shared/desktop-bridge";
 import {
   PANEL_LAYOUT_COUPLING,
   PANEL_LAYOUT_FALLBACK_VIEWPORT,
@@ -210,34 +213,6 @@ export const resolveCoupledPanelSizes = (
     leftWidth,
     bottomHeight
   };
-};
-
-export const getDesktopApi = (): LyraDesktopApi | null => {
-  if (typeof window === "undefined") return null;
-  if (window.lyraDesktop === undefined) return null;
-  return window.lyraDesktop;
-};
-
-export const syncWindowThemeSource = (
-  desktopApi: LyraDesktopApi | null,
-  theme: WorkbenchThemeId
-): void => {
-  void desktopApi?.windowControls.setThemeSource?.(
-    resolveWorkbenchNativeThemeSource(theme)
-  ).catch((error: unknown) => {
-    console.warn(`[lyra-theme] failed to sync native window theme: ${String(error)}`);
-  });
-};
-
-export const syncDocumentThemeTone = (
-  resolvedThemeId: WorkbenchResolvedThemeId
-): void => {
-  if (typeof document === "undefined") {
-    return;
-  }
-  const tone = resolvedThemeId.endsWith("-dark") ? "dark" : "light";
-  document.documentElement.dataset.lyraThemeTone = tone;
-  document.documentElement.style.colorScheme = tone;
 };
 
 type Option<T extends string> = {
@@ -450,19 +425,6 @@ export const createDefaultTerminalLogs = (): readonly string[] => [
   "[warn] checkout api: 500 INTERNAL_SERVER_ERROR",
   "[hint] correlation_id=7f9a0d"
 ];
-
-export const syncCssVarsToDocumentRoot = (
-  vars: Record<`--${string}`, string>
-): void => {
-  if (typeof document === "undefined") {
-    return;
-  }
-
-  const root = document.documentElement;
-  for (const [name, value] of Object.entries(vars)) {
-    root.style.setProperty(name, value);
-  }
-};
 
 export const resolveMainGridColumns = (state: {
   readonly preset: WorkbenchLayoutPreset;
