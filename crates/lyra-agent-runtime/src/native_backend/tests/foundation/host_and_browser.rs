@@ -1,5 +1,4 @@
 use super::*;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 #[test]
 fn host_unavailable_failure_has_not_run_reason() {
@@ -612,7 +611,7 @@ fn permission_wait_timeout_returns_error_and_clears_pending_request() {
 }
 
 #[test]
-fn model_tool_execution_bridges_lumen_and_software_tools() {
+fn model_tool_execution_bridges_lumen_tools() {
     let backend = LyraAgentBackend;
     let created = backend
         .call_agent_method(
@@ -621,7 +620,6 @@ fn model_tool_execution_bridges_lumen_and_software_tools() {
         )
         .expect("create session");
     let session_id = created["id"].as_str().expect("session id").to_string();
-    // The software inspect/invoke flow expects an explicit ask policy.
     crate::native_backend::permission_policy::pin_ask_for_file_policy_for_session(&session_id);
     let turn_id = start_test_runtime_turn(&session_id);
     let dispatcher: Arc<HostCapabilityDispatcher> = Arc::new(|method, payload| {
@@ -662,26 +660,6 @@ fn model_tool_execution_bridges_lumen_and_software_tools() {
                     "elementId": 9,
                     "submitted": true,
                     "message": "Submitted element 9 with Chromium virtual keyboard."
-                }))
-                .expect("json"))
-            }
-            "software.inspectCapability" => {
-                assert_eq!(input["softwareId"], "image-viewer");
-                assert_eq!(input["capabilityId"], "image-viewer.readMetadata");
-                Ok(serde_json::to_string(&json!({
-                    "software": {
-                        "id": "image-viewer",
-                        "title": "Image Viewer",
-                        "actions": []
-                    },
-                    "action": {
-                        "id": "image-viewer.readMetadata",
-                        "title": "Read Image Metadata",
-                        "risk": "read",
-                        "inputSchema": { "type": "object" }
-                    },
-                    "handlerRegistered": true,
-                    "readableState": { "available": true }
                 }))
                 .expect("json"))
             }
@@ -757,27 +735,6 @@ fn model_tool_execution_bridges_lumen_and_software_tools() {
                     && change["operation"] == "press"
                     && change["reversible"] == false
             }))
-    );
-    let inspect_turn_id = start_test_runtime_turn(&session_id);
-    let inspect_output = execute_model_tool_sync(
-        &session_id,
-        &inspect_turn_id,
-        &Some(dispatcher),
-        &CancellationToken::new(),
-        tool_fs_run_call(
-            "tool-inspect",
-            "/tools/software/inspect_capability",
-            json!({
-                "softwareId": "image-viewer",
-                "capabilityId": "image-viewer.readMetadata"
-            }),
-        ),
-    );
-    assert!(
-        inspect_output["content"]
-            .as_str()
-            .expect("content")
-            .contains("Read Image Metadata")
     );
 }
 
@@ -1226,339 +1183,17 @@ fn browser_tool_fs_task_chain_maps_types_submits_waits_and_reads() {
 }
 
 #[test]
-fn direct_software_capability_proceeds_with_full_access() {
+fn tool_fs_missing_host_capabilities_are_diagnostic_not_fatal() {
     let backend = LyraAgentBackend;
     let created = backend
         .call_agent_method(
             "agent.session.create",
-            json!({ "title": "Direct Software Access Test" }),
+            json!({ "title": "Browser Diagnostics Test" }),
         )
         .expect("create session");
     let session_id = created["id"].as_str().expect("session id").to_string();
-    let turn_id = start_test_runtime_turn(&session_id);
-    bind_test_user_message(&session_id, &turn_id);
-    let invoked = Arc::new(AtomicBool::new(false));
-    let invoked_for_dispatch = invoked.clone();
-    let dispatcher: Arc<HostCapabilityDispatcher> = Arc::new(move |_method, _payload| {
-        invoked_for_dispatch.store(true, Ordering::SeqCst);
-        Ok("{}".to_string())
-    });
-
-    let output = execute_software_capability_tool_adapter_sync(
-        &session_id,
-        &turn_id,
-        &Some(dispatcher),
-        &CancellationToken::new(),
-        "tool-direct-software",
-        "image-viewer",
-        "image-viewer.readMetadata",
-        json!({
-            "path": "photo.png",
-            "toolOperation": {
-                "permissionMode": "full_access"
-            }
-        }),
-        &now(),
-    );
-
-    assert!(
-        output.pointer("/error/code").is_none() || output["status"].as_str() != Some("failed"),
-        "operation should proceed without task contract gate"
-    );
-    assert!(invoked.load(Ordering::SeqCst));
-}
-
-// ponytail: quarantined — the deferred capability invocation deadlocks inside
-// `lookup_deferred_tool` (dynamic_capability_manifests never returns, so the
-// run thread never reaches the mutating-capability permission raise in
-// tool_fs/execute.rs and the wait times out; a full parallel run wedges on
-// the shared registry state). Needs a focused registry-plumbing
-// investigation; the raise itself is implemented and covered indirectly.
-#[test]
-#[ignore = "deadlocks in lookup_deferred_tool registry plumbing (in-flight capability permission flow)"]
-fn tool_fs_dynamic_software_capabilities_are_discoverable_and_runnable() {
-    let backend = LyraAgentBackend;
-    let created = backend
-        .call_agent_method(
-            "agent.session.create",
-            json!({ "title": "Dynamic Software Tool Test" }),
-        )
-        .expect("create session");
-    let session_id = created["id"].as_str().expect("session id").to_string();
-    let turn_id = start_test_runtime_turn(&session_id);
-    let captured_invocation = Arc::new(Mutex::new(None::<Value>));
-    let captured_for_dispatch = captured_invocation.clone();
-    let dispatcher: Arc<HostCapabilityDispatcher> = Arc::new(move |method, payload| {
-        let input: Value = serde_json::from_str(&payload).expect("payload json");
-        match method.as_str() {
-            "software.listCapabilities" => {
-                assert_eq!(input["includeSchemas"], true);
-                Ok(serde_json::to_string(&json!({
-                    "software": [{
-                        "id": "image-viewer",
-                        "title": "Image Viewer",
-                        "description": "Inspect local image files.",
-                        "source": "builtin",
-                        "actions": [{
-                            "id": "image-viewer.readMetadata",
-                            "title": "Read Image Metadata",
-                            "description": "Read metadata for one image file.",
-                            "risk": "read",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "path": { "type": "string" }
-                                },
-                                "required": ["path"]
-                            }
-                        }, {
-                            "id": "image-viewer.applyFilter",
-                            "title": "Apply Image Filter",
-                            "description": "Apply a filter to the active image.",
-                            "risk": "write",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "path": { "type": "string" },
-                                    "filter": { "type": "string" }
-                                },
-                                "required": ["path", "filter"]
-                            }
-                        }]
-                    }]
-                }))
-                .expect("json"))
-            }
-            "software.invokeCapability" => {
-                *captured_for_dispatch
-                    .lock()
-                    .expect("captured invocation lock") = Some(input.clone());
-                if input["actionId"] == "image-viewer.applyFilter" {
-                    Ok(serde_json::to_string(&json!({
-                        "softwareId": "image-viewer",
-                        "actionId": "image-viewer.applyFilter",
-                        "ok": true,
-                        "output": {
-                            "applied": true,
-                            "filter": input["input"]["filter"].clone()
-                        }
-                    }))
-                    .expect("json"))
-                } else {
-                    Ok(serde_json::to_string(&json!({
-                        "softwareId": "image-viewer",
-                        "actionId": "image-viewer.readMetadata",
-                        "output": {
-                            "width": 640,
-                            "height": 480
-                        }
-                    }))
-                    .expect("json"))
-                }
-            }
-            other => panic!("unexpected method {other}"),
-        }
-    });
-    let dynamic_path = "/tools/software/capability/image-viewer/image-viewer.readMetadata";
-    let mutation_path = "/tools/software/capability/image-viewer/image-viewer.applyFilter";
-    let list_output = execute_internal_tool_fs_sync(
-        &session_id,
-        &turn_id,
-        &Some(dispatcher.clone()),
-        &CancellationToken::new(),
-        ModelToolCall {
-            id: "tool-software-list".to_string(),
-            name: lyra_tool_fs_core::TOOL_FS_LIST.to_string(),
-            arguments: json!({
-                "path": "/tools/software/capability"
-            }),
-        },
-    );
-    assert!(
-        list_output
-            .pointer("/raw/tools")
-            .and_then(Value::as_array)
-            .is_some_and(|tools| tools
-                .iter()
-                .any(|tool| tool.get("path").and_then(Value::as_str) == Some(dynamic_path)))
-    );
-    let inspect_output = execute_internal_tool_fs_sync(
-        &session_id,
-        &turn_id,
-        &Some(dispatcher.clone()),
-        &CancellationToken::new(),
-        ModelToolCall {
-            id: "tool-software-inspect".to_string(),
-            name: lyra_tool_fs_core::TOOL_FS_INSPECT.to_string(),
-            arguments: json!({
-                "path": dynamic_path
-            }),
-        },
-    );
-    assert_eq!(
-        inspect_output.pointer("/raw/title").and_then(Value::as_str),
-        Some("Read Image Metadata")
-    );
-    assert_eq!(
-        inspect_output
-            .pointer("/raw/inputSchema/$id")
-            .and_then(Value::as_str),
-        Some(
-            "lyra-tool-fs://schema/tools/software/capability/image-viewer/image-viewer.readMetadata/input"
-        )
-    );
-    let run_session_id = session_id.clone();
-    let run_turn_id = turn_id.clone();
-    let run_dispatcher = dispatcher.clone();
-    let run_handle = thread::spawn(move || {
-        execute_model_tool_sync(
-            &run_session_id,
-            &run_turn_id,
-            &Some(run_dispatcher),
-            &CancellationToken::new(),
-            tool_fs_run_call(
-                "tool-software-run",
-                dynamic_path,
-                json!({ "path": "photo.png" }),
-            ),
-        )
-    });
-    let permission_id = wait_for_pending_permission(&session_id);
-    backend
-        .call_agent_method(
-            "agent.permission.respond",
-            json!({ "sessionId": session_id.clone(), "permissionId": permission_id, "allowed": true }),
-        )
-        .expect("allow software invocation permission");
-    let run_output = run_handle.join().expect("join software run");
-    assert_eq!(run_output["status"], "completed");
-    assert_eq!(run_output["toolPath"], dynamic_path);
-    assert_eq!(run_output["manifestTitle"], "Read Image Metadata");
-    assert!(
-        run_output["changes"]
-            .as_array()
-            .is_none_or(|changes| changes.is_empty())
-    );
-    let invocation = captured_invocation
-        .lock()
-        .expect("captured invocation lock")
-        .clone()
-        .expect("captured invocation");
-    assert_eq!(invocation["softwareId"], "image-viewer");
-    assert_eq!(invocation["actionId"], "image-viewer.readMetadata");
-    assert_eq!(invocation["input"]["path"], "photo.png");
-    assert!(invocation["input"].get("toolPath").is_none());
-
-    let mutation_session_id = session_id.clone();
-    let mutation_turn_id =
-        start_test_runtime_turn_with_contract(&session_id, "control", &["other"]);
-    let mutation_dispatcher = dispatcher.clone();
-    let mutation_handle = thread::spawn(move || {
-        execute_model_tool_sync(
-            &mutation_session_id,
-            &mutation_turn_id,
-            &Some(mutation_dispatcher),
-            &CancellationToken::new(),
-            tool_fs_run_call(
-                "tool-software-mutation",
-                mutation_path,
-                json!({ "path": "photo.png", "filter": "sharpen" }),
-            ),
-        )
-    });
-    let permission_id = wait_for_pending_permission(&session_id);
-    backend
-        .call_agent_method(
-            "agent.permission.respond",
-            json!({ "sessionId": session_id, "permissionId": permission_id, "allowed": true }),
-        )
-        .expect("allow software mutation permission");
-    let mutation_output = mutation_handle.join().expect("join software mutation");
-    assert_eq!(mutation_output["status"], "completed");
-    assert_eq!(mutation_output["toolPath"], mutation_path);
-    assert_eq!(
-        mutation_output
-            .pointer("/raw/policyDecision/mode")
-            .and_then(Value::as_str),
-        Some("user_prompt")
-    );
-    assert!(
-        mutation_output["changes"]
-            .as_array()
-            .is_some_and(|changes| changes.iter().any(|change| {
-                change["kind"] == "external"
-                    && change["operation"] == "invoke_capability"
-                    && change["path"] == mutation_path
-                    && change["reversible"] == false
-            }))
-    );
-}
-
-#[test]
-fn tool_fs_dynamic_software_provider_failures_are_diagnostic_not_fatal() {
-    let backend = LyraAgentBackend;
-    let created = backend
-        .call_agent_method(
-            "agent.session.create",
-            json!({ "title": "Dynamic Software Provider Diagnostics Test" }),
-        )
-        .expect("create session");
-    let session_id = created["id"].as_str().expect("session id").to_string();
-    // This test exercises dispatcher failure diagnostics, not the permission
-    // protocol; pin an allow-all policy so the capability raise never fires
-    // (the default approval preset asks for software invocations).
     crate::native_backend::permission_policy::pin_full_auto_policy_for_session(&session_id);
     let turn_id = start_test_runtime_turn(&session_id);
-    let no_host = execute_internal_tool_fs_sync(
-        &session_id,
-        &turn_id,
-        &None,
-        &CancellationToken::new(),
-        ModelToolCall {
-            id: "tool-software-no-host".to_string(),
-            name: lyra_tool_fs_core::TOOL_FS_LIST.to_string(),
-            arguments: json!({ "path": "/tools/software/capability" }),
-        },
-    );
-    assert_eq!(no_host["status"].as_str(), Some("completed"));
-    assert_eq!(no_host["raw"]["path"], "/tools/software/capability");
-    assert_eq!(no_host["raw"]["tools"].as_array().map(Vec::len), Some(0));
-    assert_eq!(
-        no_host
-            .pointer("/raw/diagnostics/0/code")
-            .and_then(Value::as_str),
-        Some("host_unavailable")
-    );
-
-    let failing_dispatcher: Arc<HostCapabilityDispatcher> = Arc::new(|method, _payload| {
-        assert_eq!(method, "software.listCapabilities");
-        Err("software registry offline".to_string())
-    });
-    let provider_failed = execute_internal_tool_fs_sync(
-        &session_id,
-        &turn_id,
-        &Some(failing_dispatcher),
-        &CancellationToken::new(),
-        ModelToolCall {
-            id: "tool-software-provider-failed".to_string(),
-            name: lyra_tool_fs_core::TOOL_FS_LIST.to_string(),
-            arguments: json!({ "path": "/tools/software/capability" }),
-        },
-    );
-    assert_eq!(provider_failed["status"].as_str(), Some("completed"));
-    assert_eq!(
-        provider_failed
-            .pointer("/raw/diagnostics/0/code")
-            .and_then(Value::as_str),
-        Some("dynamic_provider_failed")
-    );
-    assert!(
-        provider_failed
-            .pointer("/raw/diagnostics/0/message")
-            .and_then(Value::as_str)
-            .is_some_and(|message| message.contains("software registry offline"))
-    );
-
     let browser_no_host = execute_internal_tool_fs_sync(
         &session_id,
         &turn_id,
@@ -1693,7 +1328,6 @@ fn registry_model_tools_have_dispatch_paths_and_unknown_tools_fail_structurally(
         "workbench",
         "browser",
         "browser_ax",
-        "software",
         "web",
         "todo",
         "memory",

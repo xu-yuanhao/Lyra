@@ -258,7 +258,7 @@ fn scene_modules_for_domain(domain: &str) -> Vec<String> {
     match domain.trim().to_ascii_lowercase().as_str() {
         "browser" | "browser_ax" | "web" => vec!["browser".to_string()],
         "design" => vec!["design".to_string()],
-        "computer" | "desktop" | "software" | "workbench" | "terminal" | "shell" => {
+        "computer" | "desktop" | "workbench" | "terminal" | "shell" => {
             vec!["computer".to_string()]
         }
         _ => Vec::new(),

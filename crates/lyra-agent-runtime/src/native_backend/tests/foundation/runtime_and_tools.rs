@@ -606,7 +606,7 @@ fn tool_search_description_lists_deferred_names_instead_of_presearch() {
         .pointer("/function/description")
         .and_then(Value::as_str)
         .expect("ToolSearch description");
-    assert!(description.contains("browser_navigate"));
+    assert!(description.contains("browser_upload"));
     assert!(!description.contains("/tools/browser/navigate"));
     assert!(!description.contains("presearchHints"));
 }
@@ -1476,6 +1476,7 @@ fn provider_visible_tool_schema_snapshot_is_curated_runtime_surface() {
                         || name == GREP_MODEL_TOOL
                         || name == EXEC_COMMAND_MODEL_TOOL
                         || name == WRITE_STDIN_MODEL_TOOL
+                        || matches!(name, "terminal_list" | "terminal_read")
                         || name == EDIT_FILE_MODEL_TOOL
                         || name == WRITE_FILE_MODEL_TOOL
                         || name == "apply_patch"
@@ -1512,7 +1513,7 @@ fn provider_visible_tool_schema_snapshot_is_curated_runtime_surface() {
             .expect("ToolSearch description");
         assert!(names.iter().any(|name| name == "web_fetch"));
         assert!(names.iter().any(|name| name == "web_search"));
-        assert!(search_description.contains("browser_read"));
+        assert!(search_description.contains("plan_begin"));
         assert!(!tools.iter().any(|tool| {
             tool.pointer("/function/name")
                 .and_then(Value::as_str)
@@ -1521,9 +1522,8 @@ fn provider_visible_tool_schema_snapshot_is_curated_runtime_surface() {
                         name,
                         "file_read"
                             | "shell_run"
-                            | "terminal_read"
+
                             | "lyra_lumen_read"
-                            | "software_invoke_capability"
                     )
                 })
         }));
@@ -1545,6 +1545,7 @@ fn provider_visible_tool_schema_snapshot_is_curated_runtime_surface() {
                 .and_then(Value::as_str)
                 .is_some_and(|description| description.contains("startLine"))
         );
+        let tools=assemble_provider_tools(&json!({"discoveredToolNames":["plan_begin","plan_write","plan_finalize","plan_revise"]}),None,None);
         let plan_begin = tools
             .iter()
             .find(|tool| {
@@ -1605,30 +1606,7 @@ fn provider_visible_tool_schema_snapshot_is_curated_runtime_surface() {
 
 #[test]
 fn tool_filesystem_runtime_context_uses_dynamic_registry_without_expanding_provider_tools() {
-    let dispatcher: Arc<HostCapabilityDispatcher> = Arc::new(|method, _payload| {
-        assert_eq!(method, "software.listCapabilities");
-        Ok(serde_json::to_string(&json!({
-            "software": [{
-                "id": "notes",
-                "title": "Notes",
-                "actions": [{
-                    "id": "open",
-                    "title": "Open note",
-                    "summary": "Open a note in the Notes adapter.",
-                    "risk": "read",
-                    "inputSchema": {
-                        "type": "object",
-                        "properties": {
-                            "noteId": { "type": "string" }
-                        },
-                        "required": ["noteId"],
-                        "additionalProperties": false
-                    }
-                }]
-            }]
-        }))
-        .expect("json"))
-    });
+    let dispatcher: Arc<HostCapabilityDispatcher> = Arc::new(|method, _| panic!("Unexpected catalog call {method}"));
     let static_count = tools::tool_fs::runtime_registry()
         .root_summary_for_scene(lyra_tool_fs_core::ToolScene::Automation)["toolCount"]
         .as_u64()
@@ -1647,7 +1625,7 @@ fn tool_filesystem_runtime_context_uses_dynamic_registry_without_expanding_provi
         context["rootSummary"]["toolCount"]
             .as_u64()
             .expect("dynamic tool count")
-            > static_count
+            >= static_count
     );
     let sources = context["manifestSources"]
         .as_array()
@@ -1657,7 +1635,6 @@ fn tool_filesystem_runtime_context_uses_dynamic_registry_without_expanding_provi
         "terminal_action_specs",
         "skill_registry",
         "mcp_current_state",
-        "software_host_capabilities",
     ] {
         assert!(
             sources
@@ -1666,11 +1643,6 @@ fn tool_filesystem_runtime_context_uses_dynamic_registry_without_expanding_provi
             "missing manifest source {expected}"
         );
     }
-    assert!(sources.iter().any(|source| {
-        source["name"].as_str() == Some("software_host_capabilities")
-            && source["kind"].as_str() == Some("dynamic")
-            && source["manifestCount"].as_u64().unwrap_or(0) == 1
-    }));
 }
 
 #[test]
@@ -1729,15 +1701,6 @@ fn tool_filesystem_scene_uses_runtime_state_signals() {
             }),
         ),
         "browser"
-    );
-    assert_eq!(
-        infer_tool_filesystem_scene(
-            None,
-            None,
-            &HashSet::new(),
-            &json!({ "activeTab": { "kind": "software" } }),
-        ),
-        "automation"
     );
 }
 #[test]

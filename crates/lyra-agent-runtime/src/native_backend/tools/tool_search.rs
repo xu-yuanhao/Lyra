@@ -8,20 +8,11 @@ use std::sync::OnceLock;
 
 pub(crate) const TOOL_SEARCH_TOOL_NAME: &str = "ToolSearch";
 pub(crate) const DISCOVERED_TOOL_NAMES_KEY: &str = "discoveredToolNames";
-/// Recomputed on every model request. Not a ToolSearch discovery: the next
-/// turn without an office file drops these schemas again.
-pub(crate) const EPHEMERAL_OFFICE_TOOLS_KEY: &str = "ephemeralOfficeTools";
-const OFFICE_TOOL_NAMES: &[&str] = &["software__office__read", "software__office__apply"];
 const BROWSER_FOLLOW_TOOLS: &[&str] = &[
-    "browser_upload",
     "browser_type",
     "browser_act",
     "browser_press",
     "browser_wait",
-    "browser_drag",
-    "browser_dialog",
-    "browser_see",
-    "browser_vact",
 ];
 const DEFAULT_SEARCH_LIMIT: usize = 5;
 const MAX_SEARCH_LIMIT: usize = 25;
@@ -32,9 +23,6 @@ const EAGER_DEFERRED_EXCLUSIONS: &[&str] = &[
     "agent_spawn",
     "web_search",
     "web_fetch",
-    "design_reference",
-    "design_extract_reference",
-    "design_quality",
     "browser_navigate",
     "browser_read",
     "browser_map",
@@ -42,7 +30,7 @@ const EAGER_DEFERRED_EXCLUSIONS: &[&str] = &[
 
 const TOOL_SEARCH_PROMPT_HEAD: &str =
     "Fetches full schema definitions for deferred tools so they can be called.";
-const TOOL_SEARCH_PROMPT_TAIL: &str = " Tools whose schemas are already in this request can be called directly; do not search for them again. browser_map, browser_read and browser_navigate are always available. An attached browser map also makes browser_act, browser_type, browser_press, browser_wait, browser_upload, browser_drag, browser_dialog, browser_see and browser_vact available. Query forms for other tools:\n- \"select:browser_scroll,computer_map\" — fetch these exact tools by name\n- \"notebook jupyter\" — keyword search, up to max_results best matches. Loaded results embed each tool's full parameter schema; read them before calling.";
+const TOOL_SEARCH_PROMPT_TAIL: &str = " Tools whose schemas are already in this request can be called directly; do not search for them again. Only use tools listed by this host. Query forms for other tools:\n- \"select:browser_navigate,browser_read\" — fetch these exact tools by name\n- \"notebook jupyter\" — keyword search, up to max_results best matches. Loaded results embed each tool's full parameter schema; read them before calling.";
 
 #[derive(Clone, Debug)]
 pub(crate) struct DeferredTool {
@@ -103,13 +91,28 @@ fn names_from_value_list(value: Option<&Value>) -> Vec<String> {
         .collect()
 }
 
+fn discovery_turn(snapshot: &Value) -> Value {
+    snapshot["messages"]
+        .as_array()
+        .and_then(|m| m.iter().rev().find(|v| v["role"] == "user"))
+        .and_then(|m| m.get("id").or_else(|| m.get("createdAt")))
+        .cloned()
+        .unwrap_or_default()
+}
+
 pub(crate) fn discovered_tool_names(snapshot: &Value) -> Vec<String> {
     let mut names = Vec::new();
-    for name in names_from_value_list(snapshot.get(DISCOVERED_TOOL_NAMES_KEY)) {
-        push_unique_name(&mut names, &name);
+    if snapshot["discoveryTurn"] == discovery_turn(snapshot) {
+        for name in names_from_value_list(snapshot.get(DISCOVERED_TOOL_NAMES_KEY)) {
+            push_unique_name(&mut names, &name);
+        }
     }
     if let Some(messages) = snapshot.get("messages").and_then(Value::as_array) {
-        for message in messages {
+        let start = messages
+            .iter()
+            .rposition(|m| m["role"] == "user")
+            .unwrap_or(0);
+        for message in &messages[start..] {
             for name in names_from_value_list(message.get("lyraDiscoveredTools")) {
                 push_unique_name(&mut names, &name);
             }
@@ -119,10 +122,7 @@ pub(crate) fn discovered_tool_names(snapshot: &Value) -> Vec<String> {
 }
 
 pub(crate) fn record_browser_follow_tools(session_id: &str, tool_name: &str) {
-    if !matches!(
-        tool_name,
-        "browser_map" | "browser_read" | "browser_navigate" | "browser_see" | "browser_vact"
-    ) {
+    if !matches!(tool_name, "browser_map") {
         return;
     }
     let names = BROWSER_FOLLOW_TOOLS
@@ -148,6 +148,7 @@ pub(crate) fn record_discovered_tool_names(session_id: &str, names: &[String]) {
             existing.push(name.clone());
         }
     }
+    session.snapshot["discoveryTurn"] = discovery_turn(&session.snapshot);
     session.snapshot[DISCOVERED_TOOL_NAMES_KEY] = json!(existing);
     session.dirty = true;
 }
@@ -157,76 +158,6 @@ pub(crate) fn listing_token_budget(context_window: u64) -> usize {
     LISTING_MAX_TOKENS.min(pct.max(200))
 }
 
-pub(crate) fn office_turn_signal(snapshot: &Value, workbench: Option<&Value>) -> bool {
-    latest_user_message_has_office_file(snapshot)
-        || workbench.is_some_and(workbench_shows_office_file)
-}
-
-pub(crate) fn set_ephemeral_office_tools(session_id: &str, enabled: bool) {
-    let Ok(mut state) = state().lock() else {
-        return;
-    };
-    let Some(session) = state.sessions.get_mut(session_id) else {
-        return;
-    };
-    let next = Value::Bool(enabled);
-    if session.snapshot.get(EPHEMERAL_OFFICE_TOOLS_KEY) != Some(&next) {
-        session.snapshot[EPHEMERAL_OFFICE_TOOLS_KEY] = next;
-        session.dirty = true;
-    }
-}
-
-fn office_tools_active(snapshot: &Value) -> bool {
-    snapshot
-        .get(EPHEMERAL_OFFICE_TOOLS_KEY)
-        .and_then(Value::as_bool)
-        == Some(true)
-        || latest_user_message_has_office_file(snapshot)
-}
-
-fn is_office_edit_path(raw: &str) -> bool {
-    let trimmed = raw.trim().trim_matches(|ch: char| {
-        matches!(
-            ch,
-            '"' | '\'' | '`' | '<' | '>' | '(' | ')' | '[' | ']' | '{' | '}'
-        )
-    });
-    let head = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
-    let name = head.rsplit(['/', '\\']).next().unwrap_or(head);
-    let name = name.trim_end_matches(|ch: char| {
-        matches!(ch, '.' | ',' | ';' | ':' | '!' | '?' | '，' | '。' | '、')
-    });
-    let Some((stem, ext)) = name.rsplit_once('.') else {
-        return false;
-    };
-    !stem.is_empty() && matches!(ext.to_ascii_lowercase().as_str(), "docx" | "xlsx" | "pptx")
-}
-
-fn text_mentions_office_file(text: &str) -> bool {
-    text.split(|ch: char| {
-        ch.is_whitespace()
-            || matches!(
-                ch,
-                '"' | '\''
-                    | '`'
-                    | '<'
-                    | '>'
-                    | '('
-                    | ')'
-                    | '['
-                    | ']'
-                    | '{'
-                    | '}'
-                    | ','
-                    | ';'
-                    | '，'
-                    | '。'
-                    | '、'
-            )
-    })
-    .any(is_office_edit_path)
-}
-
 fn latest_user_message(snapshot: &Value) -> Option<&Value> {
     snapshot
         .get("messages")
@@ -234,86 +165,6 @@ fn latest_user_message(snapshot: &Value) -> Option<&Value> {
         .iter()
         .rev()
         .find(|message| message.get("role").and_then(Value::as_str) == Some("user"))
-}
-
-fn latest_user_message_has_office_file(snapshot: &Value) -> bool {
-    let Some(message) = latest_user_message(snapshot) else {
-        return false;
-    };
-    if message
-        .get("text")
-        .and_then(Value::as_str)
-        .is_some_and(text_mentions_office_file)
-        || message
-            .get("content")
-            .and_then(Value::as_str)
-            .is_some_and(text_mentions_office_file)
-    {
-        return true;
-    }
-    if message
-        .get("blocks")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|block| block.get("text").and_then(Value::as_str))
-        .any(text_mentions_office_file)
-    {
-        return true;
-    }
-    ["fileAttachments", "fileCitations"].into_iter().any(|key| {
-        message
-            .pointer(&format!("/metadata/{key}"))
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .any(|item| {
-                item.get("path")
-                    .and_then(Value::as_str)
-                    .is_some_and(is_office_edit_path)
-                    || item
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .is_some_and(is_office_edit_path)
-            })
-    })
-}
-
-fn tab_is_office_file(tab: &Value) -> bool {
-    ["title", "displayAddress", "filePath", "path"]
-        .into_iter()
-        .any(|field| {
-            tab.get(field)
-                .and_then(Value::as_str)
-                .is_some_and(is_office_edit_path)
-        })
-}
-
-fn workbench_shows_office_file(workbench: &Value) -> bool {
-    let Some(tabs) = workbench.get("tabs").and_then(Value::as_array) else {
-        return false;
-    };
-    let active_id = workbench.get("activeTabId").and_then(Value::as_str);
-    let focused = tabs
-        .iter()
-        .filter(|tab| tab.get("focusedPane").and_then(Value::as_bool) == Some(true))
-        .collect::<Vec<_>>();
-    let current = if focused.is_empty() {
-        tabs.iter()
-            .filter(|tab| {
-                tab.get("active").and_then(Value::as_bool) == Some(true)
-                    || active_id.is_some_and(|id| {
-                        tab.get("tabId")
-                            .or_else(|| tab.get("id"))
-                            .and_then(Value::as_str)
-                            == Some(id)
-                    })
-            })
-            .collect::<Vec<_>>()
-    } else {
-        focused
-    };
-    current.into_iter().any(tab_is_office_file)
 }
 
 fn deferred_from_manifest(manifest: &ToolManifest) -> DeferredTool {
@@ -346,6 +197,26 @@ fn cached_builtin_deferred_tools() -> &'static Vec<DeferredTool> {
             .iter()
             .map(deferred_from_manifest)
             .collect::<Vec<_>>();
+        for schema in plan_model_tools()
+            .into_iter()
+            .chain(todo_model_tools())
+            .chain([session_read_message_model_tool()])
+        {
+            let name = schema["function"]["name"]
+                .as_str()
+                .expect("native tool name")
+                .to_owned();
+            tools.push(DeferredTool {
+                source_name: name.clone(),
+                name,
+                description: schema["function"]["description"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                manifest: None,
+                schema,
+            });
+        }
         dedupe_sort_deferred(&mut tools);
         tools
     })
@@ -440,11 +311,19 @@ fn catalog_entries(tools: &[DeferredTool]) -> Vec<CatalogEntry> {
 }
 
 fn tool_search_description(tools: &[DeferredTool], max_tokens: usize) -> String {
-    let entries = catalog_entries(tools);
-    let (listing, _) = build_catalog_listing(&entries, max_tokens, TOOL_SEARCH_TOOL_NAME);
+    let names = tools
+        .iter()
+        .map(|t| t.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let listing = if !names.is_empty() && names.len() <= max_tokens.saturating_mul(3) {
+        Some(names)
+    } else {
+        build_catalog_listing(&catalog_entries(tools), max_tokens, TOOL_SEARCH_TOOL_NAME).0
+    };
     match listing {
         Some(listing) => format!(
-            "{TOOL_SEARCH_PROMPT_HEAD} Deferred tools are listed below. {TOOL_SEARCH_PROMPT_TAIL}\n\n{listing}"
+            "{TOOL_SEARCH_PROMPT_HEAD} Search before planning, todos, design, history, advanced browser actions or integrations. Deferred tools: {TOOL_SEARCH_PROMPT_TAIL}\n\n{listing}"
         ),
         None => format!("{TOOL_SEARCH_PROMPT_HEAD}{TOOL_SEARCH_PROMPT_TAIL}"),
     }
@@ -460,10 +339,6 @@ pub(crate) fn tool_search_provider_tool(tools: &[DeferredTool], max_tokens: usiz
                 "query": {
                     "type": "string",
                     "description": "Query to find deferred tools. Use \"select:<tool_name>\" for direct selection, or keywords to search."
-                },
-                "refresh": {
-                    "type": "boolean",
-                    "description": "Refresh the host catalog only after a reported catalog failure or newly installed software; ordinary searches use the existing catalog."
                 },
                 "max_results": {
                     "type": "integer",
@@ -551,6 +426,7 @@ pub(crate) fn persist_discovered_snapshot(
     let names = discovered_tool_names(&session.snapshot);
     let encoded = json!(names);
     if session.snapshot.get(DISCOVERED_TOOL_NAMES_KEY) != Some(&encoded) {
+        session.snapshot["discoveryTurn"] = discovery_turn(&session.snapshot);
         session.snapshot[DISCOVERED_TOOL_NAMES_KEY] = encoded;
         session.dirty = true;
     }
@@ -565,7 +441,6 @@ pub(crate) fn assemble_provider_tools(
     let budget = listing_token_budget(context_window.unwrap_or(128_000) as u64);
     let mut tools = eager_model_tools_without_search();
     tools.push(tool_search_provider_tool(&deferred, budget));
-    tools.push(session_read_message_model_tool());
     let promoted = promotable_discovered_names(snapshot, &deferred);
     for name in &promoted {
         if BROWSER_FOLLOW_TOOLS.contains(&name.as_str()) {
@@ -594,26 +469,11 @@ pub(crate) fn assemble_provider_tools(
             }
         }
     }
-    if office_tools_active(snapshot) {
-        for name in OFFICE_TOOL_NAMES {
-            if tools
-                .iter()
-                .any(|tool| tool.pointer("/function/name").and_then(Value::as_str) == Some(*name))
-            {
-                continue;
-            }
-            if let Some(entry) = deferred.iter().find(|tool| tool.name == *name) {
-                tools.push(entry.schema.clone());
-            }
-        }
-    }
     tools
 }
 
 fn eager_model_tools_without_search() -> Vec<Value> {
     let mut tools = vec![clarification_ask_model_tool()];
-    tools.extend(plan_model_tools());
-    tools.extend(todo_model_tools());
     tools.push(agent_spawn_model_tool(None));
     tools.extend(codex_code_model_tools());
     if let Some(web_search) = eager_named_schema("web_search") {
@@ -622,14 +482,7 @@ fn eager_model_tools_without_search() -> Vec<Value> {
     if let Some(web_fetch) = eager_named_schema("web_fetch") {
         tools.push(web_fetch);
     }
-    for name in [
-        "design_reference",
-        "design_extract_reference",
-        "design_quality",
-        "browser_navigate",
-        "browser_read",
-        "browser_map",
-    ] {
+    for name in ["browser_navigate", "browser_read", "browser_map"] {
         if let Some(schema) = eager_named_schema(name) {
             tools.push(schema);
         }
@@ -692,9 +545,6 @@ pub(crate) fn execute_tool_search(
         .and_then(Value::as_u64)
         .unwrap_or(DEFAULT_SEARCH_LIMIT as u64)
         .clamp(1, MAX_SEARCH_LIMIT as u64) as usize;
-    if call.arguments.get("refresh").and_then(Value::as_bool) == Some(true) {
-        tool_fs::refresh_software_catalog(dispatcher);
-    }
     let root = match projects::session_root(session_id) {
         Ok(root) => root,
         Err(error) => return json!({ "error": error.to_string() }),
@@ -763,8 +613,6 @@ pub(crate) fn execute_tool_search(
         "query": query,
         "total_deferred_tools": deferred.len(),
     });
-    let (_, diagnostics) = tool_fs::software_catalog::software_catalog(dispatcher, false);
-    raw["catalogDiagnostics"] = json!(diagnostics);
     raw["toolSchemas"] = json!(tool_schemas);
     let content = if candidates.is_empty() && already_available.is_empty() {
         let mut sources = std::collections::BTreeMap::<&str, usize>::new();
@@ -807,16 +655,6 @@ pub(crate) fn execute_tool_search(
             parts.push(format!("Additional ranked candidates (not loaded): {}. Load only a needed candidate with select:<name>.", additional.join(", ")));
         }
         parts.join("\n")
-    };
-    let content = if diagnostics
-        .iter()
-        .any(|diagnostic| diagnostic["code"] == "dynamic_provider_failed")
-    {
-        format!(
-            "{content}\nSoftware catalog refresh failed; last successful definitions are retained. This is not proof a tool is absent. Retry ToolSearch with refresh=true if you need an updated catalog."
-        )
-    } else {
-        content
     };
     let content = if tool_schemas.is_empty() {
         content
@@ -924,11 +762,7 @@ mod tests {
             .find(|tool| tool["function"]["name"] == "browser_scroll")
             .unwrap();
         assert!(schema.get("defer_loading").is_none());
-        for name in [
-            "invented_tool",
-            "software__removed__action",
-            TOOL_SEARCH_TOOL_NAME,
-        ] {
+        for name in ["invented_tool", TOOL_SEARCH_TOOL_NAME] {
             assert_eq!(
                 schema_not_sent_if_needed(name, &[], None).unwrap()["error"]["code"],
                 "tool_schema_not_sent"
@@ -1167,10 +1001,10 @@ mod tests {
         assert!(names.contains(&TOOL_SEARCH_TOOL_NAME));
         assert!(names.contains(&"web_search"));
         assert!(names.contains(&"web_fetch"));
-        assert!(names.contains(&"design_reference"));
+        assert!(!names.contains(&"design_reference"));
         assert!(names.contains(&"browser_read"));
         assert!(names.contains(&"browser_navigate"));
-        assert!(names.contains(&"todo_update"));
+        assert!(!names.contains(&"todo_update"));
         assert!(!names.contains(&"tool_fs_run"));
     }
 
@@ -1202,32 +1036,52 @@ mod tests {
         assert!(names.contains(&"browser_act"));
         assert!(names.contains(&"browser_press"));
         assert!(names.contains(&"browser_wait"));
-        // A persisted session from before uploads existed must gain the new
-        // browser action without another map/search or a new conversation.
-        let upload = tools
-            .iter()
-            .find(|tool| {
-                tool.pointer("/function/name").and_then(Value::as_str) == Some("browser_upload")
-            })
-            .expect("upload schema in an old browser session");
-        assert!(upload.get("defer_loading").is_none());
-        assert!(
-            upload
-                .pointer("/function/parameters/properties/files")
-                .is_some()
-        );
-        assert!(names.contains(&"browser_see"));
-        assert!(names.contains(&"browser_vact"));
-        for name in ["browser_see", "browser_vact"] {
-            let tool = tools
-                .iter()
-                .find(|tool| tool.pointer("/function/name").and_then(Value::as_str) == Some(name))
-                .unwrap();
-            assert!(tool.get("defer_loading").is_none());
-            assert!(tool.pointer("/function/parameters/properties").is_some());
-        }
+        assert!(!names.contains(&"browser_upload"));
     }
 
+    #[test]
+    fn deferred_native_roundtrip() {
+        let mut snapshot = json!({"messages":[{"role":"user","id":"a"}],"discoveryTurn":"a"});
+        for name in [
+            "plan_begin",
+            "plan_write",
+            "plan_finalize",
+            "plan_revise",
+            "todo_write",
+            "todo_update",
+            "todo_finish",
+            "design_reference",
+            "design_quality",
+            "design_extract_reference",
+            "lyra_session_read_message",
+            "browser_upload",
+            "browser_see",
+            "browser_vact",
+        ] {
+            let session = SearchSession::new();
+            let found = execute_tool_search(
+                &session.0,
+                "no-turn",
+                None,
+                &ModelToolCall {
+                    id: "exact".into(),
+                    name: TOOL_SEARCH_TOOL_NAME.into(),
+                    arguments: json!({"query":format!("select:{name}")}),
+                },
+                "2026-09-27T10:25:00Z",
+            );
+            assert_eq!(found["raw"]["matches"], json!([name]));
+            snapshot["discoveredToolNames"] = found["raw"]["matches"].clone();
+            assert!(
+                request_contains_tool(&assemble_provider_tools(&snapshot, None, None), name),
+                "{name}"
+            );
+        }
+        snapshot["messages"] = json!([{"role":"user","id":"a"},{"role":"user","id":"b"}]);
+        assert!(discovered_tool_names(&snapshot).is_empty());
+    }
+
+    #[test]
     fn assemble_promotes_discovered_tools() {
         let tools = assemble_provider_tools(
             &json!({ "discoveredToolNames": ["web_search"] }),
@@ -1301,174 +1155,5 @@ mod tests {
             .collect();
         assert!(names.contains(&"web_search"));
         assert!(!names.contains(&"mcp__missing__tool"));
-    }
-
-    fn office_dispatcher() -> Arc<HostCapabilityDispatcher> {
-        Arc::new(|method, _payload| {
-            assert_eq!(method, "software.listCapabilities");
-            Ok(serde_json::to_string(&json!({
-                "software": [{
-                    "id": "office",
-                    "title": "Office",
-                    "actions": [{
-                        "id": "read",
-                        "title": "Read office document",
-                        "description": "Read a docx, xlsx, or pptx.",
-                        "risk": "read",
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": { "path": { "type": "string" } },
-                            "required": ["path"]
-                        }
-                    }, {
-                        "id": "apply",
-                        "title": "Apply office edits",
-                        "description": "Patch docx, xlsx, or pptx, including background and theme.",
-                        "risk": "write",
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": {
-                                "path": { "type": "string" },
-                                "ops": { "type": "array" }
-                            },
-                            "required": ["path", "ops"]
-                        }
-                    }]
-                }]
-            }))
-            .expect("office capabilities"))
-        })
-    }
-
-    fn provider_tool_names(
-        snapshot: &Value,
-        dispatcher: &Arc<HostCapabilityDispatcher>,
-    ) -> Vec<String> {
-        assemble_provider_tools(snapshot, Some(dispatcher), Some(128_000))
-            .iter()
-            .filter_map(|tool| {
-                tool.pointer("/function/name")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
-            .collect()
-    }
-
-    #[test]
-    fn office_file_in_the_latest_message_loads_office_schemas() {
-        let dispatcher = office_dispatcher();
-        let attached = json!({
-            "messages": [{
-                "role": "user",
-                "text": "改成黑底⟦file:file-1⟧",
-                "metadata": {
-                    "fileAttachments": [{
-                        "id": "file-1",
-                        "path": "/tmp/答辩.pptx",
-                        "name": "答辩.pptx"
-                    }]
-                }
-            }]
-        });
-        let names = provider_tool_names(&attached, &dispatcher);
-        assert!(names.contains(&"software__office__read".to_string()));
-        assert!(names.contains(&"software__office__apply".to_string()));
-
-        let path_in_text = json!({
-            "messages": [{ "role": "user", "text": "改 /tmp/notes.docx 的标题" }]
-        });
-        let names = provider_tool_names(&path_in_text, &dispatcher);
-        assert!(names.contains(&"software__office__apply".to_string()));
-
-        let pdf = json!({
-            "messages": [{
-                "role": "user",
-                "text": "看看这个",
-                "metadata": { "fileAttachments": [{ "path": "/tmp/slides.pdf", "name": "slides.pdf" }] }
-            }]
-        });
-        let names = provider_tool_names(&pdf, &dispatcher);
-        assert!(!names.contains(&"software__office__apply".to_string()));
-
-        let word_only = json!({
-            "messages": [{ "role": "user", "text": "pptx 和 docx 有什么区别" }]
-        });
-        let names = provider_tool_names(&word_only, &dispatcher);
-        assert!(!names.contains(&"software__office__read".to_string()));
-    }
-
-    #[test]
-    fn office_schemas_follow_the_latest_message_not_an_older_one() {
-        let dispatcher = office_dispatcher();
-        let snapshot = json!({
-            "messages": [
-                {
-                    "role": "user",
-                    "metadata": { "fileAttachments": [{ "path": "/tmp/old.xlsx" }] }
-                },
-                { "role": "assistant", "text": "done" },
-                { "role": "user", "text": "修一下这个 rust 测试" }
-            ]
-        });
-        let names = provider_tool_names(&snapshot, &dispatcher);
-        assert!(!names.contains(&"software__office__read".to_string()));
-        assert!(!names.contains(&"software__office__apply".to_string()));
-    }
-
-    #[test]
-    fn open_office_tab_loads_schemas_until_the_flag_clears() {
-        let dispatcher = office_dispatcher();
-        let open = json!({
-            "messages": [{ "role": "user", "text": "把背景改成黑色" }],
-            "ephemeralOfficeTools": true
-        });
-        let tools = assemble_provider_tools(&open, Some(&dispatcher), Some(128_000));
-        let apply = tools
-            .iter()
-            .find(|tool| {
-                tool.pointer("/function/name").and_then(Value::as_str)
-                    == Some("software__office__apply")
-            })
-            .expect("apply schema");
-        assert!(apply.get("defer_loading").is_none());
-        assert!(
-            apply
-                .pointer("/function/parameters/properties/ops")
-                .is_some()
-        );
-
-        let closed = json!({
-            "messages": [{ "role": "user", "text": "把背景改成黑色" }],
-            "ephemeralOfficeTools": false
-        });
-        let names = provider_tool_names(&closed, &dispatcher);
-        assert!(!names.contains(&"software__office__apply".to_string()));
-
-        assert!(office_turn_signal(
-            &json!({ "messages": [{ "role": "user", "text": "改一下" }] }),
-            Some(&json!({
-                "activeTabId": "tab-1",
-                "tabs": [
-                    { "tabId": "tab-1", "active": true, "title": "答辩.pptx" },
-                    { "tabId": "tab-2", "active": false, "title": "main.rs" }
-                ]
-            }))
-        ));
-        assert!(!office_turn_signal(
-            &json!({ "messages": [{ "role": "user", "text": "改一下" }] }),
-            Some(&json!({
-                "activeTabId": "tab-2",
-                "tabs": [
-                    { "tabId": "tab-1", "active": false, "title": "答辩.pptx" },
-                    { "tabId": "tab-2", "active": true, "focusedPane": true, "title": "main.rs" }
-                ]
-            }))
-        ));
-        assert!(!office_turn_signal(
-            &json!({ "messages": [{ "role": "user", "text": "看看" }] }),
-            Some(&json!({
-                "tabs": [{ "active": true, "title": "手册.pdf" }]
-            }))
-        ));
     }
 }

@@ -39,6 +39,7 @@ rmcp = { workspace = true, features = ["auth", "client", "transport-child-proces
 rmcp-reqwest = { package = "reqwest", version = "0.13.2", default-features = false }
 bytes.workspace = true
 regex.workspace = true
+notify.workspace = true
 rusqlite.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

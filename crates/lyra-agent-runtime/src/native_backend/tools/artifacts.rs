@@ -131,7 +131,7 @@ pub(crate) fn attach_lumen_screenshot_artifact(
     action: &str,
     value: &mut Value,
 ) {
-    if display_name != "lyra_lumen" || !matches!(action, "see" | "vact") {
+    if !matches!((display_name,action),("lyra_lumen","see"|"vact")|("lyra_computer","see")) {
         return;
     }
     if let Some(path) = value
@@ -172,7 +172,7 @@ pub(crate) fn attach_lumen_screenshot_artifact(
     let Some(artifact_ref) = write_tool_artifact_bytes_with_kind(
         session_id,
         turn_id,
-        &format!("{tool_call_id}-browser-screenshot"),
+        &format!("{tool_call_id}-{}-screenshot",if display_name=="lyra_computer" {"computer"} else {"browser"}),
         ToolArtifactKind::BrowserScreenshot,
         extension,
         &media_type,

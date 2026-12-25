@@ -565,8 +565,7 @@ mod tests {
     fn real_engine_progress_ignores_sparse_file_length() {
         use std::io::Write;
         use std::net::TcpListener;
-        let binary = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../apps/desktop/resources/aria2/linux-x64/bin/aria2c");
+        let binary = std::env::var_os("LYRA_TEST_ARIA2").map(std::path::PathBuf::from).unwrap_or_default();
         if !binary.is_file() {
             return;
         }

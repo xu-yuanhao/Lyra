@@ -21,7 +21,6 @@ mod recovering_mutex;
 pub mod recovery_service;
 pub mod retention_policy;
 pub mod session_service;
-pub mod software_service;
 pub mod todo_service;
 pub mod tool_activity_service;
 pub mod turn_runner;
@@ -141,7 +140,6 @@ pub struct AgentRuntimeServices {
     pub clarification: clarification_service::ClarificationService,
     pub todo: todo_service::TodoService,
     pub browser: browser_service::BrowserService,
-    pub software: software_service::SoftwareService,
     pub follow: follow_service::FollowService,
     pub recovery: recovery_service::RecoveryService,
     pub archive: archive_service::ArchiveService,
@@ -179,7 +177,6 @@ impl AgentRuntimeServices {
             clarification: clarification_service::ClarificationService::new(backend.clone()),
             todo: todo_service::TodoService::default(),
             browser: browser_service::BrowserService::default(),
-            software: software_service::SoftwareService::new(backend.clone()),
             follow: follow_service::FollowService::default(),
             recovery: recovery_service::RecoveryService::new(backend.clone()),
             archive: archive_service::ArchiveService::new(backend.clone()),
@@ -192,7 +189,7 @@ impl AgentRuntimeServices {
         self.event_bus.attach_runtime_events();
     }
 
-    pub fn service_names(&self) -> [&'static str; 16] {
+    pub fn service_names(&self) -> [&'static str; 15] {
         [
             session_service::SessionService::NAME,
             turn_runner::TurnRunner::NAME,
@@ -206,7 +203,6 @@ impl AgentRuntimeServices {
             clarification_service::ClarificationService::NAME,
             todo_service::TodoService::NAME,
             browser_service::BrowserService::NAME,
-            software_service::SoftwareService::NAME,
             follow_service::FollowService::NAME,
             recovery_service::RecoveryService::NAME,
             archive_service::ArchiveService::NAME,
@@ -218,6 +214,10 @@ impl AgentRuntimeServices {
             "agent.session.create" => self.session.create_from_payload(payload),
             "agent.session.read" => self.session.read_from_payload(payload),
             "agent.session.list" => self.session.list_from_payload(payload),
+            "agent.session.flush" => {
+                native_backend::flush_state()?;
+                Ok(Value::Null)
+            }
             "agent.session.save" => self.session.save(payload),
             "agent.session.unsave" => self.session.unsave(payload),
             "agent.session.rename" => self.session.rename_from_payload(payload),
@@ -251,7 +251,8 @@ impl AgentRuntimeServices {
             "agent.memory.snapshot" => self.memory.snapshot_from_payload(payload),
             "agent.memory.audit" => self.memory.audit(payload),
             "agent.memory.recover.run" => self.memory.recover(payload),
-            "agent.memory.longterm.create"
+            "agent.memory.browse"
+            | "agent.memory.longterm.create"
             | "agent.memory.longterm.search"
             | "agent.memory.longterm.update"
             | "agent.memory.longterm.forget"
@@ -273,6 +274,7 @@ impl AgentRuntimeServices {
             "agent.memory.exportAudit" => self.memory.export_audit(payload),
             "agent.memory.exportLayerProjections" => self.memory.export_layer_projections(payload),
             "agent.skills.list"
+            | "agent.skills.edit"
             | "agent.skills.inspect"
             | "agent.skills.activate"
             | "agent.skills.deactivate"
@@ -282,6 +284,7 @@ impl AgentRuntimeServices {
             | "agent.skills.uninstall"
             | "agent.skills.refreshStore"
             | "agent.skills.updateStoreConfig"
+            | "agent.mcp.test"
             | "agent.mcp.list"
             | "agent.mcp.setEnabled"
             | "agent.mcp.upsert"
@@ -294,6 +297,9 @@ impl AgentRuntimeServices {
             | "agent.mcp.executeTool"
             | "agent.import.listSources"
             | "agent.import.getPreferences"
+            | "agent.import.scopedReviewStatus"
+            | "agent.import.previewScoped"
+            | "agent.import.commitSelected"
             | "agent.import.setPreferences"
             | "agent.import.detect"
             | "agent.import.sync"
@@ -302,16 +308,21 @@ impl AgentRuntimeServices {
             "agent.models.updateCapabilities" => self.backend.call(method, payload),
             "agent.rollback.preview" => self.backend.call(method, payload),
             "agent.message.resolve" => self.backend.call(method, payload),
-            "agent.rollback.restore" => self.backend.call(method, payload),
+            "agent.rollback.restore" | "agent.rollback.restoreConversation" => {
+                self.backend.call(method, payload)
+            }
+            "agent.git.log" => call_json(git_runtime::git_log_json, payload),
+            "agent.git.show" => call_json(git_runtime::git_show_json, payload),
             "agent.git.status" => call_json(git_runtime::git_status_json, payload),
             "agent.git.diff" => call_json(git_runtime::git_diff_json, payload),
             "agent.git.stage" => call_json(git_runtime::git_stage_json, payload),
             "agent.git.unstage" => call_json(git_runtime::git_unstage_json, payload),
             "agent.git.discard" => call_json(git_runtime::git_discard_json, payload),
             "agent.permission.respond" => self.permission.respond_from_payload(payload),
-            "agent.permissionPolicy.read" | "agent.permissionPolicy.setMode" => {
-                self.backend.call(method, payload)
-            }
+            "agent.permissionPolicy.read"
+            | "agent.permissionPolicy.setMode"
+            | "agent.permissionPolicy.inspect"
+            | "agent.permissionPolicy.restrictToApproval" => self.backend.call(method, payload),
             "agent.elevation.validate"
             | "agent.elevation.setSecret"
             | "agent.elevation.clear"
@@ -574,11 +585,10 @@ mod tests {
     #[test]
     fn runtime_declares_expected_services() {
         let names = AgentRuntimeServices::default().service_names();
-        assert_eq!(names.len(), 16);
+        assert_eq!(names.len(), 15);
         assert!(names.contains(&"session_service"));
         assert!(names.contains(&"turn_runner"));
         assert!(names.contains(&"event_mapper"));
-        assert!(names.contains(&"software_service"));
     }
 
     #[test]
@@ -618,6 +628,11 @@ mod tests {
             "agent.models.updateCapabilities",
             "agent.import.listSources",
             "agent.import.getPreferences",
+            "agent.import.scopedReviewStatus",
+            "agent.import.previewScoped",
+            "agent.import.commitSelected",
+            "agent.permissionPolicy.inspect",
+            "agent.permissionPolicy.restrictToApproval",
             "agent.import.setPreferences",
             "agent.import.detect",
             "agent.import.sync",

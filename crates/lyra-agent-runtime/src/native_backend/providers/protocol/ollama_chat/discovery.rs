@@ -14,6 +14,7 @@ use super::{TAGS_ENDPOINT_PATH, apply_headers};
 pub(crate) fn discover_models(
     client: &Client,
     provider: &NativeProviderProfile,
+    include_details: bool,
 ) -> AgentRuntimeResult<Vec<NativeProviderModel>> {
     let url = transport::http::endpoint_url(provider, TAGS_ENDPOINT_PATH)?;
     let response = apply_headers(client.get(url), provider)?
@@ -30,6 +31,10 @@ pub(crate) fn discover_models(
     }
     let route = registry::require_route(&provider.route_id).ok();
     let mut models = parse_tag_models(&body, route.as_ref());
+    // Loading a picker must not fan out one request per installed model.
+    if !include_details {
+        return Ok(models);
+    }
     let show_url = transport::http::endpoint_url(provider, "api/show")?;
     for model in &mut models {
         let request = apply_headers(client.post(&show_url), provider)?;
@@ -48,6 +53,84 @@ pub(crate) fn discover_models(
         apply_show_capabilities(model, &details);
     }
     Ok(models)
+}
+
+// Only query the selected local model. Never fan out show requests at list time.
+pub(crate) fn ensure_local_capabilities(provider: &NativeProviderProfile, id: &str) -> Option<()> {
+    use crate::native_backend::{CapabilitySupport, network, state};
+    if provider.route_id != "ollama" {
+        return None;
+    }
+    let endpoint = transport::http::endpoint_url(provider, "api/show").ok()?;
+    let url = reqwest::Url::parse(&endpoint).ok()?;
+    if !matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")) {
+        return None;
+    }
+    let key = model_capabilities::INPUT_IMAGE;
+    {
+        let state = state().lock().ok()?;
+        if state
+            .model_capabilities
+            .get(&provider.id)
+            .and_then(|records| records.get(id))
+            .is_some_and(|record| {
+                record
+                    .evidence
+                    .get(key)
+                    .is_some_and(|e| e.source == "ollama_show")
+            })
+        {
+            return Some(());
+        }
+    }
+    let client = network::provider_http_client_builder(false)
+        .timeout(std::time::Duration::from_secs(2))
+        .build()
+        .ok()?;
+    let response = super::apply_headers(client.post(url), provider)
+        .ok()?
+        .json(&serde_json::json!({"model":id}))
+        .send()
+        .ok()?
+        .error_for_status()
+        .ok()?;
+    let body: Value = response.json().ok()?;
+    body["capabilities"].as_array()?;
+    let mut state = state().lock().ok()?;
+    let current = state.config.providers.get_mut(&provider.id)?;
+    if current.route_id != provider.route_id || current.base_url != provider.base_url {
+        return None;
+    }
+    let model = current.models.iter_mut().find(|m| m.id == id)?;
+    apply_show_capabilities(model, &body);
+    let mut info = model_capabilities::record_from_discovered_model(model, "ollama_show", None);
+    info.detected.insert(
+        key.into(),
+        if model.supports_image_input {
+            CapabilitySupport::Supported
+        } else {
+            CapabilitySupport::Unsupported
+        },
+    );
+    info.detected.insert(
+        model_capabilities::FEATURE_TOOL_CALLING.into(),
+        if model.supports_tool_calling {
+            CapabilitySupport::Supported
+        } else {
+            CapabilitySupport::Unsupported
+        },
+    );
+    let record = state
+        .model_capabilities
+        .entry(provider.id.clone())
+        .or_default()
+        .entry(id.into())
+        .or_default();
+    record.detected.extend(info.detected);
+    record.evidence.extend(info.evidence);
+    record.evidence.entry(key.into()).or_default().source = "ollama_show".into();
+    record.recompute_runtime_conflict();
+    Some(())
 }
 
 fn apply_show_capabilities(model: &mut NativeProviderModel, body: &Value) {

@@ -172,23 +172,6 @@ pub(crate) fn build_runtime_context(
         .get("workbench")
         .cloned()
         .unwrap_or_else(|| json!({"hostCapabilityAvailable": false}));
-    let mut software = host
-        .get("software")
-        .cloned()
-        .unwrap_or_else(|| json!({"hostCapabilityAvailable": false, "software": []}));
-    // Prompt metadata uses the same catalog, without a second schema copy.
-    if let Some(entries) = software.get_mut("software").and_then(Value::as_array_mut) {
-        for entry in entries {
-            if let Some(actions) = entry.get_mut("actions").and_then(Value::as_array_mut) {
-                for action in actions {
-                    if let Some(object) = action.as_object_mut() {
-                        object.remove("inputSchema");
-                        object.remove("outputSchema");
-                    }
-                }
-            }
-        }
-    }
     let memory = memory_records
         .iter()
         .rev()
@@ -221,7 +204,6 @@ pub(crate) fn build_runtime_context(
             "isolatedAuthState": "isolated pages use a separate profile unless a tool explicitly requests authState=borrowLiveLogin and the user grants permission",
             "modeEvidence": "Lumen results include browserMode with targetMode, visibleFollow, authState, reason, and profilePartition"
         },
-        "software": software,
         "memory": memory,
         "tools": if capabilities.supports_tool_calling { model_tool_names() } else { Vec::new() },
         "interactionContract": interaction_contract_runtime_context(),
@@ -279,7 +261,6 @@ pub(crate) fn infer_tool_filesystem_scene(
         terminal_active: workbench_terminal_active(workbench),
         browser_active: workbench_browser_active(workbench),
         editor_active: false,
-        software_active: false,
         active_skills: active_skills.iter().cloned().collect(),
         ..lyra_tool_fs_core::ToolSceneSignals::default()
     };
@@ -742,8 +723,22 @@ pub(crate) fn codex_code_model_tools() -> Vec<Value> {
             }),
         ),
         function_tool(
+            "terminal_list",
+            "List private and visible workspace terminals, ownership and available shell profiles. Use exact sessionId for input or splitting.",
+            json!({"type":"object","properties":{}}),
+        ),
+        function_tool(
+            "terminal_read",
+            "Read a terminal by sessionId. Supply the previous cursor to get only new output. Use waitMs up to 5000 for pending output.",
+            json!({"type":"object","properties":{
+                "sessionId":{"type":"string"},
+                "cursor":{"type":"string"},
+                "waitMs":{"type":"integer","minimum":0,"maximum":5000}
+            },"required":["sessionId"]}),
+        ),
+        function_tool(
             tools::WRITE_STDIN_MODEL_TOOL,
-            "Write characters to a terminal session. Omit sessionId to reuse this task's private terminal or create one if missing. To create another, omit sessionId and set createNew=true. Use only sessionId values returned by terminal results, never placeholders. Start long-running processes (dev servers, watchers) here. One-shot commands that exit must use exec_command.",
+            "When the user asks to open or create a terminal, use this tool with target=ui, createNew=true and empty chars for an empty visible workspace terminal. Run requested terminal commands there with appendNewline=true. For your own background work use target=private. Reuse exact sessionId for follow-up input. User-owned panes are read-only. Use exec_command for ordinary one-shot commands.",
             json!({
                 "type": "object",
                 "properties": {
@@ -751,9 +746,23 @@ pub(crate) fn codex_code_model_tools() -> Vec<Value> {
                         "type": "string",
                         "description": "Existing ID returned by a terminal result. Omit to reuse/create this task's terminal; never invent an ID."
                     },
+                    "target": {"type":"string","enum":["ui","private"],"description":"ui for user-requested terminals, private for internal background tasks."},
+                    "title": {"type":"string","description":"Optional workspace terminal group name."},
+                    "cwd": {"type":"string","description":"Initial directory, absolute or relative to the current project."},
+                    "shellProfile": {"type":"string","description":"Installed shell profile ID from terminal_list. Omit for default."},
+                    "splitFromSessionId": {"type":"string","description":"Existing visible pane sessionId to split. Omit sessionId when splitting."},
+                    "splitDirection": {"type":"string","enum":["horizontal","vertical"],"description":"horizontal for side by side, vertical for stacked."},
+                    "backgroundCommand": {
+                        "type":"boolean",
+                        "description":"Start chars as a standalone background command in a new private PTY. No sessionId. On exit Lyra notifies this chat. For interactive shells omit this and use appendNewline=true to submit."
+                    },
+                    "close": {
+                        "type":"boolean",
+                        "description":"Close this chat's own terminal by sessionId with empty chars. To interrupt without closing send Ctrl+C instead."
+                    },
                     "createNew": {
                         "type": "boolean",
-                        "description": "Create a new private terminal instead of reusing the current one. Omit sessionId when true."
+                        "description": "Create a new terminal. Defaults to visible unless target=private or backgroundCommand=true. Omit sessionId."
                     },
                     "chars": {
                         "type": "string",
@@ -933,6 +942,7 @@ pub(crate) fn model_tool_names() -> Vec<String> {
     names.push(tools::GLOB_MODEL_TOOL.to_string());
     names.push(tools::GREP_MODEL_TOOL.to_string());
     names.push(tools::EXEC_COMMAND_MODEL_TOOL.to_string());
+    names.extend(["terminal_list".to_string(), "terminal_read".to_string()]);
     names.push(tools::WRITE_STDIN_MODEL_TOOL.to_string());
     names.push(tools::EDIT_FILE_MODEL_TOOL.to_string());
     names.push(tools::WRITE_FILE_MODEL_TOOL.to_string());

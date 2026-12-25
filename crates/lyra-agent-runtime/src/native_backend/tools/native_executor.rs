@@ -1161,7 +1161,7 @@ fn run_native_tool_sync(
             dispatcher,
             cancellation,
         ),
-        "web_search" => tool_web_search(input),
+        "web_search" => tool_web_search_for_turn(session_id, turn_id, input),
         "web_research" => tool_web_research(session_id, turn_id, input),
         "web_map" => tool_web_map(input),
         "web_batch" => tool_web_batch(

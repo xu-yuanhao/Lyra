@@ -308,7 +308,7 @@ fn load_session_list_summary(root: &Path, session_id: &str) -> AgentRuntimeResul
     let meta = match conn.query_row(
         "SELECT title, session_kind, working_dir, turn_status,
                 created_at_iso, updated_at_iso, saved, save_label,
-                archived, custom_title, short_name
+                archived, custom_title, short_name, working_dir_is_home
          FROM session_meta WHERE session_id = ?1",
         params![session_id],
         |row| {
@@ -324,6 +324,7 @@ fn load_session_list_summary(root: &Path, session_id: &str) -> AgentRuntimeResul
                 row.get::<_, i64>(8)? != 0,
                 row.get::<_, Option<String>>(9)?,
                 row.get::<_, Option<String>>(10)?,
+                row.get::<_, i64>(11)? != 0,
             ))
         },
     ) {
@@ -343,6 +344,7 @@ fn load_session_list_summary(root: &Path, session_id: &str) -> AgentRuntimeResul
         archived,
         custom_title,
         short_name,
+        working_dir_is_home,
     ) = meta;
     if session_kind == SUBAGENT_SESSION_KIND || turn_status == "deleted" {
         return Ok(None);
@@ -394,6 +396,7 @@ fn load_session_list_summary(root: &Path, session_id: &str) -> AgentRuntimeResul
         "saveLabel": save_label,
         "archived": archived,
         "workingDir": working_dir,
+        "workingDirIsHome": working_dir_is_home,
         "inlineImages": records.inline_images,
         "fileAttachments": records.file_attachments,
         "pageCitations": records.page_citations,

@@ -201,7 +201,15 @@ pub(crate) fn tool_todo_write(session_id: &str, turn_id: &str, input: &Value) ->
         );
     }
     Ok(NativeToolSuccess {
-        content: format!("Updated {} todos.", todos.len()),
+        content: format!(
+            "Updated {} todos. Use these IDs with todo_update before finishing: {}",
+            todos.len(),
+            todos
+                .iter()
+                .map(|item| item["id"].as_str().unwrap_or_default())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
         raw: json!({ "todos": todos, "projectTodo": project_todo }),
         recommended_next_action: Some(
             "Continue executing the next pending todo or mark completed items when done."
@@ -357,29 +365,19 @@ pub(crate) fn tool_todo_finish(session_id: &str, turn_id: &str, input: &Value) -
         .cloned()
         .unwrap_or_default();
     update_project_todo(session_id, turn_id, |todos, project_todo| {
-        // codex's update_goal(Complete) does NOT hard-require all sub-items
-        // terminal. Auto-skip leftover non-terminal todos instead of blocking,
-        // so the model can close a goal when remaining items are no longer
-        // relevant or were handled implicitly.
-        if status == "completed" {
-            for todo in todos.iter_mut() {
-                let is_terminal = matches!(
-                    todo.get("status").and_then(Value::as_str),
-                    Some("completed" | "failed" | "skipped" | "cancelled")
-                );
-                if !is_terminal {
-                    if let Some(object) = todo.as_object_mut() {
-                        object.insert("status".to_string(), Value::String("skipped".to_string()));
-                        object.insert(
-                            "failureReason".to_string(),
-                            Value::String(
-                                "Auto-skipped when the Goal was marked completed via todo_finish."
-                                    .to_string(),
-                            ),
-                        );
-                    }
-                }
-            }
+        if status == "completed"
+            && todos.iter().any(|item| {
+                !matches!(
+                    item["status"].as_str(),
+                    Some("completed" | "skipped" | "cancelled")
+                )
+            })
+        {
+            return Err(NativeToolFailure::new(
+                "todo_unresolved",
+                "Unresolved or failed items remain.",
+                "Use todo_update with real outcomes and failureReason for skipped/failed items. Finish failed if work failed.",
+            ));
         }
         project_todo["designFindingDispositions"] =
             Value::Array(design_finding_dispositions.clone());
@@ -421,11 +419,15 @@ fn update_project_todo(
                 "Retry in an active session.",
             )
         })?;
+        // A session checklist can exist without an approved project plan.
+        let standalone = !session.snapshot["projectTodo"].is_object();
         let mut project_todo = session
             .snapshot
             .get("projectTodo")
             .filter(|value| value.is_object())
             .cloned()
+            .or_else(|| session.snapshot["todos"].as_array().filter(|items| !items.is_empty())
+                .map(|items| json!({"todos":items})))
             .ok_or_else(|| {
                 NativeToolFailure::new(
                     "todo_list_not_started",
@@ -446,14 +448,23 @@ fn update_project_todo(
             project_todo["summary"] = Value::String(summary);
         }
         session.snapshot["todos"] = Value::Array(todos.clone());
-        session.snapshot["projectTodo"] = project_todo.clone();
+        if standalone {
+            if session.snapshot.pointer("/plan/todos").is_some() {
+                session.snapshot["plan"]["todos"] = Value::Array(todos.clone());
+            }
+            project_todo = Value::Null;
+        } else {
+            session.snapshot["projectTodo"] = project_todo.clone();
+        }
         let scope = plan_scope_from_session(session);
         if let Some(plan) = session.snapshot.get("plan") {
             persist_plan_snapshot(&root, &host_id, &scope, plan)
                 .map_err(native_failure_from_runtime)?;
         }
-        persist_project_todo_snapshot(&root, &scope, &project_todo)
-            .map_err(native_failure_from_runtime)?;
+        if !standalone {
+            persist_project_todo_snapshot(&root, &scope, &project_todo)
+                .map_err(native_failure_from_runtime)?;
+        }
         touch_session(session);
         let callback = event_callback();
         state.save_state().map_err(|error| {
@@ -474,17 +485,19 @@ fn update_project_todo(
             "todos": todos,
         }),
     );
-    emit_with_callback(
-        &callback,
-        json!({
-            "kind": "projectTodoUpdated",
-            "sessionId": host_id,
-            "turnId": turn_id,
-            "todo": project_todo,
-        }),
-    );
+    if !project_todo.is_null() {
+        emit_with_callback(
+            &callback,
+            json!({
+                "kind": "projectTodoUpdated",
+                "sessionId": host_id,
+                "turnId": turn_id,
+                "todo": project_todo,
+            }),
+        );
+    }
     Ok(NativeToolSuccess {
-        content: "Updated project todo state.".to_string(),
+        content: "Updated todo state.".to_string(),
         raw: json!({ "todos": todos, "projectTodo": project_todo }),
         recommended_next_action: Some("Continue executing the approved todo list.".to_string()),
     })

@@ -166,13 +166,11 @@ fn write_bytes_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
         temp_file.sync_all()?;
         drop(temp_file);
 
-        #[cfg(windows)]
-        {
-            if path.exists() {
-                fs::remove_file(path)?;
-            }
+        // Replace in a single rename. Unlinking first creates a missing-file
+        // window and loses the original if the replacement fails.
+        if let Ok(metadata) = fs::metadata(path) {
+            fs::set_permissions(&temp_path, metadata.permissions())?;
         }
-
         fs::rename(&temp_path, path)?;
         sync_parent_directory(path)?;
         Ok(())
@@ -452,6 +450,24 @@ mod tests {
         assert_eq!(result.kind.as_deref(), Some("revision-conflict"));
         assert_eq!(fs::read_to_string(&path).unwrap(), "first");
 
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn replacing_text_keeps_the_path_readable() {
+        let path = temp_file("replace.txt", b"one");
+        std::thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                for _ in 0..500 {
+                    let bytes = fs::read(&path).unwrap();
+                    assert!(bytes == b"one" || bytes == b"two");
+                }
+            });
+            for bytes in [b"two", b"one"].into_iter().cycle().take(20) {
+                write_bytes_atomically(&path, bytes).unwrap();
+            }
+            reader.join().unwrap();
+        });
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

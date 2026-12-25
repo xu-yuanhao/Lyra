@@ -1098,11 +1098,17 @@ fn todo_write_during_plan_draft_updates_session_todos_without_project_todo() {
         }),
     )
     .expect("session todos can be written while the plan is still a draft");
+    let premature = tool_todo_finish(&session_id, &turn_id, &json!({"status":"completed","summary":"done"})).expect_err("unresolved checklist");
+    assert_eq!(premature.code, "todo_unresolved");
+    tool_todo_update(&session_id, &turn_id, &json!({"id":"new","status":"completed"})).expect("standalone update");
+    tool_todo_finish(&session_id, &turn_id, &json!({"status":"completed","summary":"done"})).expect("standalone finish");
 
     let state = state().lock().expect("state lock");
     let session = state.sessions.get(&session_id).expect("session");
     assert_eq!(session.snapshot["todos"][0]["id"], "new");
     assert_eq!(session.snapshot["plan"]["todos"][0]["id"], "new");
+    assert_eq!(session.snapshot["todos"][0]["status"], "completed");
+    assert_eq!(session.snapshot["plan"]["todos"][0]["status"], "completed");
     assert!(session.snapshot["projectTodo"].is_null());
     assert_eq!(session.snapshot["plan"]["phase"], PLAN_PHASE_PLANNING);
 }
@@ -1302,12 +1308,7 @@ fn todo_update_and_finish_update_project_todo() {
             }),
         },
     );
-    assert_eq!(premature["raw"]["projectTodo"]["status"], "completed");
-    assert_eq!(premature["raw"]["todos"][1]["status"], "skipped");
-    assert_eq!(
-        premature["raw"]["todos"][1]["failureReason"],
-        "Auto-skipped when the Goal was marked completed via todo_finish."
-    );
+    assert!(premature.to_string().contains("todo_unresolved"));
 
     let ui_completed = execute_model_tool_with_runtime_sync(
         &session_id,
@@ -1507,6 +1508,26 @@ fn list_sessions_falls_back_to_disk_when_state_lock_is_busy() {
     );
 }
 
+#[test]
+fn session_list_projection_preserves_authoritative_home_flag() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let home_defaulted = new_session(None, None, "normal");
+    let project_bound = new_session(
+        None,
+        Some(temp.path().to_string_lossy().into_owned()),
+        "normal",
+    );
+    for (session, expected) in [(&home_defaulted, true), (&project_bound, false)] {
+        assert_eq!(session_summary(session)["workingDirIsHome"], expected);
+        save_session(temp.path(), session).expect("save session");
+    }
+    let rows = list_session_summaries_from_meta(temp.path());
+    assert_eq!(rows.len(), 2);
+    for (session, expected) in [(&home_defaulted, true), (&project_bound, false)] {
+        let row = rows.iter().find(|row| row["id"] == session.id).expect("summary");
+        assert_eq!(row["workingDirIsHome"], expected);
+    }
+}
 #[test]
 fn list_session_summaries_from_meta_hides_subagents() {
     let temp = tempfile::tempdir().expect("tempdir");

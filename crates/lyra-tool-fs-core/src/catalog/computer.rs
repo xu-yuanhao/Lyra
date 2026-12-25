@@ -89,7 +89,7 @@ pub(super) fn manifests() -> Vec<ToolManifest> {
             "computer",
             "list_apps",
             "List desktop applications",
-            "List running native desktop applications and their visible windows, including the foreground app. Does not include Lyra browser, terminal, or file-manager tabs.",
+            "List running native desktop applications and their visible windows, including the foreground app. Does not include host-managed resources.",
             Some("computer_list_apps"),
         ),
         super::s(
@@ -97,7 +97,7 @@ pub(super) fn manifests() -> Vec<ToolManifest> {
             "computer",
             "observe",
             "Observe desktop foreground state",
-            "Read the foreground native application, focused window, and focused accessibility control without mapping the full tree. Does not report Lyra workbench tabs as the desktop foreground.",
+            "Read the foreground native application, focused window, and focused accessibility control without mapping the full tree. Does not report connected host tabs as the desktop foreground.",
             Some("computer_observe"),
         ),
         super::s(
@@ -114,7 +114,7 @@ pub(super) fn manifests() -> Vec<ToolManifest> {
             "map",
             "Map computer accessibility tree",
             &format!(
-                "Read the focused native app's accessibility tree ({}) for semantic, non-visual control. Does not operate Lyra browser, terminal, or file-manager tabs.",
+                "Read the focused native app's accessibility tree ({}) for semantic, non-visual control. Does not operate host-managed resources.",
                 os.os_ref
             ),
             Some("computer_map"),
@@ -292,15 +292,15 @@ fn act_purpose() -> &'static str {
 pub(super) fn domain_summary() -> &'static str {
     #[cfg(target_os = "linux")]
     {
-        "Control native Linux desktop apps through AT-SPI (osRef atspi:): map, find, act, and verify semantically. Does not operate Lyra browser, terminal, or files tabs."
+        "Control native Linux desktop apps through AT-SPI (osRef atspi:): map, find, act, and verify semantically. Does not operate host-managed resources."
     }
     #[cfg(target_os = "macos")]
     {
-        "Control native macOS desktop apps through Accessibility (osRef osax:): map, find, act, and verify semantically. Does not operate Lyra browser, terminal, or files tabs."
+        "Control native macOS desktop apps through Accessibility (osRef osax:): map, find, act, and verify semantically. Does not operate host-managed resources."
     }
     #[cfg(windows)]
     {
-        "Control native Windows desktop apps through UI Automation (osRef uia:): map, find, act, and verify semantically. Does not operate Lyra browser, terminal, or files tabs."
+        "Control native Windows desktop apps through UI Automation (osRef uia:): map, find, act, and verify semantically. Does not operate host-managed resources."
     }
     #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
     {
@@ -471,9 +471,8 @@ fn act_schema(os: &ComputerOs) -> Value {
     });
     let effect = super::browser_action_effect_schema();
     let text = string(
-        "Plaintext payload for setText or typeText. Never use this for passwords — pass sensitiveValueRef instead.",
+        "Plaintext payload for setText or typeText. Never use this for passwords. For protected fields use sensitiveValueRef and wait for user approval.",
     );
-    let sensitive = json!({ "type": "object", "description": "A lyra-sensitive-value-ref (from the login manager / sensitive-values store) to autofill into a setText target. The plaintext is resolved host-side and never enters the model; this is the only sanctioned way to fill a secure (password) field." });
     let mode = json!({ "type": "string", "enum": ["shared", "background-semantic", "isolated-session"], "default": "shared", "description": "shared: user-visible, focus/raise allowed. background-semantic/isolated-session: true background, semantic actions only — focus/raise is refused." });
     let direction = json!({ "type": "string", "enum": ["up", "down", "left", "right"], "description": "Scroll direction. Used with action: scroll." });
     let pages = json!({ "type": "number", "minimum": 0.1, "description": "Scroll pages (fractional supported, e.g. 0.5). Used with action: scroll. Defaults to 1." });
@@ -484,7 +483,7 @@ fn act_schema(os: &ComputerOs) -> Value {
                 ("action", action),
                 ("effect", effect),
                 ("text", text),
-                ("sensitiveValueRef", sensitive),
+            ("sensitiveValueRef", json!({"type":"object","description":"Opaque user-authorized fill reference only. Never send secret text.","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false})),
                 ("mode", mode),
                 ("direction", direction),
                 ("pages", pages),
@@ -498,7 +497,7 @@ fn act_schema(os: &ComputerOs) -> Value {
             ("action", action),
             ("effect", effect),
             ("text", text),
-            ("sensitiveValueRef", sensitive),
+            ("sensitiveValueRef", json!({"type":"object","description":"Opaque user-authorized fill reference only. Never send secret text.","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false})),
             ("mode", mode),
             (
                 "key",

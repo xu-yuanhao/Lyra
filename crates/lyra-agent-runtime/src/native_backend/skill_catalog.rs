@@ -8,9 +8,6 @@ use zip::ZipArchive;
 const REGISTRY_FILE_NAME: &str = "registry.v1.json";
 const SKILL_MD_FILE_NAME: &str = "SKILL.md";
 const DEFAULT_SKILL_STORE_INDEX_URL: &str = "lyra://skills/dynamic";
-const CLAWHUB_SEARCH_API: &str = "https://clawhub.ai/api/v1/search";
-const CLAWHUB_LIST_API: &str = "https://clawhub.ai/api/v1/skills";
-const CLAWHUB_DOWNLOAD_API: &str = "https://clawhub.ai/api/v1/download";
 const SKILL_STORE_LIMIT: usize = 24;
 const SKILL_SEARCH_MAX_RESULTS: usize = 80;
 const SKILL_PACKAGE_SEARCH_DEPTH: usize = 6;
@@ -893,8 +890,7 @@ fn store_value(registry: &SkillRegistryDocument) -> Value {
 pub(crate) fn skill_list() -> AgentRuntimeResult<Value> {
     let active_skills = global_active_skills()?;
     let storage_root = skill_storage_root();
-    let mut registry = read_registry_from(&storage_root);
-    registry.store_index_url = default_store_index_url();
+    let registry = read_registry_from(&storage_root);
     Ok(json!({
         "skills": registry
             .installed
@@ -903,6 +899,70 @@ pub(crate) fn skill_list() -> AgentRuntimeResult<Value> {
             .collect::<Vec<_>>(),
         "store": store_value(&registry),
     }))
+}
+
+pub(crate) fn skill_edit(payload: Value) -> AgentRuntimeResult<Value> {
+    let invalid = || AgentRuntimeError::Core("invalid or stale skill edit".into());
+    let io = |e: std::io::Error| AgentRuntimeError::Core(e.to_string());
+    let id = string_opt(&payload, "skillId").ok_or_else(invalid)?;
+    let prompt = string_opt(&payload, "prompt").ok_or_else(invalid)?;
+    if prompt.trim().is_empty() || prompt.len() > 1_048_576 {
+        return Err(invalid());
+    }
+    let root = skill_storage_root();
+    let _guard = mutation_lock().lock().map_err(|_| invalid())?;
+    let mut registry = read_registry_from(&root);
+    let skill = registry
+        .installed
+        .iter_mut()
+        .find(|s| s.id == id)
+        .ok_or_else(invalid)?;
+    let dir = root.join("installed").join(storage_name(&id));
+    let path = package_markdown_path(&dir);
+    if payload["fingerprint"] != skill.source_fingerprint
+        || fs::symlink_metadata(&dir).map_err(io)?.is_symlink()
+        || !fs::symlink_metadata(&path).map_err(io)?.is_file()
+        || skill_package_fingerprint(&dir)? != skill.source_fingerprint
+    {
+        return Err(invalid());
+    }
+    let original = fs::read_to_string(&path).map_err(io)?;
+    let mut lines = original.split_inclusive('\n');
+    let mut prefix = String::new();
+    if original.lines().next() == Some("---") {
+        prefix.push_str(lines.next().ok_or_else(invalid)?);
+        for line in lines {
+            prefix.push_str(line);
+            if line.trim_end_matches(['\r', '\n']) == "---" {
+                break;
+            }
+        }
+    }
+    let next = format!("{}{}\n", prefix, prompt.trim());
+    if split_frontmatter(&next)?.1 != prompt.trim() {
+        return Err(invalid());
+    }
+    let replace = |body: &str| -> AgentRuntimeResult<()> {
+        let temp = dir.join(Uuid::new_v4().to_string());
+        let result = fs::write(&temp, body).and_then(|_| fs::rename(&temp, &path));
+        if result.is_err() {
+            let _ = fs::remove_file(temp);
+        }
+        result.map_err(io)
+    };
+    replace(&next)?;
+    let result = (|| {
+        skill.manifest.prompt = prompt.trim().to_owned();
+        skill.source_fingerprint = skill_package_fingerprint(&dir)?;
+        skill.updated_at = now();
+        Ok(())
+    })()
+    .and_then(|()| write_registry_to(&root, &registry));
+    if let Err(e) = result {
+        replace(&original)?;
+        return Err(e);
+    }
+    Ok(json!({"ok":true}))
 }
 
 pub(crate) fn skill_inspect(payload: Value) -> AgentRuntimeResult<Value> {
@@ -1051,6 +1111,7 @@ fn fetch_json(client: &reqwest::blocking::Client, url: Url) -> AgentRuntimeResul
 }
 
 fn fetch_clawhub_entries(
+    origin: &str,
     client: &reqwest::blocking::Client,
     query: &str,
     offset: usize,
@@ -1058,7 +1119,7 @@ fn fetch_clawhub_entries(
     // clawhub.ai slugs are only unique per publisher; installs need both
     // `slug` and `ownerHandle`, so ids and download URLs stay owner-qualified.
     let skills = if query.trim().is_empty() {
-        let mut url = Url::parse(CLAWHUB_LIST_API)
+        let mut url = Url::parse(&format!("{origin}/api/v1/skills"))
             .map_err(|error| AgentRuntimeError::Core(error.to_string()))?;
         url.query_pairs_mut()
             .append_pair("limit", &SKILL_STORE_LIMIT.to_string());
@@ -1068,7 +1129,7 @@ fn fetch_clawhub_entries(
             .cloned()
             .unwrap_or_default()
     } else {
-        let mut url = Url::parse(CLAWHUB_SEARCH_API)
+        let mut url = Url::parse(&format!("{origin}/api/v1/search"))
             .map_err(|error| AgentRuntimeError::Core(error.to_string()))?;
         url.query_pairs_mut()
             .append_pair("q", query)
@@ -1097,14 +1158,12 @@ fn fetch_clawhub_entries(
                     .to_string(),
                 description: string_at(skill, "/summary").unwrap_or_default().to_string(),
                 source: SkillSource::Archive {
-                    url: format!(
-                        "{CLAWHUB_DOWNLOAD_API}?slug={slug}&ownerHandle={owner}"
-                    ),
+                    url: format!("{origin}/api/v1/download?slug={slug}&ownerHandle={owner}"),
                 },
                 permissions: Vec::new(),
                 tool_paths: Vec::new(),
-                source_registry: Some("clawhub.ai".to_string()),
-                source_url: Some(format!("https://clawhub.ai/{owner}/skills/{slug}")),
+                source_registry: Some(origin.to_string()),
+                source_url: Some(format!("{origin}/{owner}/skills/{slug}")),
                 installs: u64_at(skill, "/downloads"),
                 stars: None,
                 score: f64_at(skill, "/score"),
@@ -1114,7 +1173,19 @@ fn fetch_clawhub_entries(
     Ok(entries)
 }
 
+fn store_origin(value: &str) -> AgentRuntimeResult<String> {
+    if value == DEFAULT_SKILL_STORE_INDEX_URL || value.trim().is_empty() {
+        return Ok("https://clawhub.ai".into());
+    }
+    let url = Url::parse(value.trim()).map_err(|_| AgentRuntimeError::Core("Invalid store URL".into()))?;
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() || url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
+        return Err(AgentRuntimeError::Core("Expected HTTPS store origin".into()));
+    }
+    Ok(url.origin().ascii_serialization())
+}
+
 fn fetch_store_index(
+    origin: &str,
     query: &str,
     offset: usize,
 ) -> AgentRuntimeResult<(SkillStoreIndex, Option<String>)> {
@@ -1126,9 +1197,9 @@ fn fetch_store_index(
         .map_err(|error| AgentRuntimeError::Core(error.to_string()))?;
     let mut entries = Vec::new();
     let mut errors = Vec::new();
-    match fetch_clawhub_entries(&client, query, offset) {
+    match fetch_clawhub_entries(origin, &client, query, offset) {
         Ok(value) => entries.extend(value),
-        Err(error) => errors.push(format!("clawhub.ai: {error}")),
+        Err(error) => errors.push(format!("{origin}: {error}")),
     }
     let has_more = entries.len() >= SKILL_STORE_LIMIT;
     let entries = merge_store_entries(entries);
@@ -1155,17 +1226,23 @@ pub(crate) fn skill_refresh_store(payload: Value) -> AgentRuntimeResult<Value> {
         .get("append")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let result = fetch_store_index(&query, offset);
+    let previous = read_registry_from(&storage_root).store_index_url;
+    let origin = store_origin(payload.get("indexUrl").and_then(Value::as_str).unwrap_or(&previous))?;
+    let result = fetch_store_index(&origin, &query, offset);
     // Re-read after network work so installing a skill while the store loads
     // cannot be overwritten by an older catalog snapshot.
     let _guard = mutation_lock()
         .lock()
         .map_err(|_| AgentRuntimeError::Core("skill registry lock failed".into()))?;
     let mut registry = read_registry_from(&storage_root);
-    registry.store_index_url = default_store_index_url();
+    if previous != registry.store_index_url {
+        return Err(AgentRuntimeError::Core("Store changed".into()));
+    }
     match result {
         Ok((mut index, warning)) => {
-            if append {
+            let same = store_origin(&previous)? == origin;
+            registry.store_index_url = origin;
+            if append && same {
                 if let Some(existing) = registry.store_index.as_ref() {
                     if existing.query.as_deref().unwrap_or_default()
                         == index.query.as_deref().unwrap_or_default()
@@ -1198,7 +1275,6 @@ pub(crate) fn skill_install_from_store(payload: Value) -> AgentRuntimeResult<Val
         .ok_or_else(|| AgentRuntimeError::Core("skillId is required".to_string()))?;
     let storage_root = skill_storage_root();
     let mut registry = read_registry_from(&storage_root);
-    registry.store_index_url = default_store_index_url();
     if registry.store_index.is_none() {
         skill_refresh_store(json!({}))?;
         registry = read_registry_from(&storage_root);

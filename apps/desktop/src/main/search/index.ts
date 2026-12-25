@@ -1,1 +1,0 @@
-export { createSearchIpcBridge } from "./bridge";

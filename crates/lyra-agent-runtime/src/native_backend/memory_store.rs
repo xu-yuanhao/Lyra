@@ -271,6 +271,14 @@ pub(crate) fn update_long_term_memory(
     let mut record =
         load_memory_record(&conn, &id)?.ok_or_else(|| memory_not_found_error(&conn, &id))?;
     validate_revision_cas(&record, mutation.revision)?;
+    if let Some(next) = mutation.scope.as_deref()
+        && next != record.scope
+        && !(record.scope == "project"
+            && memory_scope::owner(next).is_some()
+            && mutation.revision.is_some())
+    {
+        return Err(memory_scope::invalid());
+    }
     apply_memory_mutation(&mut record, mutation);
     record.updated_at = now();
     record.revision = record.revision.saturating_add(1);
@@ -392,6 +400,11 @@ pub(crate) fn link_long_term_memory(
     }
     if !target_exists {
         return Err(memory_not_found_error(&conn, target_id));
+    }
+    let a = load_memory_record(&conn, source_id)?.ok_or_else(memory_scope::invalid)?;
+    let b = load_memory_record(&conn, target_id)?.ok_or_else(memory_scope::invalid)?;
+    if a.scope != b.scope || a.scope == "project" {
+        return Err(memory_scope::invalid());
     }
     let relation = MemoryRelation {
         source_id: source_id.to_string(),
@@ -592,7 +605,7 @@ pub(crate) fn index_session_messages_for_recall(
             turn_id,
             role: Some(role.to_string()),
             text: text.to_string(),
-            summary: working_dir,
+            summary: if session.snapshot["workingDirIsHome"]==true{Some("home-session".into())}else{working_dir},
             content_hash: stable_hash(&normalized_recall_text(text)),
             source_path: Some(session_path.clone()),
             created_at: created_at.clone(),
@@ -738,7 +751,45 @@ pub(crate) fn select_system_recall_for_injection(
     let query_vector = query_embedding(&query);
     let current_fingerprints = current_context_recall_fingerprints(current_messages);
     let mut ranked = Vec::new();
+    let owner = memory_scope::for_dir(working_dir);
+    let mut project_ids = HashSet::new();
+    let mut lookup = conn
+        .prepare_cached("SELECT scope FROM memories WHERE id=?1 AND status='active'")
+        .map_err(sql_error)?;
     for item in items {
+        match item.source_kind.as_str() {
+            "long_term_memory" => {
+                let Some(scope) = lookup
+                    .query_row([&item.source_id], |r| r.get::<_, String>(0))
+                    .optional()
+                    .map_err(sql_error)?
+                else {
+                    continue;
+                };
+                if scope != "global" {
+                    if Some(&scope) != owner.as_ref() {
+                        continue;
+                    }
+                    project_ids.insert(item.source_id.clone());
+                }
+            }
+            "cut_archive" | "session_message" => {
+                if session_id.is_none() || session_id != item.session_id.as_deref() {
+                    let path = item
+                        .summary
+                        .as_deref()
+                        .and_then(|x| x.strip_prefix("workingDir="));
+                    let same=match working_dir{
+                        Some(dir)=>path==Some(dir),
+                        None=>item.summary.as_deref()==Some("home-session"),
+                    };
+                    if !same {
+                        continue;
+                    }
+                }
+            }
+            _ => continue,
+        }
         if Instant::now() >= deadline {
             return Ok(Vec::new());
         }
@@ -801,7 +852,6 @@ pub(crate) fn select_system_recall_for_injection(
     });
     let ranked = dedupe_and_budget_recall(ranked);
     let ranked = if let Some(session_id) = session_id.filter(|value| !value.trim().is_empty()) {
-        let project_ids = project_scope_memory_ids(root)?;
         expand_system_recall_injection(ranked, session_id, &project_ids)
     } else {
         ranked
@@ -1332,7 +1382,7 @@ pub(crate) fn record_memory_injection(
                 "id": entry.record.id,
                 "fact": entry.record.fact,
                 "category": entry.record.category,
-                "scope": entry.record.scope,
+                "scope":memory_scope::public(&entry.record.scope),"projectId":memory_scope::owner(&entry.record.scope),
                 "confidence": entry.record.confidence,
                 "sourceType": entry.record.source_type,
                 "score": entry.score,
@@ -1480,13 +1530,16 @@ pub(crate) fn create_proactive_event(
         dismissed_at: None,
         opened_session_id: None,
     };
-    insert_proactive_event(&conn, &event)?;
+    let tx = conn.unchecked_transaction().map_err(sql_error)?;
+    insert_proactive_event(&tx, &event)?;
     write_memory_event(
-        &conn,
+        &tx,
         None,
         "proactive_triggered",
         json!({ "event": proactive_event_json(&event) }),
     )?;
+    tx.commit().map_err(sql_error)?;
+    emit_with_callback(&event_callback(), json!({"kind": "proactiveChanged"}));
     Ok(event)
 }
 
@@ -1538,21 +1591,41 @@ pub(crate) fn dismiss_proactive_event(
 ) -> AgentRuntimeResult<Value> {
     let conn = open_memory_connection(root)?;
     init_memory_schema(&conn)?;
-    let event = load_proactive_event(&conn, id)?
+    let tx = conn.unchecked_transaction().map_err(sql_error)?;
+    let event = load_proactive_event(&tx, id)?
         .ok_or_else(|| AgentRuntimeError::Core(format!("proactive event not found: {id}")))?;
     let timestamp = now();
-    conn.execute(
-        "UPDATE proactive_events SET status = 'dismissed', dismissed_at = ?2 WHERE id = ?1",
+    if event.status == "dismissed" {
+        return Ok(
+            json!({ "eventId": id, "status": "dismissed", "dismissedAt": event.dismissed_at }),
+        );
+    }
+    let changed = tx.execute(
+        "UPDATE proactive_events SET status = 'dismissed', dismissed_at = ?2 WHERE id = ?1 AND status = 'pending'",
         params![id, timestamp],
     )
     .map_err(sql_error)?;
+    if changed != 1 {
+        return Err(AgentRuntimeError::Core(
+            "Proactive event is no longer pending".to_string(),
+        ));
+    }
     write_memory_event(
-        &conn,
+        &tx,
         None,
         "proactive_dismissed",
         json!({ "eventId": id, "triggerType": event.trigger_type, "reason": reason }),
     )?;
+    tx.commit().map_err(sql_error)?;
+    emit_with_callback(&event_callback(), json!({"kind": "proactiveChanged"}));
     Ok(json!({ "eventId": id, "status": "dismissed", "dismissedAt": timestamp, "reason": reason }))
+}
+
+pub(crate) fn proactive_event_by_id(root: &Path, id: &str) -> AgentRuntimeResult<ProactiveEvent> {
+    let conn = open_memory_connection(root)?;
+    init_memory_schema(&conn)?;
+    load_proactive_event(&conn, id)?
+        .ok_or_else(|| AgentRuntimeError::Core("Proactive event not found".to_string()))
 }
 
 pub(crate) fn mark_proactive_event_opened(
@@ -1562,19 +1635,79 @@ pub(crate) fn mark_proactive_event_opened(
 ) -> AgentRuntimeResult<ProactiveEvent> {
     let conn = open_memory_connection(root)?;
     init_memory_schema(&conn)?;
-    conn.execute(
-        "UPDATE proactive_events SET status = 'opened', opened_session_id = ?2 WHERE id = ?1",
+    let tx = conn.unchecked_transaction().map_err(sql_error)?;
+    let changed = tx.execute(
+        "UPDATE proactive_events SET status = 'opened', opened_session_id = ?2 WHERE id = ?1 AND status = 'pending'",
         params![id, opened_session_id],
-    )
-    .map_err(sql_error)?;
-    load_proactive_event(&conn, id)?
-        .ok_or_else(|| AgentRuntimeError::Core(format!("proactive event not found: {id}")))
+    ).map_err(sql_error)?;
+    if changed != 1 {
+        return Err(AgentRuntimeError::Core(
+            "Proactive event is no longer pending".to_string(),
+        ));
+    }
+    let event = load_proactive_event(&tx, id)?
+        .ok_or_else(|| AgentRuntimeError::Core("Proactive event not found".to_string()))?;
+    tx.commit().map_err(sql_error)?;
+    Ok(event)
+}
+// Browsing must not increment recall statistics or compute query embeddings.
+pub(crate) fn browse_memory(payload: Value) -> AgentRuntimeResult<Value> {
+    let root = runtime_root_for_memory()?;
+    let conn = open_memory_connection(&root)?;
+    init_memory_schema(&conn)?;
+    let id = string_opt(&payload, "id");
+    let layer = string_opt(&payload, "layer");
+    let status = string_opt(&payload, "status");
+    let scope = if payload.get("sessionId").is_some() {
+        Some(memory_scope::read_scope(&payload)?)
+    } else if let Some(id) = string_opt(&payload, "projectId") {
+        Some(memory_scope::key(&id))
+    } else if payload["unassigned"] == true {
+        Some("project".into())
+    } else {
+        string_opt(&payload, "scope").map(|s| {
+            if s == "project" {
+                "all-projects".into()
+            } else {
+                s
+            }
+        })
+    };
+    let text = string_opt(&payload, "query").unwrap_or_default();
+    let offset = payload["offset"]
+        .as_u64()
+        .unwrap_or_default()
+        .min(i64::MAX as u64);
+    let mut stmt = conn.prepare("SELECT id FROM memories WHERE
+        (?1 IS NULL OR id=?1) AND (?2 IS NULL OR layer=?2)
+        AND (?3 IS NULL OR status=?3) AND (?4 IS NULL OR scope=?4 OR (?4='with-global:'||scope OR (scope='global' AND ?4 LIKE 'with-global:%')) OR (?4='all-projects' AND (scope='project' OR scope LIKE 'project:%')))
+        AND (?5='' OR instr(lower(fact), lower(?5))>0 OR instr(lower(category),lower(?5))>0
+        OR EXISTS (SELECT 1 FROM memory_tags t WHERE t.memory_id=memories.id AND instr(lower(t.tag),lower(?5))>0))
+        ORDER BY updated_at DESC,id LIMIT 51 OFFSET ?6").map_err(sql_error)?;
+    let ids = stmt
+        .query_map(params![id, layer, status, scope, text, offset], |r| {
+            r.get::<_, String>(0)
+        })
+        .map_err(sql_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(sql_error)?;
+    let mut records = Vec::new();
+    for key in ids.iter().take(50) {
+        if let Some(r) = load_memory_record(&conn, key)? {
+            let mut item = memory_summary_json(&r);
+            item["layer"] = json!(r.layer);
+            item["priority"] = json!(r.priority);
+            records.push(item);
+        }
+    }
+    Ok(json!({"records":records,"more":ids.len()>50}))
 }
 
 pub(crate) fn memory_summary_json(record: &LongTermMemoryRecord) -> Value {
     json!({
+        "revision": record.revision,
         "id": record.id,
-        "scope": record.scope,
+        "scope":memory_scope::public(&record.scope),"projectId":memory_scope::owner(&record.scope),
         "category": record.category,
         "fact": record.fact,
         "confidence": record.confidence,
@@ -1609,7 +1742,7 @@ pub(crate) fn ranked_memory_json(ranked: &RankedMemoryRecord, explain: bool) -> 
 pub(crate) fn memory_record_json(record: &LongTermMemoryRecord) -> Value {
     json!({
         "id": record.id,
-        "scope": record.scope,
+        "scope":memory_scope::public(&record.scope),"projectId":memory_scope::owner(&record.scope),
         "category": record.category,
         "fact": record.fact,
         "content": record.content,
@@ -1682,4 +1815,44 @@ pub(crate) fn mark_memory_job_triggers_processed(
     let conn = open_memory_connection(root)?;
     init_memory_schema(&conn)?;
     internal::mark_trigger_marks_processed(&conn, &job.session_id, &job.turn_id, &job.job_type)
+}
+
+pub(crate) fn check_memory_tool(input: &Value, tool: &str) -> AgentRuntimeResult<()> {
+    let allowed = memory_scope::combined(memory_scope::resolve(input)?);
+    let root = runtime_root_for_memory()?;
+    let conn = open_memory_connection(&root)?;
+    init_memory_schema(&conn)?;
+    for k in [
+        "id",
+        "sourceId",
+        "targetId",
+        "source_id",
+        "target_id",
+        "supersedes",
+        "supersededBy",
+    ] {
+        if let Some(id) = string_opt(input, k) {
+            let scope = if tool.ends_with("_candidate") {
+                load_memory_candidate(&conn, &id)?.map(|r| r.scope)
+            } else {
+                load_memory_record(&conn, &id)?.map(|r| r.scope)
+            };
+            if !scope.is_some_and(|s| memory_scope::matches(&s, &allowed)) {
+                return Err(memory_scope::invalid());
+            }
+        }
+    }
+    for id in input["ids"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        if !load_memory_record(&conn, &id)?
+            .is_some_and(|r| memory_scope::matches(&r.scope, &allowed))
+        {
+            return Err(memory_scope::invalid());
+        }
+    }
+    Ok(())
 }

@@ -11,6 +11,20 @@ fn pin_file_writes_to_ask(session_id: &str) {
 
 #[test]
 fn rollback_preview_and_restore_recover_messages_and_files() {
+    check_restore_scope(false, false);
+}
+
+#[test]
+fn rollback_conversation_preserves_changed_files() {
+    check_restore_scope(true, false);
+}
+
+#[test]
+fn rollback_edit_checks_files_before_replacing_messages() {
+    check_restore_scope(false, true);
+}
+
+fn check_restore_scope(conversation_only: bool, editing: bool) {
     let backend = LyraAgentBackend;
     let temp = tempfile::tempdir().expect("tempdir");
     let file_path = temp.path().join("note.txt");
@@ -70,16 +84,76 @@ fn rollback_preview_and_restore_recover_messages_and_files() {
         .expect("preview");
     assert_eq!(preview["available"], true);
     assert_eq!(preview["changedFiles"].as_array().expect("files").len(), 1);
-    let restored = backend
-        .call_agent_method(
-            "agent.rollback.restore",
-            json!({ "sessionId": session_id.clone(), "messageId": message_id.clone() }),
-        )
-        .expect("restore");
-    assert_eq!(restored["restoredFileCount"], 1);
+    let mut payload = json!({ "sessionId": session_id.clone(), "messageId": message_id.clone() });
+    if editing {
+        {
+            let mut state = state().lock().unwrap();
+            let session = state.sessions.get_mut(&session_id).unwrap();
+            session.snapshot["activeTurnId"] = Value::Null;
+            session.snapshot["turnStatus"] = json!("idle");
+        }
+        let ready = backend
+            .call_agent_method(
+                "agent.rollback.preview",
+                json!({"sessionId":session_id,"messageId":message_id,"editOnly":true}),
+            )
+            .unwrap();
+        let mut edit = json!({"messageId":message_id,"checkpointId":preview["checkpointId"],"revision":ready["revision"],"scope":"workspace","fileVersion":preview["fileVersion"]});
+        fs::write(&file_path, "manual").unwrap();
+        {
+            let mut state = state().lock().unwrap();
+            let session = state.sessions.get_mut(&session_id).unwrap();
+            assert!(crate::native_backend::rollback::edit_conversation(session, &edit).is_err());
+            assert_eq!(session.snapshot["messages"][0]["id"], message_id);
+            assert_eq!(fs::read_to_string(&file_path).unwrap(), "manual");
+        }
+        let fresh = backend
+            .call_agent_method("agent.rollback.preview", payload)
+            .unwrap();
+        edit["fileVersion"] = fresh["fileVersion"].clone();
+        let mut state = state().lock().unwrap();
+        let session = state.sessions.get_mut(&session_id).unwrap();
+        let undo = crate::native_backend::rollback::edit_conversation(session, &edit)
+            .unwrap()
+            .unwrap();
+        assert_eq!(session.snapshot["messages"], json!([]));
+        assert_eq!(fs::read_to_string(&file_path).unwrap(), "before");
+        assert!(
+            crate::native_backend::rollback::restore_checkpoint_files(&undo)
+                .errors
+                .is_empty()
+        );
+        assert_eq!(fs::read_to_string(&file_path).unwrap(), "manual");
+        return;
+    }
+    let method = if conversation_only {
+        "agent.rollback.restoreConversation"
+    } else {
+        "agent.rollback.restore"
+    };
+    if conversation_only {
+        payload["checkpointId"] = preview["checkpointId"].clone();
+        payload["revision"] = preview["revision"].clone();
+        assert!(backend.call_agent_method(method, payload.clone()).is_err());
+        {
+            let mut state = state().lock().expect("state lock");
+            let session = state.sessions.get_mut(&session_id).expect("session");
+            session.snapshot["activeTurnId"] = Value::Null;
+            touch_session(session);
+            payload["revision"] = session.snapshot["revision"].clone();
+        }
+        let mut stale = payload.clone();
+        stale["revision"] = json!("stale");
+        assert!(backend.call_agent_method(method, stale).is_err());
+    }
+    let restored = backend.call_agent_method(method, payload).expect("restore");
+    assert_eq!(
+        restored["restoredFileCount"],
+        if conversation_only { 0 } else { 1 }
+    );
     assert_eq!(
         fs::read_to_string(file_path).expect("read restored"),
-        "before"
+        if conversation_only { "after" } else { "before" }
     );
     let after = backend
         .call_agent_method("agent.session.read", json!({ "sessionId": session_id }))
@@ -926,5 +1000,241 @@ fn auth_challenge_does_not_open_a_system_pause() {
             .expect("state lock")
             .pending_clarifications
             .is_empty()
+    );
+}
+
+#[test]
+fn rollback_files_match_preview_across_turns() {
+    let backend = LyraAgentBackend;
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let created = backend
+        .call_agent_method(
+            "agent.session.create",
+            json!({"title":"Preview","workingDir":dir}),
+        )
+        .unwrap();
+    let id = created["id"].as_str().unwrap();
+    let one = dir.join("one.txt");
+    let two = dir.join("two.txt");
+    let three = dir.join("three.txt");
+    let read = dir.join("read.txt");
+    fs::write(&one, "first").unwrap();
+    fs::write(&three, "deleted").unwrap();
+    fs::write(&read, "untouched").unwrap();
+    let mut first = String::new();
+    {
+        let mut state = state().lock().unwrap();
+        let session = state.sessions.get_mut(id).unwrap();
+        for turn in ["a", "b"] {
+            let m = user_message(turn.to_string(), vec![], now());
+            let mid = m["id"].as_str().unwrap();
+            if turn == "a" {
+                first = mid.to_owned();
+            }
+            let checkpoint = rollback_checkpoint(id, turn, mid, session);
+            session.rollback_checkpoints.push(checkpoint);
+            push_array(&mut session.snapshot, "messages", m);
+            let files = if turn == "a" {
+                vec![json!({"path":"one.txt"}), json!({"path":"read.txt"})]
+            } else {
+                vec![
+                    json!({"path":"one.txt"}),
+                    json!({"path":"two.txt"}),
+                    json!({"path":"three.txt"}),
+                ]
+            };
+            let tool = json!({"input":{"files":files}});
+            record_rollback_file_candidates(session, turn, &tool, "toolStarted");
+            fs::write(&one, turn).unwrap();
+            if turn == "b" {
+                fs::write(&two, "created").unwrap();
+                fs::remove_file(&three).unwrap();
+            }
+            record_rollback_file_candidates(session, turn, &tool, "toolFinished");
+            touch_session(session);
+        }
+    }
+    fs::write(&read, "manual").unwrap();
+    let query = json!({"sessionId":id,"messageId":first});
+    let preview = backend
+        .call_agent_method("agent.rollback.preview", query.clone())
+        .unwrap();
+    let files = preview["changedFiles"].as_array().unwrap();
+    assert_eq!(files.len(), 3, "{files:?}");
+    for (path, action) in [
+        ("one.txt", "writePreviousContent"),
+        ("two.txt", "removeCreatedFile"),
+        ("three.txt", "recreateFile"),
+    ] {
+        assert!(
+            files
+                .iter()
+                .any(|f| f["path"] == path && f["restoreAction"] == action)
+        );
+    }
+    fs::write(&two, "later").unwrap();
+    assert!(
+        backend
+            .call_agent_method("agent.rollback.restore", preview)
+            .is_err()
+    );
+    assert_eq!(fs::read_to_string(&one).unwrap(), "b");
+    assert_eq!(fs::read_to_string(&two).unwrap(), "later");
+    let conflict = backend
+        .call_agent_method("agent.rollback.preview", query.clone())
+        .unwrap();
+    assert_eq!(conflict["filesBlocked"], true);
+    assert!(
+        backend
+            .call_agent_method("agent.rollback.restore", conflict)
+            .is_err()
+    );
+    fs::write(&two, "created").unwrap();
+    let preview = backend
+        .call_agent_method("agent.rollback.preview", query)
+        .unwrap();
+    let result = backend
+        .call_agent_method("agent.rollback.restore", preview)
+        .unwrap();
+    assert_eq!(result["restoredFileCount"], 3);
+    assert_eq!(fs::read_to_string(one).unwrap(), "first");
+    assert!(!two.exists());
+    assert_eq!(fs::read_to_string(three).unwrap(), "deleted");
+    assert_eq!(fs::read_to_string(read).unwrap(), "manual");
+}
+
+#[test]
+fn rollback_real_shell_changes_survive_sqlite_reload() {
+    let backend = LyraAgentBackend;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let msg = backend
+        .call_agent_method(
+            "agent.session.create",
+            json!({"title":"Shell recovery","workingDir":root}),
+        )
+        .unwrap();
+    let id = msg["id"].as_str().unwrap();
+    let turn = start_test_runtime_turn(id);
+    let message = user_message("shell changes".into(), vec![], now());
+    let mid = message["id"].as_str().unwrap().to_owned();
+    {
+        let mut state = state().lock().unwrap();
+        let session = state.sessions.get_mut(id).unwrap();
+        let cp = rollback_checkpoint(id, &turn, &mid, session);
+        session.rollback_checkpoints.push(cp);
+        push_array(&mut session.snapshot, "messages", message);
+        touch_session(session);
+    }
+    fs::write(root.join("edit.txt"), "before").unwrap();
+    fs::write(root.join("gone.bin"), [0xff, 0, 1, 2]).unwrap();
+    fs::write(root.join("old.txt"), "move").unwrap();
+    fs::write(
+        root.join("script.cjs"),
+        r#"
+    const fs=require('node:fs')
+    fs.writeFileSync('edit.txt','after')
+    fs.mkdirSync('nested')
+    fs.writeFileSync('nested/new.txt','created')
+    fs.renameSync('old.txt','renamed.txt')
+    fs.unlinkSync('gone.bin')
+    "#,
+    )
+    .unwrap();
+    let _ = tool_shell_run(
+        id,
+        &turn,
+        "capture-shell",
+        &json!({"command":"node script.cjs","timeoutMs":10000,"permissionGranted":true}),
+    )
+    .expect("real foreground shell");
+
+    assert_eq!(fs::read_to_string(root.join("edit.txt")).unwrap(), "after");
+    fs::write(root.join("batch.txt"), "original").unwrap();
+    fs::write(root.join("start.txt"), "renamed").unwrap();
+    tool_file_multiedit(
+        id,
+        &turn,
+        "batch",
+        &json!({"edits":[
+            {"path":"batch.txt","oldString":"original","newString":"modified"},
+            {"path":"edit.txt","oldString":"after","newString":"edited twice"}
+        ]}),
+    )
+    .expect("batch edits");
+    tool_apply_patch(
+        id,
+        &turn,
+        "multi",
+        &json!({"operations":[
+            {"op":"move","path":"start.txt","newPath":"end.txt"},
+            {"op":"add","path":"patch.txt","content":"added"}
+        ]}),
+    )
+    .expect("multiple patch paths");
+    assert_eq!(
+        fs::read_to_string(root.join("batch.txt")).unwrap(),
+        "modified"
+    );
+    assert!(root.join("end.txt").exists());
+    seal_shell_turn(id, &turn);
+    let db = tempfile::tempdir().unwrap();
+    {
+        let mut state = state().lock().unwrap();
+        let session = state.sessions.get_mut(id).unwrap();
+        session.snapshot["activeTurnId"] = Value::Null;
+        session.snapshot["turnStatus"] = json!("idle");
+        touch_session(session);
+        session_store::save_session(db.path(), session).unwrap();
+        let loaded = session_store::load_session(db.path(), id).unwrap().unwrap();
+        session.rollback_checkpoints = loaded.rollback_checkpoints;
+    }
+    let preview = backend
+        .call_agent_method(
+            "agent.rollback.preview",
+            json!({"sessionId":id,"messageId":mid}),
+        )
+        .unwrap();
+    assert_eq!(
+        preview["changedFiles"].as_array().unwrap().len(),
+        9,
+        "{preview:?}"
+    );
+    fs::write(root.join("edit.txt"), "manual after turn").unwrap();
+    let conflict = backend
+        .call_agent_method(
+            "agent.rollback.preview",
+            json!({"sessionId":id,"messageId":mid}),
+        )
+        .unwrap();
+    assert_eq!(conflict["filesBlocked"], true);
+    assert!(
+        backend
+            .call_agent_method("agent.rollback.restore", conflict)
+            .is_err()
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("edit.txt")).unwrap(),
+        "manual after turn"
+    );
+    fs::write(root.join("edit.txt"), "edited twice").unwrap();
+    backend
+        .call_agent_method("agent.rollback.restore", preview)
+        .unwrap();
+    assert_eq!(fs::read(root.join("gone.bin")).unwrap(), [0xff, 0, 1, 2]);
+    assert_eq!(fs::read_to_string(root.join("old.txt")).unwrap(), "move");
+    assert_eq!(fs::read_to_string(root.join("edit.txt")).unwrap(), "before");
+    assert!(!root.join("nested/new.txt").exists());
+    assert!(!root.join("renamed.txt").exists());
+    assert!(!root.join("end.txt").exists());
+    assert!(!root.join("patch.txt").exists());
+    assert_eq!(
+        fs::read_to_string(root.join("batch.txt")).unwrap(),
+        "original"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("start.txt")).unwrap(),
+        "renamed"
     );
 }

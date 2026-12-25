@@ -258,7 +258,7 @@ pub(crate) async fn tool_agent(
                 "Pass the child session id to interrupt.",
             )
         })?;
-        interrupt_subagent(&child_id)?;
+        interrupt_subagent(session_id, &child_id)?;
         return Ok(NativeToolSuccess {
             content: format!("Interrupted {child_id}."),
             raw: json!({ "subagentId": child_id, "status": "cancelled" }),
@@ -334,6 +334,13 @@ pub(crate) async fn tool_agent(
                     "Pass a child of this session.",
                 ));
             }
+            if child_session_is_live(child) {
+                return Err(NativeToolFailure::new(
+                    "subagent_busy",
+                    "Worker is still running.",
+                    "Wait for it to finish before resuming.",
+                ));
+            }
             existing.clone()
         } else {
             let mut child = new_session(
@@ -380,7 +387,18 @@ pub(crate) async fn tool_agent(
             })?;
             child_id
         };
+        if let Some(parent) = state.sessions.get_mut(session_id) {
+            if let Some(entry) = parent.snapshot["subagents"]
+                .as_array_mut()
+                .and_then(|rows| rows.iter_mut().find(|r| r["id"] == child_id))
+            {
+                entry["status"] = json!("running");
+                entry["completionDelivered"] = json!(false);
+                entry["description"] = json!(description);
+            }
+        }
         if let Some(child) = state.sessions.get_mut(&child_id) {
+            child.snapshot["subagent"]["description"] = json!(description);
             child.snapshot["subagent"]["parentToolCallId"] = json!(tool_call_id);
             child.snapshot["subagent"]["parentTurnId"] = json!(turn_id);
             child.snapshot["subagent"]["background"] = json!(background);
@@ -431,8 +449,10 @@ pub(crate) async fn tool_agent(
         background,
     );
 
+    let parent_cancel = super::session_runtime::cancellation_token(turn_id);
     let send = send_turn(json!({
         "sessionId": child_id,
+        "onlyIfIdle":true,
         "text": prompt,
         "uiHidden": false
     }))
@@ -443,6 +463,24 @@ pub(crate) async fn tool_agent(
             "Retry the Agent tool call.",
         )
     })?;
+    if send["sent"] == false {
+        return Err(NativeToolFailure::new(
+            "subagent_busy",
+            "Worker is busy.",
+            "Wait for the current turn.",
+        ));
+    }
+    if let (Some(token), Some(child_turn)) = (parent_cancel, send["turnId"].as_str()) {
+        let child_turn = child_turn.to_owned();
+        let child = child_id.clone();
+        super::turn_engine::runtime().spawn(async move {
+            if wait_until_session_idle(&child, Some(&token)).await
+                && super::session_runtime::active_turn_id(&child).as_deref() == Some(&child_turn)
+            {
+                super::session_runtime::request_turn_cancellation(&child_turn);
+            }
+        });
+    }
     if background {
         track_background_child(session_id, turn_id, &child_id);
         return Ok(NativeToolSuccess {
@@ -664,7 +702,9 @@ fn publish_parent_subagent_tool(child_id: &str, status: &str, text: &str) {
     else {
         return;
     };
-    let ui_status = if status == "running" {
+    let ui_status = if status == "cancelled" {
+        "cancelled"
+    } else if status == "running" {
         "running"
     } else {
         "completed"
@@ -926,7 +966,9 @@ fn emit_subagent_finished(
             "text": text,
         }),
     );
-    poke_parent_after_background_subagent(parent_id, child_id, status, text);
+    if status != "cancelled" {
+        poke_parent_after_background_subagent(parent_id, child_id, status, text);
+    }
 }
 
 fn child_roster_status<'a>(parent: &'a NativeSession, child_id: &str) -> Option<&'a str> {
@@ -1262,18 +1304,25 @@ pub(crate) fn apply_startup_background_recovery(recovery: StartupBackgroundRecov
     }
 }
 
-fn interrupt_subagent(child_id: &str) -> Result<(), NativeToolFailure> {
+fn interrupt_subagent(parent_id: &str, child_id: &str) -> Result<(), NativeToolFailure> {
     let turn_id = state()
         .lock()
         .ok()
         .and_then(|state| {
-            state.sessions.get(child_id).and_then(|session| {
-                session
-                    .snapshot
-                    .get("activeTurnId")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
+            state
+                .sessions
+                .get(child_id)
+                .filter(|s| {
+                    is_subagent_snapshot(&s.snapshot)
+                        && parent_session_id_of(&s.snapshot).as_deref() == Some(parent_id)
+                })
+                .and_then(|session| {
+                    session
+                        .snapshot
+                        .get("activeTurnId")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
         })
         .ok_or_else(|| {
             NativeToolFailure::new(
@@ -1355,9 +1404,8 @@ fn last_child_outcome(child_id: &str) -> (String, String) {
         .flatten()
         .rev()
         .find(|message| message.get("role").and_then(Value::as_str) == Some("assistant"))
-        .and_then(|message| message.get("text").and_then(Value::as_str))
-        .unwrap_or_default()
-        .to_string();
+        .map(assistant_visible_text)
+        .unwrap_or_default();
     (status, text)
 }
 
@@ -1491,17 +1539,4 @@ pub(crate) fn goal_incomplete_for_session<'a>(
             )
         })
         .collect()
-}
-
-pub(crate) fn delete_child_sessions(state: &mut NativeRuntimeState, parent_id: &str) {
-    let child_ids = state
-        .sessions
-        .values()
-        .filter(|session| parent_session_id_of(&session.snapshot).as_deref() == Some(parent_id))
-        .map(|session| session.id.clone())
-        .collect::<Vec<_>>();
-    for child_id in child_ids {
-        state.sessions.remove(&child_id);
-        let _ = delete_session_store(&state.root, &child_id);
-    }
 }

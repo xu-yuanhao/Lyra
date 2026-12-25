@@ -1,69 +1,16 @@
-# Node
-node_modules/
-.next/
-.open-next/
-.wrangler/
-web/site/public/legal/third-party-notices.txt
-web/site/public/workbench-preview/
-web/site/public/hero-landscape.svg
-web/site/public/hero-landscape-*.webp
-web/site/public/hero-landscape.sha256
-web/docs/out/
-**/.env
-!**/.env.example
-*.tsbuildinfo
-dist/
-coverage/
-apps/desktop/out/
-apps/desktop/native/
-apps/desktop/.dev-electron/
-apps/desktop/.tmp/
-apps/desktop/.tmp-win-node-import/
-apps/desktop/lumen-evidence/
-lumen-evidence/
-screenshot*.png
-apps/desktop/screenshot*.png
-
-# Python
-__pycache__/
-.venv/
-.pytest_cache/
-
-# Rust
 /target/
-third_party/genoffice/native/xlsx-engine/target/
-/third-party/wasi-sdk/
-
-# IDE
-.vscode/
-.idea/
-.tmp/
-.qa/
-.codex
-.kilo/
-
-# OS
+/desktop/dist/
+/desktop/.test-output/
+/desktop/probe-*/
+node_modules/
+.env
+.env.*
+!.env.example
+*.log
+*.snap.new
+*.tsbuildinfo
+__pycache__/
 .DS_Store
 Thumbs.db
-
-# Logs
-*.log
-
-# Supabase CLI link/cache state
-supabase/.temp/
-
-# Local caches and agent state
-/web/site/public/film-audio*.m4a
-.lyra/
-.pnpm-store/
-.tmp-test/
-/tmp/
-
-# Local reference repos
-/references/
-/参考/
-/參考/
-/提示词工程草稿/
-/AI聊天类网页版/
-/人机验证网站/
-/apps/desktop/resources/browser-use/*/artifacts/
+target/
+/desktop/office/dist/

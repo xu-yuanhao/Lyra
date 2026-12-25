@@ -119,7 +119,7 @@ pub(super) fn manifests() -> Vec<ToolManifest> {
             "browser",
             "navigate",
             "Navigate browser",
-            "Open a URL (Google search, GitHub, documentation or other websites) in another task tab by default, preserving existing forms and verification flows. To replace a page deliberately, specify its tabId. Return to a preserved tab with map(tabId); foreground focus does not change the task target.",
+            "Open a URL in the agent's browser task tabs (not the user-visible workbench). targetMode=live uses the shared browser profile; targetMode=isolated uses a private background instance. Omit tabId to preserve the current page; pass tabId to replace it deliberately.",
             None,
         ),
         super::s(

@@ -58,6 +58,19 @@ pub(crate) async fn run_model_loop_with_ui_commit_async(
 ) -> AgentRuntimeResult<ModelLoopResult> {
     let mut messages = request.messages.clone();
     visual_history::compact(&mut messages);
+    let today = chrono::Local::now().date_naive();
+    let next = today + chrono::Months::new(1);
+    let mut checklist_changed = false;
+    let mut browser_calls_since_update = 0usize;
+    let mut researched = false;
+    let mut report_issues = std::collections::HashMap::<String, bool>::new();
+    let mut reviewed = false;
+    if !request.tools.is_empty() {
+        messages.push(json!({
+            "role":"user","lyraInternalContext":true,
+            "content":format!("<environment_context>Local date {today}. Next calendar month {}. Resolve relative dates before searching. For explicit browser tasks start with browser_navigate on a primary site, newTab=true, no tabId. Inspect the returned tab with browser_read or browser_map. Search snippets are leads, not visits. Do not use shell for browser tasks. Issue independent web_search calls together when supported. Use web_batch only to fetch known URLs. Reuse evidence. If asked to keep pages, open distinct requested destinations with newTab=true, retain their IDs and verify before claiming. A loading, login or challenge page is not evidence of its contents. Inspect with browser_map ax=true when ordinary reading fails. Never invent URLs or prices. Use todo_write for execution tracking, not plan_begin unless drafting a plan for approval. Update items as work proceeds and close with actual outcomes before final response.</environment_context>",next.format("%Y-%m"))
+        }));
+    }
     let original_tool_choice = request.tool_choice.clone();
     if request.context_trimmed
         || !request.evidence_refs.is_empty()
@@ -86,6 +99,8 @@ pub(crate) async fn run_model_loop_with_ui_commit_async(
     let mut transient_provider_retries = 0_u8;
     let mut continuation_retries = 0_u8;
     let mut truncated_prefix: Option<String> = None;
+    let mut browser_recovery = false;
+    let mut recovery_rounds = 0usize;
     let mut progress_guard = ModelLoopProgressGuard::default();
     let mut provider_transcript = Vec::new();
     let mut provider_protocol_transcript_cursor = 0_usize;
@@ -141,6 +156,19 @@ pub(crate) async fn run_model_loop_with_ui_commit_async(
             reset_stateful_responses(&mut messages);
         }
         seal_tool_result_groups(&mut messages);
+        let recovery_catalog =
+            browser_recovery.then(|| (request.tools.clone(), request.tool_choice.clone()));
+        if browser_recovery {
+            request.tools.retain(|t| {
+                t.pointer("/function/name")
+                    .or_else(|| t.get("name"))
+                    .and_then(Value::as_str)
+                    .is_some_and(tool_protocol::browser_recovery_tool)
+            });
+            if request.tools.is_empty() {
+                request.tool_choice = ModelToolChoice::None;
+            }
+        }
         let early_tools = streaming_tools::StreamingTools::new(
             session_id,
             turn_id,
@@ -162,6 +190,10 @@ pub(crate) async fn run_model_loop_with_ui_commit_async(
                 commit_assistant_text,
             ))
             .await;
+        if let Some((tools, choice)) = recovery_catalog {
+            request.tools = tools;
+            request.tool_choice = choice;
+        }
         clear_attempt_local_overlay(&mut messages, &mut attempt_local_overlay_start);
         let reply = match attempt_result {
             Ok(reply) => {
@@ -900,6 +932,46 @@ pub(crate) async fn run_model_loop_with_ui_commit_async(
                 );
                 continue;
             }
+            if !reviewed
+                && truncated_prefix.is_none()
+                && !this_segment.trim().is_empty()
+                && recovery_action != RecoveryAction::ContinueVisibleText
+            {
+                let open = checklist_changed
+                    && super::tools::tool_todo_read(session_id)
+                        .ok()
+                        .and_then(|r| r.raw.get("todos").cloned())
+                        .is_some_and(|items| {
+                            items.as_array().is_some_and(|list| {
+                                list.iter().any(|item| {
+                                    matches!(
+                                        item["status"].as_str(),
+                                        Some("pending" | "in_progress")
+                                    )
+                                })
+                            })
+                        });
+                let invalid = researched
+                    && (report_issues.values().any(|bad| *bad)
+                        || research_reference_issue(&this_segment));
+                if open || invalid {
+                    reviewed = true;
+                    if let Some(id) = reply.ui_message_id.as_ref().filter(|id| !id.is_empty()) {
+                        let _ = remove_assistant_message(session_id, id);
+                    } else {
+                        clear_failed_assistant_draft(session_id, turn_id);
+                    }
+                    append_attempt_local_context_update(
+                        &mut messages,
+                        &mut attempt_local_overlay_start,
+                        "execution-review",
+                        format!(
+                            "Before finalizing: unresolved checklist={open}, suspect references in answer or saved report={invalid}. For this turn only reconcile todos via todo_read and todo_update using evidence, mark blocked work failed or skipped with reasons, then todo_finish where appropriate. If awaiting user input leave it open. Replace placeholder URLs and internal tab identifiers used as citations with observed public URLs in your response or report. If unavailable disclose it. Verify any claims of retained pages against the current tab list. Report only observed outcomes. Do not repeat prior operations."
+                        ),
+                    );
+                    continue;
+                }
+            }
             let had_truncated_prefix = truncated_prefix.is_some();
             let mut final_text = match truncated_prefix.take() {
                 Some(mut prefix) => {
@@ -1078,6 +1150,8 @@ pub(crate) async fn run_model_loop_with_ui_commit_async(
         advance_stateful_responses(&mut messages, reply_response_id.as_deref(), input_start);
 
         let mut provider_tool_results = Vec::new();
+        let mut observation_succeeded = false;
+        let mut browser_failure = false;
         let mut browser_tool_calls = Vec::new();
         let mut browser_tool_outputs = Vec::new();
         if !tool_calls.is_empty() {
@@ -1089,10 +1163,14 @@ pub(crate) async fn run_model_loop_with_ui_commit_async(
             let dispatcher = &request.host_dispatcher;
             let request_tools = request.tools.clone();
             let browser_paused = progress_guard.browser_automation_paused;
+
             // Pre-check: block calls that have been looping with identical failing args.
             let loop_blocks: Vec<Option<String>> = tool_calls
                 .iter()
                 .map(|call| {
+                    if browser_recovery && !tool_protocol::browser_recovery_tool(&call.name) {
+                        return Some("Browser recovery is limited to page tools. Report the limitation and ask before switching to another environment.".into());
+                    }
                     match progress_guard
                         .tool_loop_detector
                         .pre_check(&call.name, &call.arguments)
@@ -1419,7 +1497,42 @@ pub(crate) async fn run_model_loop_with_ui_commit_async(
                     browser_tool_calls.push(parsed);
                     browser_tool_outputs.push(output.clone());
                 }
-                if tool_protocol::is_browser_tool_blocked_output(&output) {
+                if browser_loop_detector::parse_browser_tool_call(&call.name, &call.arguments)
+                    .is_some_and(|(domain, action, _)| {
+                        domain == "browser"
+                            && !matches!(action.as_str(), "map" | "read" | "wait" | "see")
+                            && !(action == "navigate"
+                                && output.pointer("/raw/loading") == Some(&Value::Bool(true)))
+                    })
+                    && (output.pointer("/raw/ok") == Some(&Value::Bool(false))
+                        || matches!(
+                            output.pointer("/raw/status").and_then(Value::as_str),
+                            Some("blocked" | "failed" | "uncertain")
+                        )
+                        || output.get("error").is_some_and(|e| !e.is_null()))
+                {
+                    browser_failure = true;
+                } else if !failed
+                    && !cancelled
+                    && tool_protocol::browser_recovery_tool(&call.name)
+                    && call.name.starts_with("browser_")
+                    && output.pointer("/raw/loading") != Some(&Value::Bool(true))
+                    && !tool_protocol::is_browser_tool_blocked_output(&output)
+                    && (output
+                        .pointer("/raw/controls")
+                        .and_then(Value::as_array)
+                        .is_some_and(|items| !items.is_empty())
+                        || output
+                            .pointer("/raw/content")
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| !s.trim().is_empty())
+                        || output.pointer("/raw/ready") == Some(&Value::Bool(true)))
+                {
+                    observation_succeeded = true;
+                }
+                if tool_protocol::is_browser_tool_name(&call.name)
+                    && tool_protocol::is_browser_tool_blocked_output(&output)
+                {
                     progress_guard.browser_automation_paused = true;
                 }
                 if let Some(evidence_ref) = evidence_ref {
@@ -1431,6 +1544,35 @@ pub(crate) async fn run_model_loop_with_ui_commit_async(
                         }),
                     );
                 }
+                if checklist_changed && tool_protocol::is_browser_tool_name(&call.name) {
+                    browser_calls_since_update += 1;
+                    if matches!(browser_calls_since_update, 10 | 24 | 48) {
+                        content.push_str("\n[Runtime] Several browser operations since the last checklist update. Record verified progress now. Move on from blocked or adequately covered items. Reuse retained tabs and observed URLs. Do not mark inaccessible material as verified; record the blocker. Batch independent work where possible.");
+                    }
+                }
+                if !failed && !cancelled {
+                    if matches!(call.name.as_str(), "todo_write" | "todo_update" | "todo_finish") {
+                        browser_calls_since_update = 0;
+                    }
+                    match call.name.as_str() {
+                        "todo_write" | "todo_update" => checklist_changed = true,
+                        "todo_finish" => checklist_changed = false,
+                        "file_write" if researched => {
+                            if let (Some(path), Some(body)) = (
+                                call.arguments["path"].as_str(),
+                                call.arguments["content"].as_str(),
+                            ) && path.to_ascii_lowercase().ends_with(".md")
+                            {
+                                report_issues
+                                    .insert(path.to_owned(), research_reference_issue(body));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                researched |= call.name.starts_with("browser_")
+                    || call.name.starts_with("web_")
+                    || call.name == "lyra_lumen";
                 let mut tool_message = json!({
                     "role": "tool",
                     "tool_call_id": call.id,
@@ -1512,7 +1654,7 @@ pub(crate) async fn run_model_loop_with_ui_commit_async(
                 request.tool_choice = ModelToolChoice::None;
             } else {
                 // Ordinary browser/file actions cannot change the installed
-                // software registry. Rebuild only on discovery changes or an
+                // dynamic registry. Rebuild only on discovery changes or an
                 // explicit capability/configuration operation.
                 if current_tool_catalog_revision(session_id) != tool_catalog_revision
                     || tool_calls.iter().any(tool_can_change_catalog)
@@ -1590,6 +1732,37 @@ pub(crate) async fn run_model_loop_with_ui_commit_async(
                 nudge,
             );
         }
+        if browser_failure {
+            browser_recovery = true;
+        } else if observation_succeeded {
+            browser_recovery = false;
+            recovery_rounds = 0;
+        }
+        if browser_recovery {
+            recovery_rounds += 1;
+            if recovery_rounds >= 3 {
+                return synthesize_after_progress_guard_async(
+                    session_id,
+                    turn_id,
+                    &request,
+                    messages,
+                    observations,
+                    cancellation,
+                    "browser_recovery_exhausted",
+                    recovery_rounds,
+                    commit_assistant_text,
+                )
+                .await;
+            }
+        }
+        if browser_recovery && !browser_tool_calls.is_empty() {
+            append_attempt_local_context_update(
+                &mut messages,
+                &mut attempt_local_overlay_start,
+                "browser-recovery",
+                "Stay in the browser. Use the existing tab and a bounded map/read to check the outcome. Never infer an OS dialog from a tool failure. After observing usable content continue the task. If still unavailable report the exact obstacle. Do not inspect windows, use shell, write scripts or capture the desktop.",
+            );
+        }
         if progress_guard.browser_automation_paused {
             append_attempt_local_context_update(
                 &mut messages,
@@ -1641,4 +1814,30 @@ pub(crate) async fn run_model_loop_with_ui_commit_async(
             }
         }
     }
+}
+
+fn research_reference_issue(text: &str) -> bool {
+    let mut internal = 0;
+    for word in text.split_whitespace() {
+        if word.contains("://")
+            && (word.contains("/...") || word.contains("/…") || word.contains("=（"))
+        {
+            return true;
+        }
+        if let Some((_, id)) = word.split_once("tab-")
+            && id.bytes().take_while(|b| b.is_ascii_hexdigit()).count() >= 8
+        {
+            internal += 1;
+        }
+    }
+    internal >= 2 && !text.contains("https://") && !text.contains("http://")
+}
+
+#[cfg(test)]
+#[test]
+fn research_references_distinguish_public_urls_and_internal_handles() {
+    assert!(research_reference_issue("https://example.org/doc/..."));
+    assert!(research_reference_issue("| tab-12345678 | tab-abcdef12 |"));
+    assert!(!research_reference_issue("https://example.org/docs?q=ok"));
+    assert!(!research_reference_issue("tab-panel tab-content"));
 }

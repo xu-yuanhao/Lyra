@@ -82,16 +82,6 @@ pub(crate) async fn execute_tool_fs_model_tool(
                             path,
                             host_dispatcher.as_ref(),
                         )),
-                        Err(error)
-                            if software_capability_directory_requested(path)
-                                && error.code == "tool_directory_not_found" =>
-                        {
-                            Ok(empty_software_capability_directory(
-                                page,
-                                page_size.clamp(1, 200),
-                                software_capability_provider_diagnostics(host_dispatcher.as_ref()),
-                            ))
-                        }
                         Err(error) => Err(native_failure_from_tool_fs(error)),
                     }
                 },
@@ -383,6 +373,11 @@ pub(super) async fn execute_tool_fs_run(
     );
     let mut operation_envelope =
         run_operation_envelope(session_id, turn_id, &call.arguments, cancellation);
+    if let Ok(manifest) = registry.inspect_input(&call.arguments) {
+        if manifest.domain != "mcp" {
+            normalize_tool_options(&mut operation_envelope.args, &manifest.input_schema);
+        }
+    }
     let mut trace = Vec::new();
     push_trace(
         &mut trace,
@@ -639,9 +634,9 @@ pub(super) async fn execute_tool_fs_run(
     // full_access and explicit deny/read_only decisions skip this raise).
     // Domains with their own permission path (browser/terminal/filesystem via
     // the native executor) never reach this raise; only dynamic capability
-    // domains (software/mcp/skills) rely on it.
+    // domains (mcp/skills) rely on it.
     if policy_decision.is_none()
-        && matches!(manifest.domain.as_str(), "software" | "mcp" | "skills")
+        && matches!(manifest.domain.as_str(), "mcp" | "skills")
         && risk_level_mutates(&manifest)
         && normalized_permission_mode(&operation_envelope.permission_mode) != "full_access"
     {
@@ -652,7 +647,7 @@ pub(super) async fn execute_tool_fs_run(
             session_id,
             turn_id,
             &call.id,
-            "software",
+            "dynamic",
             "invoke_capability",
             &request_input,
         ) {
@@ -691,7 +686,7 @@ pub(super) async fn execute_tool_fs_run(
             if !approved {
                 let failure = NativeToolFailure::new(
                     "permission_denied",
-                    "The user denied this software capability invocation.",
+                    "The user denied this dynamic capability invocation.",
                     "Do not execute this tool call. Explain the limitation or choose a safer alternative.",
                 )
                 .with_detail(json!({
@@ -782,4 +777,49 @@ pub(super) async fn execute_tool_fs_run(
         trace,
         operation_duration_ms(started_at),
     )
+}
+
+// Strict providers encode absent optional fields as null. Never touch open JSON.
+fn normalize_tool_options(value: &mut Value, schema: &Value) {
+    if let (Some(items), Some(item_schema)) = (value.as_array_mut(), schema.get("items")) {
+        for item in items {
+            normalize_tool_options(item, item_schema);
+        }
+    }
+    let (Some(fields), Some(props)) = (value.as_object_mut(), schema["properties"].as_object())
+    else {
+        return;
+    };
+    fields.retain(|key, v| {
+        let Some(sub) = props.get(key) else {
+            return true;
+        };
+        if !v.is_null() {
+            normalize_tool_options(v, sub);
+            return true;
+        }
+        let required = schema["required"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|x| x == key.as_str()));
+        required
+            || sub["nullable"] == true
+            || match &sub["type"] {
+                Value::String(t) => t == "null",
+                Value::Array(ts) => ts.iter().any(|t| t == "null"),
+                _ => true,
+            }
+    });
+}
+#[test]
+fn strict_optional_nulls_preserve_payloads() {
+    let mut args =
+        json!({"id":null,"options":[{"limit":null,"enabled":false}],"raw":{"a":null},"value":null});
+    normalize_tool_options(
+        &mut args,
+        &json!({"required":["id"],"properties":{"id":{"type":"string"},"options":{"items":{"properties":{"limit":{"type":"integer"}}}},"raw":{"type":"object"},"value":{"type":["string","null"]}}}),
+    );
+    assert_eq!(
+        args,
+        json!({"id":null,"options":[{"enabled":false}],"raw":{"a":null},"value":null})
+    );
 }

@@ -490,7 +490,6 @@ fn is_ui_path(path: &str) -> bool {
             "/components/",
             "/views/",
             "/pages/",
-            "apps/desktop/src/modules/workbench/",
         ]
         .iter()
         .any(|segment| normalized.contains(segment))
@@ -626,7 +625,7 @@ mod tests {
                 "ui changed",
                 json!({
                     "changedFiles": [{
-                        "path": "apps/desktop/src/renderer/styles/app.css",
+                        "path": "src/renderer/styles/app.css",
                     }],
                 }),
             ),

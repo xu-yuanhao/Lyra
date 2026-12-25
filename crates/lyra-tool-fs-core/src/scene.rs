@@ -50,7 +50,6 @@ pub struct ToolSceneSignals {
     pub terminal_active: bool,
     pub browser_active: bool,
     pub editor_active: bool,
-    pub software_active: bool,
     pub active_skills: Vec<String>,
 }
 
@@ -88,9 +87,6 @@ pub fn infer_scene(signals: &ToolSceneSignals) -> ToolScene {
     {
         return ToolScene::ProjectCode;
     }
-    if signals.software_active || signal_kind_matches(signals, &["software", "app"]) {
-        return ToolScene::Automation;
-    }
     if signals.git_repo {
         return ToolScene::Git;
     }
@@ -123,7 +119,7 @@ pub(crate) fn scene_domain_order(scene: ToolScene) -> Vec<&'static str> {
         ToolScene::Terminal => vec!["workbench", "todo"],
         ToolScene::Browser => vec!["browser", "workbench", "web"],
         ToolScene::Workbench => vec!["workbench", "browser", "todo"],
-        ToolScene::Automation => vec!["todo", "software", "workbench"],
+        ToolScene::Automation => vec!["todo", "workbench"],
         ToolScene::General => vec!["workbench", "browser", "memory", "todo"],
     }
 }
@@ -146,16 +142,8 @@ pub(crate) fn pinned_handle_names(scene: ToolScene) -> Vec<&'static str> {
             "workbench_read_tab",
             "workbench_list_favorites",
             "workbench_capture_visual_evidence",
-            "workbench_list_terminals",
             "workbench_activate_tab",
             "workbench_close_tab",
-            "workbench_reorder_tab",
-            "workbench_split_tabs",
-            "workbench_detach_split",
-            "workbench_open_terminal",
-            "workbench_focus_terminal",
-            "workbench_close_terminal",
-            "workbench_move_terminal",
             "workbench_extract_tab_text",
         ],
         ToolScene::Automation => vec!["todo_read", "todo_write"],

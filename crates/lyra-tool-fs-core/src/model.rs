@@ -226,10 +226,10 @@ mod tests {
     #[test]
     fn deferred_name_replaces_characters_providers_reject() {
         let manifest = ToolManifest {
-            path: "/tools/software/capability/browser-search/browser-search.readCurrentPage"
+            path: "/tools/mcp/capability/docs-server/docs-server.readPage"
                 .to_string(),
-            handle: Some("software__browser-search__browser-search.readCurrentPage".to_string()),
-            domain: "software".to_string(),
+            handle: Some("mcp__docs-server__docs-server.readPage".to_string()),
+            domain: "mcp".to_string(),
             operation: "invoke_capability".to_string(),
             title: "Read current page".to_string(),
             summary: String::new(),
@@ -241,13 +241,13 @@ mod tests {
             permission_policy: "host_policy".to_string(),
             input_schema: Value::Null,
             output_kind: "json".to_string(),
-            activity_kind: "software".to_string(),
-            renderer_hint: "software".to_string(),
+            activity_kind: "mcp".to_string(),
+            renderer_hint: "mcp".to_string(),
         };
         let name = deferred_tool_name(&manifest);
         assert_eq!(
             name,
-            "software__browser-search__browser-search_readCurrentPage"
+            "mcp__docs-server__docs-server_readPage"
         );
         assert!(
             name.chars()

@@ -92,6 +92,9 @@ fn requests_live_login_state(input: &Value) -> bool {
 }
 
 pub(crate) fn permission_risk(display_name: &str, action: &str, input: &Value) -> Option<String> {
+    if display_name == "lyra_computer" && matches!(action, "focus" | "act" | "see") {
+        return Some("dangerous".to_string());
+    }
     if matches!(display_name, "lyra_lumen") && requests_live_login_state(input) {
         return Some("sensitive".to_string());
     }
@@ -154,11 +157,7 @@ pub(crate) fn permission_risk(display_name: &str, action: &str, input: &Value) -
             | ("workbench", "read_workspace")
             | ("workbench", "read_tab")
             | ("workbench", "capture_visual_evidence")
-            | ("workbench", "list_terminals")
             | ("workbench", "extract_tab_text")
-            | ("software", "list_capabilities")
-            | ("software", "inspect_capability")
-            | ("software", "read_state")
             | ("lyra_lumen", "map")
             | ("lyra_lumen", "read")
             | ("lyra_lumen", "find")
@@ -194,7 +193,7 @@ pub(crate) fn permission_risk(display_name: &str, action: &str, input: &Value) -
     }
     if matches!(
         (display_name, action),
-        ("software", "invoke_capability")
+        ("dynamic", "invoke_capability")
             | ("lyra_lumen", "act")
             | ("lyra_lumen", "vact")
             | ("lyra_lumen", "type")
@@ -228,7 +227,6 @@ pub(crate) fn permission_summary(display_name: &str, action: &str, input: &Value
         "outsideWorkspacePath",
         "command",
         "url",
-        "softwareId",
         "capabilityId",
         "actionId",
         "tabId",
@@ -347,7 +345,8 @@ async fn wait_for_permission_internal_with_timeout_async(
     let request_id = request.id.clone();
     let turn_id = request.turn_id.clone();
     let _deadline_pause = super::session_runtime::pause_turn_activity(&turn_id);
-    let (callback, events, session_id) = {
+    let owner_id = request.session_id.clone();
+    let (callback, events) = {
         let mut state = state()
             .lock()
             .map_err(|_| AgentRuntimeError::Core("agent runtime state lock failed".to_string()))?;
@@ -359,15 +358,17 @@ async fn wait_for_permission_internal_with_timeout_async(
             .filter(|parent_session_id| state.sessions.contains_key(parent_session_id))
             .unwrap_or_else(|| request.session_id.clone());
         request.session_id = session_id.clone();
-        if let Some(session) = state.sessions.get_mut(&session_id) {
+        if let Some(session) = state
+            .sessions
+            .get_mut(&owner_id)
+            .filter(|s| s.snapshot["activeTurnId"].as_str() == Some(turn_id.as_str()))
+        {
             set_runtime_turn_state(
                 session,
                 &turn_id,
                 "waiting_for_permission",
                 Some("permission_request"),
             );
-            session.snapshot["turnStatus"] = Value::String("running".to_string());
-            session.snapshot["activeTurnId"] = Value::String(turn_id.clone());
             session.snapshot["follow"] =
                 json!({ "running": true, "activity": "Waiting for permission" });
             touch_session(session);
@@ -392,7 +393,7 @@ async fn wait_for_permission_internal_with_timeout_async(
             }),
             json!({
                 "kind": "turnStateChanged",
-                "sessionId": session_id,
+                "sessionId": owner_id,
                 "turnId": turn_id,
                 "state": "waiting_for_permission",
                 "reason": "permission_request",
@@ -413,14 +414,14 @@ async fn wait_for_permission_internal_with_timeout_async(
                 "toolCallId": request.tool_call_id,
             }),
         ));
-        (callback, events, session_id)
+        (callback, events)
     };
     for event in events {
         emit_with_callback(&callback, event);
     }
 
     wait_for_permission_decision_with_timeout_async(
-        &session_id,
+        &owner_id,
         &turn_id,
         &request_id,
         cancellation,
@@ -535,15 +536,19 @@ pub(crate) fn respond_permission(payload: Value) -> AgentRuntimeResult<Value> {
         request.responded_at = Some(now());
         let turn_id = request.turn_id.clone();
         let tool_call_id = request.tool_call_id.clone();
-        if let Some(session) = state.sessions.get_mut(&session_id) {
+        // The gate can be presented in a parent. Only the originating turn may resume.
+        let owner_id = super::turns::gate_turn_owner(&state, &session_id, &turn_id);
+        if let Some(session) = state
+            .sessions
+            .get_mut(&owner_id)
+            .filter(|s| s.snapshot["activeTurnId"].as_str() == Some(turn_id.as_str()))
+        {
             set_runtime_turn_state(
                 session,
                 &turn_id,
                 "waiting_for_tool",
                 Some("permission_response"),
             );
-            session.snapshot["turnStatus"] = Value::String("running".to_string());
-            session.snapshot["activeTurnId"] = Value::String(turn_id.clone());
             session.snapshot["follow"] = json!({
                 "running": true,
                 "activity": if allowed { "Permission approved" } else { "Permission denied" }
@@ -554,7 +559,7 @@ pub(crate) fn respond_permission(payload: Value) -> AgentRuntimeResult<Value> {
         let events = vec![
             json!({
                 "kind": "turnStateChanged",
-                "sessionId": session_id,
+                "sessionId": owner_id,
                 "turnId": turn_id,
                 "state": "waiting_for_tool",
                 "reason": if allowed { "permission_allowed" } else { "permission_denied" },
@@ -596,4 +601,14 @@ pub(crate) fn respond_permission(payload: Value) -> AgentRuntimeResult<Value> {
         &resolve_source,
     );
     Ok(response)
+}
+
+#[test]
+fn computer_permissions_separate_observation_from_capture_and_mutation() {
+    for action in ["act", "focus", "see"] {
+        assert_eq!(permission_risk("lyra_computer", action, &json!({})).as_deref(), Some("dangerous"));
+    }
+    for action in ["list_apps","observe","find","map","diff","explain"] {
+        assert_eq!(permission_risk("lyra_computer", action, &json!({})), None);
+    }
 }

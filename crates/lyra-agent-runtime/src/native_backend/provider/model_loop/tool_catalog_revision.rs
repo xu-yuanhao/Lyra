@@ -6,10 +6,7 @@ pub(super) fn current_tool_catalog_revision(session_id: &str) -> Value {
         .ok()
         .and_then(|state| {
             state.sessions.get(session_id).map(|session| {
-                json!([
-                    session.snapshot.get(DISCOVERED_TOOL_NAMES_KEY),
-                    session.snapshot.get(EPHEMERAL_OFFICE_TOOLS_KEY),
-                ])
+                session.snapshot.get(DISCOVERED_TOOL_NAMES_KEY).cloned().unwrap_or(Value::Null)
             })
         })
         .unwrap_or(Value::Null)
@@ -50,15 +47,13 @@ pub(super) fn tool_can_change_catalog(call: &ModelToolCall) -> bool {
 mod tests {
     use super::*;
     #[test]
-    fn browser_actions_do_not_refresh_unrelated_software_schemas() {
+    fn browser_actions_do_not_refresh_unrelated_schemas() {
         for name in [
             "browser_act",
             "browser_type",
             "browser_wait",
             "exec_command",
             "read_file",
-            "software_invoke",
-            "software__file-manager__file-manager_openPath",
             "mcp__docs__search",
             "skills_list",
         ] {
@@ -94,7 +89,7 @@ mod tests {
         tools::tool_search::record_browser_follow_tools(session_id, "browser_map");
         let promoted = current_tool_catalog_revision(session_id);
         assert_ne!(before, promoted);
-        assert!(promoted.to_string().contains("browser_upload"));
+        assert!(promoted.to_string().contains("browser_act"));
         tools::tool_search::record_browser_follow_tools(session_id, "browser_map");
         assert_eq!(promoted, current_tool_catalog_revision(session_id));
         tools::tool_search::record_discovered_tool_names(

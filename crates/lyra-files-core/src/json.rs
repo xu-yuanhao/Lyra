@@ -4,16 +4,16 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::directory_host::{entry_from_core, poll_directory_patches};
 use crate::eject::safely_eject_device;
 use crate::mount::mount_device;
 use crate::paths::{normalize_name, normalize_path, path_to_string};
 use crate::preferences::{
-    ensure_storage_root, read_favorites_from_storage, read_recent_from_storage,
-    write_favorites_to_storage, write_recent_to_storage, FileManagerFavoritesPayload,
-    FileManagerRecentLocationsPayload,
+    FileManagerFavoritesPayload, FileManagerRecentLocationsPayload, ensure_storage_root,
+    read_favorites_from_storage, read_recent_from_storage, write_favorites_to_storage,
+    write_recent_to_storage,
 };
 use crate::text_file::{self, FileWriteTextRequest};
 use crate::wire::{
@@ -25,7 +25,7 @@ use crate::wire::{
     StorageRootRequest, WorkbenchCollectFilePathsRequest, WorkbenchPathProbeRequest,
 };
 use crate::workbench_paths::{collect_workbench_file_paths, probe_workbench_path};
-use crate::{fail, FilesCoreError};
+use crate::{FilesCoreError, fail};
 
 pub const FILES_METHODS: &[&str] = &[
     "files.read_home",
@@ -88,18 +88,20 @@ fn ensure_patch_poller() {
     PATCH_POLLER.get_or_init(|| {
         let _ = std::thread::Builder::new()
             .name("lyra-files-watch".to_string())
-            .spawn(|| loop {
-                std::thread::sleep(Duration::from_millis(150));
-                match poll_directory_patches() {
-                    Ok(patches) if patches.is_empty() => {}
-                    Ok(patches) => {
-                        for patch in patches {
-                            if let Ok(payload) = serde_json::to_value(&patch) {
-                                emit_event(FILES_DIRECTORY_PATCH_EVENT, &payload);
+            .spawn(|| {
+                loop {
+                    std::thread::sleep(Duration::from_millis(150));
+                    match poll_directory_patches() {
+                        Ok(patches) if patches.is_empty() => {}
+                        Ok(patches) => {
+                            for patch in patches {
+                                if let Ok(payload) = serde_json::to_value(&patch) {
+                                    emit_event(FILES_DIRECTORY_PATCH_EVENT, &payload);
+                                }
                             }
                         }
+                        Err(_) => {}
                     }
-                    Err(_) => {}
                 }
             });
     });
@@ -145,6 +147,9 @@ fn search_text(request: SearchTextRequest) -> Result<Value, String> {
         .unwrap_or(DEFAULT_SEARCH_LIMIT)
         .clamp(1, MAX_SEARCH_LIMIT);
     let collected = collect_workbench_file_paths(&request.root_path, None).map_err(map_core)?;
+    let root = Path::new(request.root_path.trim())
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
     let mut hits = Vec::new();
     let mut truncated = false;
     for item in collected {
@@ -152,7 +157,15 @@ fn search_text(request: SearchTextRequest) -> Result<Value, String> {
             truncated = true;
             break;
         }
-        let path = Path::new(&item.path);
+        // The collector returns paths relative to the requested directory, not lyrad's cwd.
+        let candidate = root.join(&item.path);
+        let Ok(resolved) = candidate.canonicalize() else {
+            continue;
+        };
+        if !resolved.starts_with(&root) {
+            continue;
+        }
+        let path = resolved.as_path();
         let extension = path
             .extension()
             .and_then(|value| value.to_str())
@@ -376,7 +389,7 @@ pub fn handle_files_json(method: &str, payload: &str) -> Result<String, String> 
 
 #[cfg(test)]
 mod tests {
-    use super::{handle_files_json, FILES_METHODS};
+    use super::{FILES_METHODS, handle_files_json};
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -384,9 +397,11 @@ mod tests {
     fn files_methods_are_quoted_for_inventories() {
         assert!(FILES_METHODS.contains(&"files.read_directory"));
         assert!(FILES_METHODS.contains(&"files.search_text"));
-        assert!(!FILES_METHODS
-            .iter()
-            .any(|method| method.starts_with("code.")));
+        assert!(
+            !FILES_METHODS
+                .iter()
+                .any(|method| method.starts_with("code."))
+        );
     }
 
     #[test]
@@ -408,6 +423,11 @@ mod tests {
             .filter_map(|entry| entry["name"].as_str().map(str::to_string))
             .collect();
         assert!(names.contains(&"readme.txt".to_string()));
+        let search = serde_json::json!({"rootPath": root,"query":"hello"}).to_string();
+        let result: serde_json::Value =
+            serde_json::from_str(&handle_files_json("files.search_text", &search).unwrap())
+                .unwrap();
+        assert_eq!(result["hits"][0]["filePath"], "readme.txt");
         fs::remove_dir_all(root).expect("cleanup");
     }
 }

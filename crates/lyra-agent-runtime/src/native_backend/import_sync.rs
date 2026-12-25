@@ -6,6 +6,7 @@ mod global;
 #[cfg(test)]
 mod global_tests;
 mod jsonc;
+pub(crate) mod scoped;
 
 use jsonc::read_jsonc_value;
 #[cfg(test)]
@@ -151,6 +152,7 @@ struct ImportCandidate {
 
 #[derive(Clone, Debug)]
 struct DetectionSnapshot {
+    scope_filter: Option<String>,
     source: ImportSourceId,
     source_fingerprint: String,
     candidates: Vec<ImportCandidate>,
@@ -196,6 +198,16 @@ fn write_provenance(provenance: &ProvenanceDocument) -> AgentRuntimeResult<()> {
 }
 
 fn home_dir() -> AgentRuntimeResult<PathBuf> {
+    // Windows resolves Known Folders independently of HOME/USERPROFILE.
+    // Keep every global source in the same isolated profile during integration tests.
+    #[cfg(debug_assertions)]
+    if let Some(root) = env::var_os("LYRA_TEST_IMPORT_HOME") {
+        let root = PathBuf::from(root);
+        if root.is_absolute() && root.is_dir() {
+            return Ok(root);
+        }
+        return Err(AgentRuntimeError::Core("invalid import profile".into()));
+    }
     dirs::home_dir()
         .ok_or_else(|| AgentRuntimeError::Core("home directory is unavailable".to_string()))
 }
@@ -533,7 +545,7 @@ fn codex_mcp(config_file: &Path, diagnostics: &mut Vec<Value>) -> BTreeMap<Strin
             return BTreeMap::new();
         }
     };
-    let parsed = match raw.parse::<toml::Value>() {
+    let parsed = match toml::from_str::<toml::Value>(&raw) {
         Ok(value) => value,
         Err(error) => {
             diagnostics.push(json!({ "path": config_file, "message": error.to_string() }));
@@ -1188,6 +1200,7 @@ fn scan_source(
             .collect(),
     );
     Ok(DetectionSnapshot {
+        scope_filter: None,
         source,
         source_fingerprint: hash_value(&fingerprint_value),
         candidates,
@@ -1199,7 +1212,7 @@ fn candidate_value(candidate: &ImportCandidate) -> Value {
     json!({
         "kind": candidate.kind, "scope": candidate.scope, "sourcePath": candidate.source_path,
         "sourceItemId": candidate.source_item_id, "targetId": candidate.target_id, "projectRoot": candidate.project_root, "destination": "global",
-        "status": candidate.status, "message": candidate.message, "enabled": candidate.enabled
+        "selectable": candidate.status == "pending" && current_target_fingerprint(candidate).is_none(), "status": candidate.status, "message": candidate.message, "enabled": candidate.enabled
     })
 }
 
@@ -1209,10 +1222,23 @@ fn detection_value(id: &str, snapshot: &DetectionSnapshot) -> Value {
         *counts.entry(candidate.status.clone()).or_default() += 1;
     }
     json!({
-        "detectionId": id, "sourceId": snapshot.source.id(),
+        "detectionId": id, "sourceId": snapshot.source.id(), "selective": true,
         "counts": counts, "candidates": snapshot.candidates.iter().map(candidate_value).collect::<Vec<_>>(),
         "diagnostics": snapshot.diagnostics
     })
+}
+
+fn scan_for_scope(source: ImportSourceId, preference: SourcePreference, filter: Option<String>) -> AgentRuntimeResult<DetectionSnapshot> {
+    let Some(scope) = filter else { return global::scan_all(source, preference) };
+    let path = if scope == "global" { None } else {
+        Some(PathBuf::from(projects::read_projects()?.into_iter()
+            .find(|p| p.id == scope && Path::new(&p.path).is_dir())
+            .ok_or_else(|| AgentRuntimeError::Core("Project unavailable".into()))?.path))
+    };
+    let mut snapshot = scan_source(source, path, preference)?;
+    apply_statuses(source, &mut snapshot.candidates);
+    snapshot.scope_filter = Some(scope);
+    Ok(snapshot)
 }
 
 pub(crate) fn import_detect(payload: Value) -> AgentRuntimeResult<Value> {
@@ -1226,13 +1252,14 @@ pub(crate) fn import_detect(payload: Value) -> AgentRuntimeResult<Value> {
         .get(source.id())
         .cloned()
         .unwrap_or_default();
-    let snapshot = global::scan_all(source, preference)?;
+    let snapshot = scan_for_scope(source, preference, string_opt(&payload,"scopeFilter"))?;
     let id = Uuid::new_v4().to_string();
     let value = detection_value(&id, &snapshot);
-    detection_cache()
+    let mut cache = detection_cache()
         .lock()
-        .map_err(|_| AgentRuntimeError::Core("import detection cache unavailable".to_string()))?
-        .insert(id, snapshot);
+        .map_err(|_| AgentRuntimeError::Core("import detection cache unavailable".to_string()))?;
+    cache.retain(|_, prior| prior.source.id() != snapshot.source.id());
+    cache.insert(id, snapshot);
     Ok(value)
 }
 
@@ -1396,7 +1423,7 @@ pub(crate) fn import_sync(payload: Value) -> AgentRuntimeResult<Value> {
         .get(snapshot.source.id())
         .cloned()
         .unwrap_or_default();
-    let fresh = global::scan_all(snapshot.source, preference)?;
+    let fresh = scan_for_scope(snapshot.source, preference, snapshot.scope_filter.clone())?;
     if fresh.source_fingerprint != snapshot.source_fingerprint {
         return Err(AgentRuntimeError::Core(
             "source changed since detection; detect again".to_string(),
@@ -1404,7 +1431,24 @@ pub(crate) fn import_sync(payload: Value) -> AgentRuntimeResult<Value> {
     }
     let mut provenance = read_provenance();
     let mut results = Vec::new();
-    for candidate in fresh.candidates {
+    let selected = payload.get("selected").map(|v| {
+        serde_json::from_value::<std::collections::BTreeSet<usize>>(v.clone())
+            .map_err(|_| AgentRuntimeError::Core("invalid selection".into()))
+    }).transpose()?;
+    if let Some(indices) = &selected {
+        if indices.is_empty() || indices.iter().any(|&i| {
+            !matches!((snapshot.candidates.get(i), fresh.candidates.get(i)),
+                (Some(old), Some(new)) if old.status == "pending" && new.status == "pending"
+                    && old.target_id == new.target_id && old.kind == new.kind)
+        }) {
+            return Err(AgentRuntimeError::Core("selection changed; detect again".into()));
+        }
+    }
+    for (index, mut candidate) in fresh.candidates.into_iter().enumerate() {
+        if let Some(indices) = &selected {
+            if !indices.contains(&index) { continue; }
+            candidate.enabled = false;
+        }
         if candidate.status == "synced" {
             global::initialize_project_policy(&candidate)?;
         }
@@ -1412,7 +1456,7 @@ pub(crate) fn import_sync(payload: Value) -> AgentRuntimeResult<Value> {
             results.push(json!({ "kind": candidate.kind, "scope": candidate.scope, "targetId": candidate.target_id, "status": candidate.status }));
             continue;
         }
-        match global::install(&candidate) {
+        match global::install_with_options(&candidate, selected.is_some()) {
             Ok((_, connection_error)) => {
                 let target_fingerprint = current_target_fingerprint(&candidate).unwrap_or_else(|| candidate.fingerprint.clone());
                 provenance.entries.retain(|entry| !(entry.source_id == fresh.source.id() && entry.kind == candidate.kind && entry.scope == candidate.scope && entry.source_item_id == candidate.source_item_id && entry.source_path == candidate.source_path.to_string_lossy() && entry.project_root == candidate.project_root));

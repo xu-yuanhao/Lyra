@@ -253,33 +253,14 @@ pub fn git_show_json(payload: String) -> Result<String> {
         .or(request.ref_)
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| "HEAD".to_string());
+    if ref_name != "HEAD" && (!(40..=64).contains(&ref_name.len())
+        || !ref_name.bytes().all(|b| b.is_ascii_hexdigit())) {
+        bail!("expected a commit object id");
+    }
     let output = run_git_checked(
         &repo.root,
-        [
-            "show",
-            "--stat",
-            "--patch",
-            "--find-renames",
-            "--find-copies",
-            "--max-count=1",
-            "--",
-            &ref_name,
-        ],
-    )
-    .or_else(|_| {
-        run_git_checked(
-            &repo.root,
-            [
-                "show",
-                "--stat",
-                "--patch",
-                "--find-renames",
-                "--find-copies",
-                "--max-count=1",
-                &ref_name,
-            ],
-        )
-    })?;
+        ["show", "--stat", "--patch", "--find-renames", "--max-count=1", &ref_name, "--"],
+    )?;
     serde_json::to_string(&GitShowResponse {
         working_dir: repo.working_dir,
         repository_root: path_to_string(&repo.root),

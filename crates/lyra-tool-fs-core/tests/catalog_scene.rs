@@ -66,11 +66,6 @@ fn scene_package_uses_state_signals() {
     };
     assert_eq!(infer_scene(&signals), ToolScene::ProjectCode);
 
-    let signals = ToolSceneSignals {
-        software_active: true,
-        ..ToolSceneSignals::default()
-    };
-    assert_eq!(infer_scene(&signals), ToolScene::Automation);
 
     let signals = ToolSceneSignals {
         active_tab_kind: Some("workbench".to_string()),
@@ -400,5 +395,30 @@ fn browser_gestures_expose_the_correct_public_arguments() {
     assert_eq!(
         schema("dialog")["required"],
         serde_json::json!(["dialogId", "accept", "effect"])
+    );
+}
+
+#[test]
+fn host_resources_do_not_manage_layout() {
+    let registry = ToolFsRegistry::default();
+    let mut actions: Vec<_> = registry
+        .manifests()
+        .iter()
+        .filter_map(|item| item.path.strip_prefix("/tools/workbench/"))
+        .collect();
+    actions.sort_unstable();
+    assert_eq!(
+        actions,
+        [
+            "activate_tab",
+            "capture_visual_evidence",
+            "close_tab",
+            "extract_tab_text",
+            "list_favorites",
+            "list_tabs",
+            "read_tab",
+            "read_workspace",
+            "remove_favorite",
+        ]
     );
 }

@@ -415,6 +415,7 @@ pub(crate) fn read_session(payload: Value) -> AgentRuntimeResult<Value> {
             .map(proactive_event_json)
             .collect::<Vec<_>>()
     );
+    snapshot["supportsCheckedDelete"] = Value::Bool(true);
     snapshot["ledger"] = session_ledger_summary(&root, &id);
     Ok(snapshot)
 }
@@ -593,9 +594,9 @@ fn project_session_window(
         let total = messages.len();
         let end = before_message_id
             .and_then(|id| {
-                messages.iter().position(|message| {
-                    message.get("id").and_then(Value::as_str) == Some(id)
-                })
+                messages
+                    .iter()
+                    .position(|message| message.get("id").and_then(Value::as_str) == Some(id))
             })
             .unwrap_or(total);
         let start = end.saturating_sub(message_limit);
@@ -1016,11 +1017,59 @@ pub(crate) fn list_sessions(payload: Value) -> AgentRuntimeResult<Value> {
             .and_then(Value::as_str)
             .cmp(&left.get("updatedAt").and_then(Value::as_str))
     });
-    sessions.truncate(limit);
+    let offset = payload.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let total = sessions.len();
+    sessions = sessions.into_iter().skip(offset).take(limit).collect();
+    let next = offset.saturating_add(sessions.len());
+    // Search one bounded index page. Avoid hydrating every dialog into the live cache.
+    if let Some(query) = string_opt(&payload, "query").filter(|q| !q.trim().is_empty()) {
+        let query = query.trim().to_lowercase();
+        sessions.retain(|row| {
+            if row["title"]
+                .as_str()
+                .is_some_and(|s| s.to_lowercase().contains(&query))
+            {
+                return true;
+            }
+            let Some(id) = row["id"].as_str() else {
+                return false;
+            };
+            if let Some(found) = try_state().and_then(|s| s.try_lock().ok()).and_then(|s| {
+                s.sessions
+                    .get(id)
+                    .filter(|v| v.dialog_loaded)
+                    .map(|v| matches_dialog(&v.snapshot, &query))
+            }) {
+                return found;
+            }
+            read_session_snapshot_from_disk(&root, Some(id.to_owned()))
+                .is_ok_and(|(_, _, snapshot)| matches_dialog(&snapshot, &query))
+        });
+    }
     Ok(json!({
+        "nextOffset": (next < total && limit > 0).then_some(next),
         "sessionsDir": root.join("sessions").display().to_string(),
         "sessions": sessions,
     }))
+}
+
+fn matches_dialog(snapshot: &Value, query: &str) -> bool {
+    snapshot["messages"].as_array().is_some_and(|items| {
+        items.iter().any(|m| {
+            matches!(m["role"].as_str(), Some("user" | "assistant"))
+                && m["text"]
+                    .as_str()
+                    .is_some_and(|s| s.to_lowercase().contains(query))
+        })
+    })
+}
+
+#[test]
+fn dialog_search_only_matches_visible_text() {
+    let dialog =
+        json!({"messages":[{"role":"user","text":"查找中文 Lyra"},{"role":"tool","text":"内部"}]});
+    assert!(matches_dialog(&dialog, "中文 lyra"));
+    assert!(!matches_dialog(&dialog, "内部"));
 }
 
 pub(crate) fn set_saved(payload: Value, saved: bool) -> AgentRuntimeResult<Value> {
@@ -1064,17 +1113,190 @@ pub(crate) fn archive_session(payload: Value) -> AgentRuntimeResult<Value> {
 
 pub(crate) fn delete_session(payload: Value) -> AgentRuntimeResult<Value> {
     let id = required_session_id(&payload)?;
+    let _persist = super::state::session_persist_gate()?;
     let mut state = state()
         .lock()
         .map_err(|_| AgentRuntimeError::Core("agent runtime state lock failed".to_string()))?;
-    delete_child_sessions(&mut state, &id);
-    state.sessions.remove(&id);
-    if state.active_session_id.as_deref() == Some(&id) {
+    let target = state
+        .sessions
+        .get(&id)
+        .ok_or_else(|| AgentRuntimeError::Core("Session not found".to_string()))?;
+    for (expected, field) in [
+        ("expectedWorkingDir", "workingDir"),
+        ("expectedUpdatedAt", "updatedAt"),
+    ] {
+        if let Some(value) = payload.get(expected) {
+            if value.as_str().is_none() || target.snapshot.get(field) != Some(value) {
+                return Err(AgentRuntimeError::Core(
+                    "Session changed before deletion".to_string(),
+                ));
+            }
+        }
+    }
+    let mut ids = std::collections::BTreeSet::from([id.clone()]);
+    loop {
+        let before = ids.len();
+        let children = state
+            .sessions
+            .values()
+            .filter(|session| {
+                parent_session_id_of(&session.snapshot).is_some_and(|parent| ids.contains(&parent))
+            })
+            .map(|session| session.id.clone())
+            .collect::<Vec<_>>();
+        ids.extend(children);
+        if ids.len() == before {
+            break;
+        }
+    }
+    if ids.iter().any(|id| {
+        let snapshot = &state.sessions[id].snapshot;
+        snapshot.get("turnStatus").and_then(Value::as_str) == Some("running")
+            || super::session_runtime::active_turn_id(id).is_some()
+            || super::subagent::snapshot_has_running_workers(snapshot)
+    }) {
+        return Err(AgentRuntimeError::Core(
+            "A session is still running".to_string(),
+        ));
+    }
+    let staged = stage_session_stores(&state.root, &ids)?;
+    for target in &ids {
+        state.sessions.remove(target);
+    }
+    if state
+        .active_session_id
+        .as_ref()
+        .is_some_and(|active| ids.contains(active))
+    {
         state.active_session_id = None;
     }
-    let _ = delete_session_store(&state.root, &id);
-    state.save_state()?;
-    Ok(json!({ "sessionId": id, "deleted": true }))
+    // Stores are already outside the startup scan. A metadata write or
+    // tombstone cleanup failure must not be presented as an undeleted session.
+    let metadata_pending = state.save_state().is_err();
+    drop(state);
+    drop(_persist);
+    let cleanup_pending = staged.is_some_and(|path| fs::remove_dir_all(path).is_err());
+    Ok(json!({
+        "sessionId": id,
+        "deleted": true,
+        "cleanupPending": cleanup_pending,
+        "metadataPending": metadata_pending,
+    }))
+}
+
+fn stage_session_stores(
+    root: &Path,
+    ids: &std::collections::BTreeSet<String>,
+) -> AgentRuntimeResult<Option<PathBuf>> {
+    let store_error = || AgentRuntimeError::Core("Cannot remove session storage".to_string());
+    let directory = root.join("sessions");
+    match fs::symlink_metadata(&directory) {
+        Ok(metadata) if is_session_storage_directory(&metadata) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        _ => return Err(store_error()),
+    }
+    let mut stores = Vec::new();
+    for id in ids {
+        if !matches!(Path::new(id).components().next(), Some(std::path::Component::Normal(part)) if part == std::ffi::OsStr::new(id))
+        {
+            return Err(store_error());
+        }
+        let path = directory.join(id);
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if is_session_storage_directory(&metadata) => stores.push((id, path)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return Err(store_error()),
+        }
+    }
+    if stores.is_empty() {
+        return Ok(None);
+    }
+    let staged = root.join(format!(".session-delete-{}", Uuid::new_v4()));
+    fs::create_dir(&staged).map_err(|_| store_error())?;
+    let mut moved = Vec::new();
+    for (id, source) in stores {
+        let destination = staged.join(id);
+        if fs::rename(&source, &destination).is_err() {
+            let mut failed_restore = false;
+            for (old, new) in moved.into_iter().rev() {
+                if fs::rename(new, old).is_err() {
+                    failed_restore = true;
+                }
+            }
+            if failed_restore {
+                return Err(AgentRuntimeError::Core(
+                    "Session storage requires recovery".to_string(),
+                ));
+            }
+            let _ = fs::remove_dir(&staged);
+            return Err(store_error());
+        }
+        moved.push((source, destination));
+    }
+    Ok(Some(staged))
+}
+
+fn is_session_storage_directory(metadata: &fs::Metadata) -> bool {
+    if !metadata.file_type().is_dir() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // Windows directory junctions can also carry the reparse-point attribute.
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod session_delete_storage_tests {
+    use super::*;
+
+    #[test]
+    fn moves_only_selected_stores_outside_session_scan() {
+        let root = tempfile::tempdir().expect("temp root");
+        let sessions = root.path().join("sessions");
+        for id in ["parent", "child", "untouched"] {
+            fs::create_dir_all(sessions.join(id)).unwrap();
+            fs::write(sessions.join(id).join("session.sqlite"), id).unwrap();
+        }
+        let ids = std::collections::BTreeSet::from(["parent".to_string(), "child".to_string()]);
+        let staged = stage_session_stores(root.path(), &ids).unwrap().unwrap();
+        assert_eq!(staged.parent(), Some(root.path()));
+        assert_eq!(
+            fs::read(staged.join("parent/session.sqlite")).unwrap(),
+            b"parent"
+        );
+        assert!(!sessions.join("parent").exists());
+        assert!(!sessions.join("child").exists());
+        assert_eq!(
+            fs::read(sessions.join("untouched/session.sqlite")).unwrap(),
+            b"untouched"
+        );
+    }
+
+    #[test]
+    fn invalid_store_preflight_does_not_move_valid_stores() {
+        let root = tempfile::tempdir().expect("temp root");
+        let sessions = root.path().join("sessions");
+        fs::create_dir_all(sessions.join("valid")).unwrap();
+        fs::write(sessions.join("valid/session.sqlite"), "keep").unwrap();
+        fs::write(sessions.join("wrong-type"), "not a directory").unwrap();
+        let ids = std::collections::BTreeSet::from(["valid".to_string(), "wrong-type".to_string()]);
+        assert!(stage_session_stores(root.path(), &ids).is_err());
+        assert_eq!(
+            fs::read(sessions.join("valid/session.sqlite")).unwrap(),
+            b"keep"
+        );
+        assert_eq!(
+            fs::read(sessions.join("wrong-type")).unwrap(),
+            b"not a directory"
+        );
+    }
 }
 
 pub(crate) fn bind_project(payload: Value) -> AgentRuntimeResult<Value> {

@@ -1,3 +1,4 @@
+mod computer_host;
 mod elevated_helper;
 mod handlers;
 mod host_companions;
@@ -113,6 +114,9 @@ const MAX_RUNTIME_FRAME_BYTES: usize = 8 * 1024 * 1024;
 const OUTGOING_QUEUE_CAPACITY: usize = 1_024;
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--computer-host") {
+        return computer_host::run();
+    }
     let arguments = std::env::args().skip(1).collect::<Vec<_>>();
     if arguments
         .iter()
@@ -152,6 +156,17 @@ fn main() {
         lyra_process_lifecycle_core::run_parent_watcher_from_args(arguments.iter().cloned())
     {
         std::process::exit(code);
+    }
+
+    // Tether the daemon to the process that spawned it. The spawner passes
+    // its pid in LYRA_DAEMON_HOST_PID (set by the desktop's runtime client
+    // for the Electron/utility layer, and by the agent host for the exec
+    // child it supervises). Without this, a crashed or force-killed spawner
+    // left role daemons holding the runtime pipes and locks for hours; on
+    // Windows nothing else ends this process when its host dies.
+    #[cfg(any(unix, windows))]
+    {
+        let _ = lyra_process_lifecycle_core::tether_daemon_to_host_from_env();
     }
 
     // Bind the daemon's life to its spawner (the Electron main process) before

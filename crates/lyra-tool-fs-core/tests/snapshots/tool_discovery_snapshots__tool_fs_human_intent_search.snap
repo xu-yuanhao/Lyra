@@ -1,6 +1,5 @@
 ---
 source: crates/lyra-tool-fs-core/tests/tool_discovery_snapshots.rs
-assertion_line: 97
 expression: pretty(&snapshot)
 ---
 {
@@ -37,6 +36,32 @@ expression: pretty(&snapshot)
       },
       {
         "domain": "browser",
+        "handle": null,
+        "matchReason": "bm25",
+        "matchedFields": [
+          "bm25"
+        ],
+        "miniSchemaParameterNames": [
+          "effect",
+          "url",
+          "newTab",
+          "tabId",
+          "targetMode",
+          "timeoutMs"
+        ],
+        "miniSchemaRequired": [
+          "effect",
+          "url"
+        ],
+        "operation": "navigate",
+        "path": "/tools/browser/navigate",
+        "runHint": "tool_fs_run with path: /tools/browser/navigate; operation: navigate; provide args matching miniSchema.",
+        "score": 1.0,
+        "summary": "Open a URL in the agent's browser task tabs (not the user-visible workbench). targetMode=live uses the shared browser profile; targetMode=isolated uses a private background instance. Omit tabId to preserve the current page; pass tabId to replace it deliberately.",
+        "title": "Navigate browser"
+      },
+      {
+        "domain": "browser",
         "handle": "browser_reload",
         "matchReason": "bm25",
         "matchedFields": [
@@ -58,32 +83,9 @@ expression: pretty(&snapshot)
         "score": 1.0,
         "summary": "Reload the current task tab, optionally bypassing cache. Preserve tab identity; do not reload an in-progress form merely to refresh its map.",
         "title": "Reload browser page"
-      },
-      {
-        "domain": "browser",
-        "handle": null,
-        "matchReason": "bm25",
-        "matchedFields": [
-          "bm25"
-        ],
-        "miniSchemaParameterNames": [
-          "cropQr",
-          "maxCodes",
-          "region",
-          "tabId",
-          "targetMode",
-          "timeoutMs"
-        ],
-        "miniSchemaRequired": [],
-        "operation": "detect_qr",
-        "path": "/tools/browser/detect_qr",
-        "runHint": "tool_fs_run with path: /tools/browser/detect_qr; operation: detect_qr; provide args matching miniSchema.",
-        "score": 1.0,
-        "summary": "Capture the current browser viewport and detect QR codes with device-pixel bounds, optional QR-only crops, and vact-compatible captureId.",
-        "title": "Detect browser QR codes"
       }
     ],
-    "total": 27
+    "total": 26
   },
   "code": {
     "domain": null,
@@ -154,8 +156,12 @@ expression: pretty(&snapshot)
         "miniSchemaParameterNames": [
           "osRef",
           "action",
+          "actionName",
           "direction",
           "effect",
+          "fromX",
+          "fromY",
+          "key",
           "mode",
           "pages",
           "sensitiveValueRef",
@@ -168,7 +174,7 @@ expression: pretty(&snapshot)
         "path": "/tools/computer/act",
         "runHint": "tool_fs_run with path: /tools/computer/act; operation: act; provide args matching miniSchema.",
         "score": 1.0,
-        "summary": "Press, focus, set text, or otherwise act on a native desktop node by osRef (atspi:<path>); returns a before/after diff. Supported actions on this OS: press/focus/setText/toggle/select/scroll.",
+        "summary": "Press, focus, set text, or otherwise act on a native desktop node by osRef (uia:<path>); returns a before/after diff. Supported actions on this OS: press/focus/setText/typeText/toggle/select/scroll/pressKey/secondaryAction/drag. pressKey sends key combinations (e.g. ctrl+c). secondaryAction invokes a non-primary accessibility action (e.g. ShowMenu / AXShowMenu).",
         "title": "Act on computer node"
       }
     ],
@@ -176,74 +182,70 @@ expression: pretty(&snapshot)
   },
   "terminal": {
     "domain": null,
-    "fallbackListPath": "/tools/workbench",
+    "fallbackListPath": "/tools/computer",
     "query": "terminal shell 终端 跑测试",
     "recommendedNextAction": "Use the highest ranked result when it matches the task; otherwise refine the search query or call tool_fs_list as a fallback.",
     "scene": "terminal",
     "topResults": [
       {
-        "domain": "workbench",
-        "handle": null,
+        "domain": "computer",
+        "handle": "computer_explain",
         "matchReason": "bm25",
         "matchedFields": [
           "bm25"
         ],
         "miniSchemaParameterNames": [
-          "paneId",
-          "sessionId",
-          "terminalTabId"
+          "osRef"
         ],
         "miniSchemaRequired": [],
-        "operation": "close_terminal",
-        "path": "/tools/workbench/close_terminal",
-        "runHint": "tool_fs_run with path: /tools/workbench/close_terminal; operation: close_terminal; provide args matching miniSchema.",
+        "operation": "explain",
+        "path": "/tools/computer/explain",
+        "runHint": "tool_fs_run with toolHandle: computer_explain; operation: explain; provide args matching miniSchema.",
         "score": 1.0,
-        "summary": "Close a terminal pane by session, pane, or terminal tab id.",
-        "title": "Close terminal pane"
+        "summary": "Explain whether semantic OS control is available, whether an osRef is still resolvable, and the recommended next path.",
+        "title": "Explain computer node"
       },
       {
-        "domain": "workbench",
-        "handle": null,
+        "domain": "computer",
+        "handle": "computer_find",
         "matchReason": "bm25",
         "matchedFields": [
           "bm25"
         ],
         "miniSchemaParameterNames": [
-          "paneId",
-          "sessionId",
-          "terminalTabId"
+          "maxResults",
+          "nameIncludes",
+          "role",
+          "strategy"
         ],
         "miniSchemaRequired": [],
-        "operation": "focus_terminal",
-        "path": "/tools/workbench/focus_terminal",
-        "runHint": "tool_fs_run with path: /tools/workbench/focus_terminal; operation: focus_terminal; provide args matching miniSchema.",
+        "operation": "find",
+        "path": "/tools/computer/find",
+        "runHint": "tool_fs_run with toolHandle: computer_find; operation: find; provide args matching miniSchema.",
         "score": 1.0,
-        "summary": "Focus a terminal pane by session, pane, or terminal tab id.",
-        "title": "Focus terminal pane"
+        "summary": "Find native desktop nodes by role and name within a fresh accessibility snapshot, returning osRefs.",
+        "title": "Find computer accessibility node"
       },
       {
-        "domain": "workbench",
-        "handle": null,
+        "domain": "computer",
+        "handle": "computer_map",
         "matchReason": "bm25",
         "matchedFields": [
           "bm25"
         ],
         "miniSchemaParameterNames": [
-          "terminalTabId",
-          "placement",
-          "targetIndex"
+          "maxNodes",
+          "strategy"
         ],
-        "miniSchemaRequired": [
-          "terminalTabId"
-        ],
-        "operation": "move_terminal",
-        "path": "/tools/workbench/move_terminal",
-        "runHint": "tool_fs_run with path: /tools/workbench/move_terminal; operation: move_terminal; provide args matching miniSchema.",
+        "miniSchemaRequired": [],
+        "operation": "map",
+        "path": "/tools/computer/map",
+        "runHint": "tool_fs_run with toolHandle: computer_map; operation: map; provide args matching miniSchema.",
         "score": 1.0,
-        "summary": "Move a terminal tab between the dock and workspace.",
-        "title": "Move terminal tab"
+        "summary": "Read the focused native app's accessibility tree (uia:<path>) for semantic, non-visual control. Does not operate host-managed resources.",
+        "title": "Map computer accessibility tree"
       }
     ],
-    "total": 10
+    "total": 3
   }
 }

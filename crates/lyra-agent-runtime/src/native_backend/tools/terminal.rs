@@ -11,6 +11,13 @@ pub(crate) async fn execute_terminal_tool_adapter(
     arguments: Value,
     started_at: &str,
 ) -> Value {
+    if host_method == "terminal.write" {
+        warn_rollback(
+            session_id,
+            turn_id,
+            "交互终端输入没有可靠的进程结束边界，无法保证文件回退。",
+        );
+    }
     execute_host_tool_adapter(
         session_id,
         turn_id,

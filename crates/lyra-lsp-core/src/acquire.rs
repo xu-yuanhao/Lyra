@@ -647,7 +647,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lyra-lsp-npm-bin-{stamp}"));
         let bin = dir.join("node_modules").join(".bin");
         fs::create_dir_all(&bin).expect("bin dir");
-        let shim = bin.join("yaml-language-server");
+        let shim = bin.join(if cfg!(windows) {
+            "yaml-language-server.cmd"
+        } else {
+            "yaml-language-server"
+        });
         fs::write(&shim, "#!/bin/sh\n").expect("shim");
         let found = find_program_in_dir(&dir, "yaml-language-server").expect("shim");
         assert_eq!(found, shim);

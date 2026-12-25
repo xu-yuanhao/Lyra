@@ -1,0 +1,34 @@
+@supports (app-region: drag) {
+  .title-region {
+    height: env(titlebar-area-height, 3rem);
+    min-height: 3rem;
+    padding-inline-end: max(1rem, calc(100vw - env(titlebar-area-width, 100vw)));
+  }
+}
+html.dark { color-scheme: dark; }
+/* Native hit testing. Never capture pointer input for controls, documents
+   or embedded views. While a popup is open its outside click must dismiss it. */
+body, .drag-region { app-region: drag; }
+body:has(:is([role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]):not([hidden],[data-closed],[hidden] *)) :is(.drag-region),
+body:has(:is([role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]):not([hidden],[data-closed],[hidden] *)),
+:is(button, a, label, input, textarea, select, summary, canvas, video, iframe,
+    [contenteditable], [draggable="true"], [data-no-drag], [data-copyable], [data-message-body] :is(p, li, code, table, blockquote), pre,
+    [role="button"], [role="tab"], [role="option"], [role="treeitem"],
+    [role="combobox"], [role="switch"], [role="slider"], [role="checkbox"],
+    [role="menuitem"], [role="scrollbar"], [role="separator"][tabindex],
+    [data-slot="scroll-area-viewport"], [data-slot="message-scroller-viewport"], [data-scroll-viewport],
+    [data-slot="scroll-area-scrollbar"], [data-slot="input-group"],
+    [data-slot="resizable-handle"], [data-slot="code-block-content"],
+    [data-slot="alert-description"], [data-slot="tooltip-trigger"],
+    .tab-viewport, .xterm) { app-region: no-drag; }
+
+/* Selection belongs to documents and editable surfaces, not application chrome. */
+body { user-select: none; }
+:is(input, textarea, [contenteditable]:not([contenteditable="false"]), [data-copyable], [data-message-body], [data-slot="alert-description"], [data-slot="code-block-content"], pre, .xterm, .xterm-rows) { user-select: text; }
+:is(button, [role="button"], [role="tab"], [role="menuitem"], [role="option"], [data-slot="kbd"], [data-slot="code-block-header"], [data-slot="badge"], [data-slot="tooltip-content"]) { user-select: none; }
+
+/* Passive help must never intercept an adjacent control. */
+[data-slot="tooltip-content"], [data-slot="tooltip-content"] *, :has(> [data-slot="tooltip-content"]) {
+  pointer-events: none !important;
+  app-region: no-drag;
+}

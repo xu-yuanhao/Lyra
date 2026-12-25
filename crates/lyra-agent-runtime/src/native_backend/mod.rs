@@ -77,6 +77,7 @@ mod memory_job_budget;
 mod memory_layer;
 mod memory_layer_projection;
 mod memory_retrieval_policy;
+mod memory_scope;
 mod memory_stability_policy;
 mod memory_store;
 mod network;
@@ -186,6 +187,7 @@ impl AgentRuntimeBackend for LyraAgentBackend {
             "agent.todo.read-project" => project_todo_read_for_project(payload),
             "agent.session.createTemporary" => create_temporary_session(payload),
 
+            "agent.memory.browse" => browse_memory(payload),
             "agent.memory.snapshot" => memory_snapshot(payload),
             "agent.memory.audit" => memory_audit(payload),
             "agent.memory.recover.run" => recover_memory(payload),
@@ -217,9 +219,12 @@ impl AgentRuntimeBackend for LyraAgentBackend {
             "agent.proactive.openSession" => proactive_open_session(payload),
             "agent.rollback.preview" => rollback_preview(payload),
             "agent.rollback.restore" => rollback_restore(payload),
+            "agent.rollback.restoreConversation" => rollback_restore_conversation(payload),
             "agent.message.resolve" => resolve_message_from_payload(&payload),
             "agent.permission.respond" => respond_permission(payload),
             "agent.permissionPolicy.read" => read_permission_policy(),
+            "agent.permissionPolicy.inspect" => inspect_permission_policy(),
+            "agent.permissionPolicy.restrictToApproval" => restrict_permission_policy(payload),
             "agent.permissionPolicy.setMode" => set_permission_policy_mode(payload),
             "agent.elevation.setSecret" => set_elevation_secret(payload),
             "agent.elevation.clear" => clear_elevation_secret(),
@@ -244,6 +249,7 @@ impl AgentRuntimeBackend for LyraAgentBackend {
             "agent.models.delete" => delete_model(payload),
             "agent.models.refresh" => refresh_models(payload),
             "agent.skills.list" => skill_list(),
+            "agent.skills.edit" => skill_edit(payload),
             "agent.skills.inspect" => skill_inspect(payload),
             "agent.skills.activate" => set_skill_active(payload, true),
             "agent.skills.deactivate" => set_skill_active(payload, false),
@@ -255,6 +261,7 @@ impl AgentRuntimeBackend for LyraAgentBackend {
             "agent.skills.updateStoreConfig" => skill_update_store_config(payload),
             "agent.mcp.list" => execute_mcp_state_change("mcp_server_list", &payload)
                 .map_err(AgentRuntimeError::Core),
+            "agent.mcp.test" => mcp_server_test(payload),
             "agent.mcp.upsert" => mcp_server_upsert(payload),
             "agent.mcp.setEnabled" => mcp_catalog::set_enabled(payload),
             "agent.mcp.remove" => mcp_server_remove(payload),
@@ -272,6 +279,9 @@ impl AgentRuntimeBackend for LyraAgentBackend {
                 .map_err(AgentRuntimeError::Core),
             "agent.import.listSources" => import_list_sources(),
             "agent.import.getPreferences" => import_get_preferences(),
+            "agent.import.scopedReviewStatus" => Ok(json!({"scopedReviewVersion": 1})),
+            "agent.import.previewScoped" => import_sync::scoped::preview_scoped(payload),
+            "agent.import.commitSelected" => import_sync::scoped::commit_selected(payload),
             "agent.import.setPreferences" => import_set_preferences(payload),
             "agent.import.detect" => import_detect(payload),
             "agent.import.sync" => import_sync(payload),

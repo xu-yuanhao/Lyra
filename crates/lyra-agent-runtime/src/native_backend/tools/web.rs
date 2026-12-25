@@ -1290,6 +1290,35 @@ fn web_fetch_token_budget(
     })
 }
 
+// Reuse successful, identical public searches only inside a single turn.
+// Keep network I/O outside the lock so independent calls still run in parallel.
+pub(crate) fn tool_web_search_for_turn(session: &str, turn: &str, input: &Value) -> NativeToolResult {
+    type Cache = std::collections::VecDeque<((String,String,String,Option<String>,usize), Instant, Value)>;
+    static RECENT: std::sync::OnceLock<std::sync::Mutex<Cache>> = std::sync::OnceLock::new();
+    if turn.is_empty() || session.is_empty() || input["noCache"] == true {
+        return tool_web_search(input);
+    }
+    let key = (session.to_owned(), turn.to_owned(), required_value_string(input,"query")?,
+        value_string(input,"provider"),value_usize(input,"limit", WEB_SEARCH_DEFAULT_LIMIT, WEB_SEARCH_MAX_LIMIT));
+    let cache = RECENT.get_or_init(Default::default);
+    if let Ok(mut entries) = cache.lock() {
+        entries.retain(|(_,at,_)| at.elapsed() < Duration::from_secs(90));
+        if let Some((_,_,raw)) = entries.iter().find(|(k,_,_)| k == &key) {
+            let mut raw = raw.clone();
+            raw["reused"] = json!(true);
+            return Ok(NativeToolSuccess { content: web_search_content(&key.2,raw["results"].as_array().unwrap()), raw,
+                recommended_next_action: Some("Same query already answered. Inspect a primary source instead.".into()) });
+        }
+    }
+    let result = tool_web_search(input)?;
+    if result.raw["results"].as_array().is_some_and(|a| !a.is_empty())
+        && result.content.len() < 64000 && let Ok(mut entries) = cache.lock() {
+        if entries.len() >= 32 { entries.pop_front(); }
+        entries.push_back((key,Instant::now(),result.raw.clone()));
+    }
+    Ok(result)
+}
+
 pub(crate) fn tool_web_search(input: &Value) -> NativeToolResult {
     let query = required_value_string(input, "query")?;
     let limit = value_usize(

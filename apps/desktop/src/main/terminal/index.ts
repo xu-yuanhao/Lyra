@@ -1,1 +1,0 @@
-export { createTerminalIpcBridge } from "./service";

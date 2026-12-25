@@ -120,7 +120,7 @@ fn backfill_registry(root: &Path) -> AgentRuntimeResult<Registry> {
     Ok(registry)
 }
 
-fn read_projects() -> AgentRuntimeResult<Vec<Project>> {
+pub(crate) fn read_projects() -> AgentRuntimeResult<Vec<Project>> {
     let _guard = registry_lock()
         .lock()
         .map_err(|_| AgentRuntimeError::Core("project registry lock failed".into()))?;

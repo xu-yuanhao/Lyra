@@ -796,6 +796,16 @@ pub(super) fn apply_memory_mutation(record: &mut LongTermMemoryRecord, mutation:
         record.category = normalize_category(category);
     }
     if let Some(fact) = mutation.fact {
+        // A fact-only edit must also update its structured mirror without
+        // replacing any other fields maintained by the memory store.
+        if mutation.content.is_none() {
+            if record.content.get("text").and_then(Value::as_str) == Some(record.fact.as_str()) {
+                record.content["text"] = Value::String(fact.clone());
+            }
+            if let Some(mirror) = record.content.get_mut("fact") {
+                *mirror = Value::String(fact.clone());
+            }
+        }
         record.fact = fact;
     }
     if let Some(content) = mutation.content {
@@ -974,7 +984,7 @@ pub(super) fn memory_priority_for_record(scope: &str, category: &str) -> i64 {
         "user_profile" => 82,
         "project" => 76,
         "goal" => 90,
-        _ if scope == "project" => 70,
+        _ if memory_scope::public(scope) == "project" => 70,
         _ if scope == "global" => 48,
         _ => 40,
     }

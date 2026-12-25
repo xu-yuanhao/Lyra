@@ -261,7 +261,6 @@ pub(super) fn scene_for_session(session_id: &str) -> ToolScene {
                 "tabKind",
                 "surfaceKind",
                 "appId",
-                "softwareId",
             ]
             .into_iter()
             .filter_map(|field| snapshot.get(field).and_then(Value::as_str))

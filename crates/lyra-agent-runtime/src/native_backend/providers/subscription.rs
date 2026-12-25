@@ -261,13 +261,14 @@ pub(crate) fn complete_login(payload: &Value) -> AgentRuntimeResult<Subscription
             AgentRuntimeError::Core("login flow expired or was not started".to_string())
         })?;
     let callback = string_field(payload, "callbackInput").unwrap_or_default();
+    if pending_login.account_id != account {
+        return Err(AgentRuntimeError::Core("login provider mismatch".into()));
+    }
     if !pending_login.state.is_empty() {
-        if let Some(returned) = query_param(&callback, "state") {
-            if returned != pending_login.state {
+        if query_param(&callback, "state").as_deref() != Some(pending_login.state.as_str()) {
                 return Err(AgentRuntimeError::Core(
                     "login state did not match".to_string(),
                 ));
-            }
         }
     }
     let token = if let Some(device_code) = pending_login.device_code.clone() {
@@ -315,7 +316,7 @@ pub(crate) fn refresh_if_needed(
     let mut next = provider.clone();
     next.api_key = Some(refreshed.to_secret());
     if let Some(dispatcher) = dispatcher {
-        if let Ok(reference) = store_secret(dispatcher, &provider.label, &refreshed.to_secret()) {
+        if let Ok(reference) = store_secret(dispatcher, &provider.route_id, &refreshed.to_secret()) {
             next.api_key_ref = Some(reference);
             next.api_key = Some(refreshed.to_secret());
         }
@@ -690,6 +691,9 @@ fn start_snowflake(flow_id: &str, account: &str, payload: &Value) -> AgentRuntim
         .ok_or_else(|| {
             AgentRuntimeError::Core("Snowflake account locator is required".to_string())
         })?;
+    if !locator.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_' || c == b'.') {
+        return Err(AgentRuntimeError::Core("Invalid account locator".into()));
+    }
     let (verifier, challenge) = pkce_pair();
     let state = uuid_lite();
     let redirect = "http://127.0.0.1:1457/".to_string();
@@ -961,10 +965,9 @@ fn http_client() -> AgentRuntimeResult<reqwest::blocking::Client> {
 }
 
 fn remember(login: PendingLogin, flow_id: &str) -> AgentRuntimeResult<()> {
-    pending()
-        .lock()
-        .map_err(|_| AgentRuntimeError::Core("login state lock failed".to_string()))?
-        .insert(flow_id.to_string(), login);
+    let mut flows = pending().lock().map_err(|_| AgentRuntimeError::Core("login state lock failed".to_string()))?;
+    flows.retain(|_, old| old.account_id != login.account_id);
+    flows.insert(flow_id.to_string(), login);
     Ok(())
 }
 

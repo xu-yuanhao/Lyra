@@ -544,8 +544,8 @@ fn streaming_textual_tool_call_is_rejected() {
     }));
     let stream = concat!(
         "data: {\"choices\":[{\"delta\":{\"content\":\"好的，我来打开。\\n\\n\"}}]}\n\n",
-        "data: {\"choices\":[{\"delta\":{\"content\":\"[Tool call: software_invoke_capability({\\\"softwareId\\\":\\\"browser-search\\\",\"}}]}\n\n",
-        "data: {\"choices\":[{\"delta\":{\"content\":\"\\\"capabilityId\\\":\\\"browser-search.openUrl\\\",\\\"input\\\":{\\\"url\\\":\\\"https://vimeo.com/1148303712\\\"}})]\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"[Tool call: mcp_tool_execute({\\\"serverId\\\":\\\"fixture\\\",\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"\\\"toolName\\\":\\\"openUrl\\\",\\\"input\\\":{\\\"url\\\":\\\"https://vimeo.com/1148303712\\\"}})]\"}}]}\n\n",
         "data: [DONE]\n\n",
     );
 

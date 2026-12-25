@@ -17,7 +17,7 @@ pub(crate) const PROTOCOL_FAMILY: &str = "ollama_chat";
 pub(crate) const CHAT_ENDPOINT_PATH: &str = "api/chat";
 pub(crate) const TAGS_ENDPOINT_PATH: &str = "api/tags";
 
-pub(crate) use discovery::discover_models;
+pub(crate) use discovery::{discover_models,ensure_local_capabilities};
 pub(crate) use request::build_request_body;
 pub(crate) use response::parse_response_body;
 pub(crate) use stream::parse_streaming_response;

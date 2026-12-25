@@ -97,7 +97,8 @@ fn shell_request(command: &str) -> TerminalCreateRequest {
         session_id: None,
         title: Some("test".to_string()),
         cwd: None,
-        shell: None,
+        // The Windows command fixtures use PowerShell syntax even if Git Bash is the default.
+        shell: cfg!(windows).then(|| "powershell.exe".to_string()),
         cols: 80,
         rows: 24,
         source: Some("ai".to_string()),

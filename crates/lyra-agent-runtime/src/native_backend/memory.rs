@@ -121,9 +121,16 @@ pub(crate) fn recover_memory(payload: Value) -> AgentRuntimeResult<Value> {
             .lock()
             .map_err(|_| AgentRuntimeError::Core("agent runtime state lock failed".to_string()))?;
         let session_id = state.resolve_session_id(string_opt(&payload, "sessionId"))?;
+        let allowed = memory_scope::combined(memory_scope::for_dir(
+            state
+                .sessions
+                .get(&session_id)
+                .and_then(|s| projects::snapshot_root(&s.snapshot)),
+        ));
         let shared_memory = list_long_term_memory(
             &state.root,
             MemoryQuery {
+                scope: Some(allowed.clone()),
                 layer: Some(LAYER_SHARED.to_string()),
                 limit: 24,
                 ..MemoryQuery::default()
@@ -132,6 +139,7 @@ pub(crate) fn recover_memory(payload: Value) -> AgentRuntimeResult<Value> {
         let frozen_memory = list_long_term_memory(
             &state.root,
             MemoryQuery {
+                scope: Some(allowed.clone()),
                 layer: Some(LAYER_FROZEN.to_string()),
                 limit: 24,
                 ..MemoryQuery::default()
@@ -142,6 +150,22 @@ pub(crate) fn recover_memory(payload: Value) -> AgentRuntimeResult<Value> {
             .sessions
             .get_mut(&session_id)
             .ok_or_else(|| AgentRuntimeError::Core(format!("session not found: {session_id}")))?;
+        if payload["interruptedOnly"] == true
+            && (session.snapshot["activeTurnId"].is_string()
+                || session.snapshot["follow"]["running"] == true)
+        {
+            return Err(AgentRuntimeError::Core("Session is running".into()));
+        }
+        if payload["interruptedOnly"] == true
+            && !session.runtime_turns.last().is_some_and(|turn| {
+                matches!(
+                    turn["state"].as_str(),
+                    Some("interrupted" | "recovering_after_reload" | "recovering_after_crash")
+                ) && turn["failureKind"] != "recover_after_reload"
+            })
+        {
+            return Err(AgentRuntimeError::Core("No interrupted turn".into()));
+        }
         let active_turn_id = session
             .snapshot
             .get("activeTurnId")
@@ -234,7 +258,7 @@ pub(crate) fn active_clarification_projection(
 fn memory_fact_projection_json(record: &LongTermMemoryRecord) -> Value {
     json!({
         "id": record.id,
-        "scope": record.scope,
+        "scope":memory_scope::public(&record.scope),"projectId":memory_scope::owner(&record.scope),
         "category": record.category,
         "fact": record.fact,
         "content": record.content,
@@ -439,8 +463,6 @@ fn is_high_value_tool(name: &str, action: &str) -> bool {
             | "clarification"
             | "permission"
             | "todo"
-            | "software"
-            | "software_invoke_capability"
             | "file_write"
             | "file_edit"
             | "file_multiedit"
@@ -661,11 +683,12 @@ fn with_longterm_deprecation(mut value: Value) -> Value {
 
 pub(crate) fn long_term_memory_create(payload: Value) -> AgentRuntimeResult<Value> {
     let root = runtime_root_for_memory()?;
-    let mutation = memory_create_mutation(&payload)?;
+    let mut mutation = memory_create_mutation(&payload)?;
+    mutation.scope = Some(memory_scope::write_scope(&payload)?);
     let record = create_long_term_memory(&root, mutation)?;
     Ok(with_longterm_deprecation(json!({
         "record": memory_record_json(&record),
-        "records": list_memory_summaries(&root, MemoryQuery { limit: 24, ..MemoryQuery::default() })?,
+        "records": list_memory_summaries(&root, MemoryQuery { scope:Some(memory_scope::read_scope(&payload)?),limit: 24, ..MemoryQuery::default() })?,
     })))
 }
 
@@ -674,10 +697,14 @@ pub(crate) fn long_term_memory_search(payload: Value) -> AgentRuntimeResult<Valu
         return long_term_memory_list(payload);
     }
     let root = runtime_root_for_memory()?;
-    let query = memory_query_from_payload(&payload, true);
+    let mut query = memory_query_from_payload(&payload, true);
+    query.scope = Some(memory_scope::read_scope(&payload)?);
     let query_text = query.query.clone();
-    let working_dir =
-        string_opt(&payload, "workingDir").or_else(|| string_opt(&payload, "working_dir"));
+    let owner = memory_scope::resolve(&payload)?;
+    let working_dir = projects::read_projects()?
+        .into_iter()
+        .find(|p| Some(memory_scope::key(&p.id)) == owner)
+        .map(|p| p.path);
     let explain = query.explain;
     let records = search_ranked_long_term_memory(&root, query)?;
     let session_recall = query_text
@@ -711,6 +738,11 @@ pub(crate) fn long_term_memory_search(payload: Value) -> AgentRuntimeResult<Valu
 }
 
 pub(crate) fn long_term_memory_update(payload: Value) -> AgentRuntimeResult<Value> {
+    if payload.get("sessionId").is_some()
+        || payload.get("projectId").is_some() && payload.get("scope").is_none()
+    {
+        check_memory_tool(&payload, "memory_update")?;
+    }
     let root = runtime_root_for_memory()?;
     let record = update_long_term_memory(&root, memory_update_mutation(&payload)?)?;
     Ok(with_longterm_deprecation(
@@ -719,6 +751,11 @@ pub(crate) fn long_term_memory_update(payload: Value) -> AgentRuntimeResult<Valu
 }
 
 pub(crate) fn long_term_memory_forget(payload: Value) -> AgentRuntimeResult<Value> {
+    if payload.get("sessionId").is_some()
+        || payload.get("projectId").is_some() && payload.get("scope").is_none()
+    {
+        check_memory_tool(&payload, "memory_forget")?;
+    }
     let root = runtime_root_for_memory()?;
     let mode = string_opt(&payload, "mode").unwrap_or_else(|| "archive".to_string());
     let reason = string_opt(&payload, "reason");
@@ -753,13 +790,19 @@ pub(crate) fn long_term_memory_forget(payload: Value) -> AgentRuntimeResult<Valu
 
 pub(crate) fn long_term_memory_list(payload: Value) -> AgentRuntimeResult<Value> {
     let root = runtime_root_for_memory()?;
-    let query = memory_query_from_payload(&payload, false);
+    let mut query = memory_query_from_payload(&payload, false);
+    query.scope = Some(memory_scope::read_scope(&payload)?);
     Ok(json!({
         "records": list_memory_summaries(&root, query)?,
     }))
 }
 
 pub(crate) fn long_term_memory_link(payload: Value) -> AgentRuntimeResult<Value> {
+    if payload.get("sessionId").is_some()
+        || payload.get("projectId").is_some() && payload.get("scope").is_none()
+    {
+        check_memory_tool(&payload, "memory_link")?;
+    }
     let root = runtime_root_for_memory()?;
     let source_id = string_opt(&payload, "sourceId")
         .or_else(|| string_opt(&payload, "source_id"))
@@ -1046,7 +1089,11 @@ fn memory_update_mutation(payload: &Value) -> AgentRuntimeResult<MemoryMutation>
     }))?;
     mutation.id = Some(id);
     mutation.fact = string_opt(payload, "fact");
-    mutation.scope = string_opt(payload, "scope");
+    mutation.scope = if payload.get("scope").is_some() {
+        Some(memory_scope::write_scope(payload)?)
+    } else {
+        None
+    };
     mutation.category = string_opt(payload, "category");
     mutation.content = payload.get("content").cloned();
     mutation.layer = string_opt(payload, "layer");

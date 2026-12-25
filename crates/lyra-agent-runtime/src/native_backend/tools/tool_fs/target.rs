@@ -23,10 +23,6 @@ pub(crate) enum RuntimeToolTarget {
         display_name: &'static str,
         action: &'static str,
     },
-    SoftwareCapability {
-        software_id: String,
-        action_id: String,
-    },
     McpCapability {
         server_id: String,
         tool_name: String,
@@ -37,12 +33,6 @@ pub(crate) enum RuntimeToolTarget {
 }
 
 pub(crate) fn runtime_target_for_manifest(manifest: &ToolManifest) -> Option<RuntimeToolTarget> {
-    if let Some((software_id, action_id)) = parse_software_capability_path(&manifest.path) {
-        return Some(RuntimeToolTarget::SoftwareCapability {
-            software_id,
-            action_id,
-        });
-    }
     if let Some((server_id, tool_name)) =
         super::mcp_dynamic::parse_mcp_capability_path(&manifest.path)
     {
@@ -105,26 +95,6 @@ pub(crate) fn runtime_target_for_manifest(manifest: &ToolManifest) -> Option<Run
             host("workbench.activateTab", "workbench", "activate_tab")
         }
         "/tools/workbench/close_tab" => host("workbench.closeTab", "workbench", "close_tab"),
-        "/tools/workbench/reorder_tab" => host("workbench.reorderTab", "workbench", "reorder_tab"),
-        "/tools/workbench/split_tabs" => host("workbench.splitTabs", "workbench", "split_tabs"),
-        "/tools/workbench/detach_split" => {
-            host("workbench.detachSplit", "workbench", "detach_split")
-        }
-        "/tools/workbench/list_terminals" => {
-            host("workbench.listTerminals", "workbench", "list_terminals")
-        }
-        "/tools/workbench/open_terminal" => {
-            host("workbench.openTerminal", "workbench", "open_terminal")
-        }
-        "/tools/workbench/focus_terminal" => {
-            host("workbench.focusTerminal", "workbench", "focus_terminal")
-        }
-        "/tools/workbench/close_terminal" => {
-            host("workbench.closeTerminal", "workbench", "close_terminal")
-        }
-        "/tools/workbench/move_terminal" => {
-            host("workbench.moveTerminal", "workbench", "move_terminal")
-        }
         "/tools/workbench/extract_tab_text" => {
             host("workbench.extractTabText", "workbench", "extract_tab_text")
         }
@@ -133,18 +103,6 @@ pub(crate) fn runtime_target_for_manifest(manifest: &ToolManifest) -> Option<Run
         }
         "/tools/workbench/remove_favorite" => {
             host("workbench.removeFavorite", "workbench", "remove_favorite")
-        }
-        "/tools/software/list_capabilities" => {
-            host("software.listCapabilities", "software", "list_capabilities")
-        }
-        "/tools/software/inspect_capability" => host(
-            "software.inspectCapability",
-            "software",
-            "inspect_capability",
-        ),
-        "/tools/software/read_state" => host("software.readState", "software", "read_state"),
-        "/tools/software/invoke_capability" => {
-            host("software.invokeCapability", "software", "invoke_capability")
         }
         "/tools/design/reference" => native("design_reference", "design", "read"),
         "/tools/design/extract_reference" => {
@@ -214,7 +172,7 @@ pub(super) fn validate_runtime_target_availability(
 ) -> Result<(), NativeToolFailure> {
     if matches!(
         target,
-        RuntimeToolTarget::HostAdapter { .. } | RuntimeToolTarget::SoftwareCapability { .. }
+        RuntimeToolTarget::HostAdapter { .. }
     ) && dispatcher.is_none()
     {
         return Err(NativeToolFailure::new(

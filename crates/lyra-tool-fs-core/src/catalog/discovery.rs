@@ -88,13 +88,13 @@ pub(super) fn description_for(
         ("computer", operation) => super::computer::purpose(operation)
             .unwrap_or("Use this native desktop computer capability when the task asks for it."),
         ("workbench", "read_tab") => {
-            "Use when the agent needs to read one Lyra workbench tab. Omit tabId to read the current focused/active tab; pass tabId from page citations or list_tabs to read a specific tab."
+            "Use when the agent needs to read one connected host tab. Omit tabId to read the current focused/active tab; pass tabId from page citations or list_tabs to read a specific tab."
         }
         ("workbench", "capture_visual_evidence") => {
             "Use when the agent needs a screenshot of what is on screen in Lyra. Omit args to capture the active browser page pixels. Do not use computer.see for Lyra browser pages — that captures an OS window and can miss the webpage."
         }
         ("workbench", _) => {
-            "Use when the agent needs Lyra workspace tabs, active tab state, visible app surfaces, or workbench navigation."
+            "Use when the agent needs host targets, active tab state, or connected resources."
         }
         ("web", "search") => {
             "Use when the agent needs zero-config public web search. Local SearXNG aggregates engines first; if it fails or returns nothing, Lyra tries keyless Exa, Parallel, Firecrawl, and Keenable, then a short public fallback. Do not issue several web_search calls for the same query. Returns result metadata only; use research when top sources should be read."
@@ -123,9 +123,6 @@ pub(super) fn description_for(
         }
         ("todo", "read") => "Use when the agent needs current task checklist or progress state.",
         ("todo", "write") => "Use when the agent needs to update the active task checklist.",
-        ("software", _) => {
-            "Use when the agent needs to inspect or invoke installed Lyra software adapter capabilities."
-        }
         ("skills", _) => {
             "Use when the agent needs to discover, inspect, activate, or deactivate Lyra skills."
         }
@@ -589,7 +586,6 @@ pub(super) fn aliases_for(domain: &str, operation: &str, title: &str) -> Vec<Str
             ],
             ("todo", "read") => vec!["read todo", "task list", "待办", "任务列表"],
             ("todo", "write") => vec!["update todo", "checklist", "更新待办", "计划"],
-            ("software", _) => vec!["app capability", "software adapter", "应用能力"],
             ("skills", "activate") => vec!["enable skill", "turn on skill", "启用技能", "开启技能"],
             ("skills", "deactivate") => {
                 vec!["disable skill", "turn off skill", "停用技能", "关闭技能"]

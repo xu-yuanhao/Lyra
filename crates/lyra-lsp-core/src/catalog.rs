@@ -718,7 +718,13 @@ pub fn server_for_language_in_project(
                     .root_markers
                     .iter()
                     .any(|marker| root.join(marker).exists());
-            (!marker_hit, !entry.primary, entry.id)
+            // Deno shares JS/TS extensions. Only prefer it with an explicit project marker.
+            (
+                entry.id == "deno" && !marker_hit,
+                !marker_hit,
+                !entry.primary,
+                entry.id,
+            )
         });
     }
     candidates.into_iter().next()
@@ -827,6 +833,20 @@ mod tests {
         let path = std::env::temp_dir().join(format!("lyra-lsp-catalog-{name}-{stamp}"));
         fs::create_dir_all(&path).expect("temp dir");
         path
+    }
+
+    #[test]
+    fn selects_deno_only_for_deno_projects() {
+        let root = temp_dir("ts-default");
+        let selected = || {
+            server_for_language_in_project("typescript", Some(&root))
+                .unwrap()
+                .id
+        };
+        assert_eq!(selected(), "typescript");
+        fs::write(root.join("deno.json"), "{}").unwrap();
+        assert_eq!(selected(), "deno");
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

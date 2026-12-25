@@ -158,9 +158,16 @@ pub(super) fn initialize_project_policy(candidate: &ImportCandidate) -> AgentRun
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn install(candidate: &ImportCandidate) -> AgentRuntimeResult<(Value, Option<String>)> {
+    install_with_options(candidate, false)
+}
+pub(super) fn install_with_options(candidate: &ImportCandidate, inactive: bool) -> AgentRuntimeResult<(Value, Option<String>)> {
     let storage = target_storage_root(&candidate.kind);
     let existed = current_target_fingerprint(candidate).is_some();
+    if inactive && existed {
+        return Err(AgentRuntimeError::Core("target already exists".into()));
+    }
     let same = current_target_fingerprint(candidate).as_ref() == Some(&candidate.fingerprint)
         || read_provenance().entries.iter().any(|entry| {
             entry.kind == candidate.kind
@@ -181,8 +188,8 @@ pub(super) fn install(candidate: &ImportCandidate) -> AgentRuntimeResult<(Value,
                 },
                 Some(&candidate.target_id),
             )?;
-            if !existed && candidate.scope == "user" {
-                skill_catalog::set_skill_active(json!({"skillId": skill.id}), true)?;
+            if !existed && (inactive || candidate.scope == "user") {
+                skill_catalog::set_skill_active(json!({"skillId": skill.id}), !inactive)?;
             }
             Ok((json!({"skillId": skill.id}), None))
         }

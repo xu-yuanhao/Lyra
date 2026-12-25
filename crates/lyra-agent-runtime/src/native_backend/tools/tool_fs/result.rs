@@ -811,20 +811,6 @@ pub(super) fn infer_changes(
                 &["artifactRef", "imageArtifact", "screenshotArtifactRef"],
             ),
         )],
-        ("software", "invoke_capability") if risk_level_mutates(manifest) => vec![change(
-            "external",
-            "invoke_capability",
-            Some(manifest.path.clone()),
-            "Software capability changed external state.",
-            json!({
-                "input": args,
-                "result": output.get("raw").cloned().unwrap_or(Value::Null),
-            }),
-            false,
-            None,
-            None,
-            first_artifact_like(output, &["artifactRef", "dataRef"]),
-        )],
         ("memory", "write") => {
             let operation = args
                 .get("action")
@@ -879,7 +865,7 @@ pub(super) fn generic_mutation_change_kind(domain: &str) -> &str {
         "memory" => "memory",
         "todo" => "todo",
         "skills" => "runtime",
-        "mcp" | "software" => "external",
+        "mcp" => "external",
         "browser" => "browser",
         "terminal" => "terminal",
         "git" => "git",

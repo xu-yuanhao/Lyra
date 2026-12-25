@@ -168,11 +168,15 @@ fn automation() -> Result<IUIAutomation, BackendError> {
 /// The focused element's top-level window, used as the stable root for the
 /// child-index path. Falls back to the focused element itself.
 fn root_element(automation: &IUIAutomation) -> Result<IUIAutomationElement, BackendError> {
-    // SAFETY: GetFocusedElement returns a COM element or an error.
+    // Resolve every path relative to the foreground top-level window.
+    // A focused child changes on every click and cannot anchor a stable tree.
     unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.0 == 0 {
+            return Err(BackendError::new("unavailable", "No foreground window."));
+        }
         automation
-            .GetFocusedElement()
-            .or_else(|_| automation.GetRootElement())
+            .ElementFromHandle(hwnd)
             .map_err(|error| {
                 BackendError::new(
                     "unavailable",
@@ -494,16 +498,38 @@ fn apps_from_windows(
 }
 
 fn focus_hwnd(hwnd: HWND) -> Result<(), BackendError> {
-    // SAFETY: raises an existing visible top-level window.
+    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindow, ShowWindowAsync, SW_RESTORE};
+    // Windows may grant activation asynchronously, or refuse it entirely.
+    // Never synthesize input or change foreground-lock policy to force activation.
     unsafe {
-        if SetForegroundWindow(hwnd).as_bool() {
-            Ok(())
-        } else {
-            Err(BackendError::new(
-                "focusFailed",
-                "SetForegroundWindow returned false; the target may be unavailable.",
-            ))
+        if !IsWindow(hwnd).as_bool() {
+            return Err(BackendError::new("focusFailed", "Window no longer exists."));
         }
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
+            for _ in 0..20 {
+                if !IsIconic(hwnd).as_bool() { break; }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+        if GetForegroundWindow() != hwnd {
+            if !SetForegroundWindow(hwnd).as_bool() && GetForegroundWindow() != hwnd {
+                // Ask the accessibility provider to focus the same visible window.
+                // Its return value alone is not a foreground guarantee.
+                if let Ok(uia) = automation() {
+                    if let Ok(target) = uia.ElementFromHandle(hwnd) {
+                        let _ = target.SetFocus();
+                    }
+                }
+            }
+        }
+        for _ in 0..25 {
+            if GetForegroundWindow() == hwnd && !IsIconic(hwnd).as_bool() {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        Err(BackendError::new("focusFailed", "Bring the target window to the foreground and retry."))
     }
 }
 
@@ -1524,7 +1550,11 @@ impl ComputerBackend for WindowsBackend {
                         }
                     }
                     // Fallback: focus + SendInput key combo.
-                    let _ = element.SetFocus();
+                    let target = GetForegroundWindow();
+                    element.SetFocus().map_err(|_| BackendError::new("focusFailed","Cannot focus key target."))?;
+                    if GetForegroundWindow()!=target || !element.CurrentHasKeyboardFocus().is_ok_and(|v|v.as_bool()) {
+                        return Err(BackendError::new("focusFailed","Keyboard target changed."));
+                    }
                     send_key_combo(vk, &modifiers);
                     Ok(())
                 }

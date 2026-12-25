@@ -263,8 +263,18 @@ pub(crate) fn memory_review_candidates(payload: Value) -> AgentRuntimeResult<Val
         .and_then(Value::as_u64)
         .unwrap_or(50)
         .min(500) as usize;
+    let allowed = if payload.get("sessionId").is_some() {
+        Some(memory_scope::read_scope(&payload)?)
+    } else {
+        None
+    };
     let candidates = list_memory_candidates(&root, status.as_deref(), limit)?
         .iter()
+        .filter(|r| {
+            allowed
+                .as_ref()
+                .is_none_or(|s| memory_scope::matches(&r.scope, s))
+        })
         .map(memory_candidate_json)
         .collect::<Vec<_>>();
     Ok(json!({ "candidates": candidates }))
@@ -348,6 +358,7 @@ pub(crate) fn proactive_list(payload: Value) -> AgentRuntimeResult<Value> {
         "enabled": enabled,
         "disabledTriggers": disabled,
         "registry": proactive_trigger_registry(),
+        "openSessionVersion": 2,
         "events": events,
     }))
 }
@@ -364,56 +375,115 @@ pub(crate) fn proactive_open_session(payload: Value) -> AgentRuntimeResult<Value
     let event_id = string_opt(&payload, "id")
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| AgentRuntimeError::Core("proactive event id is required".to_string()))?;
-    let (root, event) = {
-        let state = state()
-            .lock()
-            .map_err(|_| AgentRuntimeError::Core("agent runtime state lock failed".to_string()))?;
-        let root = state.root.clone();
-        let event = list_proactive_events(&root, None, 500)?
-            .into_iter()
-            .find(|event| event.id == event_id)
-            .ok_or_else(|| {
-                AgentRuntimeError::Core(format!("proactive event not found: {event_id}"))
-            })?;
-        (root, event)
+    let unavailable =
+        || AgentRuntimeError::Core("Proactive event is no longer available".to_string());
+    let _persist = super::state::session_persist_gate()?;
+    let mut state = state()
+        .lock()
+        .map_err(|_| AgentRuntimeError::Core("agent runtime state lock failed".to_string()))?;
+    let root = state.root.clone();
+    let event = proactive_event_by_id(&root, &event_id)?;
+    if !state.config.proactive_enabled
+        || state
+            .config
+            .proactive_disabled_triggers
+            .contains(&event.trigger_type)
+        || !matches!(event.status.as_str(), "pending" | "opened")
+    {
+        return Err(unavailable());
+    }
+    let mut created = false;
+    let session_id = if let Some(linked) = event
+        .opened_session_id
+        .as_ref()
+        .or(event.session_id.as_ref())
+    {
+        if !state
+            .sessions
+            .get(linked)
+            .is_some_and(|session| !session.ephemeral)
+        {
+            return Err(unavailable());
+        }
+        linked.clone()
+    } else {
+        if event.status != "pending" {
+            return Err(unavailable());
+        }
+        let seed = event
+            .id
+            .strip_prefix("proactive-")
+            .and_then(|seed| Uuid::parse_str(seed).ok())
+            .ok_or_else(unavailable)?;
+        let id = format!("session-proactive-{seed}");
+        // Reuse the deterministic event-owned session after a partial commit.
+        if let Some(existing) = state.sessions.get(&id) {
+            if existing
+                .snapshot
+                .pointer("/proactive/eventId")
+                .and_then(Value::as_str)
+                != Some(event.id.as_str())
+            {
+                return Err(unavailable());
+            }
+        } else {
+            let mut session = new_session(Some(event.title.clone()), None, "proactive");
+            session.id = id.clone();
+            session.snapshot["id"] = json!(id);
+            session.snapshot["proactive"] = json!({
+                "eventId": event.id,
+                "triggerType": event.trigger_type,
+                "reason": event.reason,
+                "source": event.source,
+                "role": "proactive",
+            });
+            session.snapshot["proactiveMessages"] = json!([{
+                "id": format!("proactive-message-{seed}"),
+                "role": "proactive",
+                "title": event.title,
+                "reason": event.reason,
+                "source": event.source,
+                "createdAt": now(),
+            }]);
+            save_session(&root, &session)?;
+            state.sessions.insert(id.clone(), session);
+            created = true;
+        }
+        id
     };
-    let mut session = new_session(Some(event.title.clone()), None, "proactive");
-    session.snapshot["proactive"] = json!({
-        "eventId": event.id,
-        "triggerType": event.trigger_type,
-        "reason": event.reason,
-        "source": event.source,
-        "role": "proactive",
-    });
-    session.snapshot["proactiveMessages"] = json!([{
-        "id": format!("proactive-message-{}", Uuid::new_v4()),
-        "role": "proactive",
-        "title": event.title,
-        "reason": event.reason,
-        "source": event.source,
-        "createdAt": now(),
-    }]);
-    let snapshot = session.snapshot.clone();
-    let session_id = session.id.clone();
-    let callback = {
-        let mut state = state()
-            .lock()
-            .map_err(|_| AgentRuntimeError::Core("agent runtime state lock failed".to_string()))?;
-        state.active_session_id = Some(session_id.clone());
-        state.sessions.insert(session_id.clone(), session);
-        state.save_state()?;
-        event_callback()
+    let transitioned = event.status == "pending";
+    let opened = if transitioned {
+        match mark_proactive_event_opened(&root, &event_id, &session_id) {
+            Ok(opened) => opened,
+            Err(error) => {
+                if created && delete_session_store(&root, &session_id).is_ok() {
+                    state.sessions.remove(&session_id);
+                }
+                return Err(error);
+            }
+        }
+    } else {
+        event
     };
-    let opened = mark_proactive_event_opened(&root, &event_id, &session_id)?;
-    emit_with_callback(
-        &callback,
-        json!({ "kind": "sessionSnapshot", "snapshot": snapshot }),
-    );
-    Ok(json!({
-        "sessionId": session_id,
-        "event": proactive_event_json(&opened),
-        "snapshot": snapshot,
-    }))
+    let snapshot = state.sessions[&session_id].snapshot.clone();
+    state.active_session_id = Some(session_id.clone());
+    // Session data and the open transition have committed. Preserve success
+    // if secondary active-selection persistence reports a failure.
+    let _ = state.save_state();
+    drop(state);
+    drop(_persist);
+    if transitioned {
+        emit_with_callback(&event_callback(), json!({"kind": "proactiveChanged"}));
+    }
+    if created {
+        emit_with_callback(
+            &event_callback(),
+            json!({ "kind": "sessionSnapshot", "snapshot": snapshot }),
+        );
+    }
+    Ok(
+        json!({ "sessionId": session_id, "event": proactive_event_json(&opened), "snapshot": snapshot }),
+    )
 }
 
 pub(crate) fn process_extracted_candidate(
@@ -424,6 +494,10 @@ pub(crate) fn process_extracted_candidate(
 ) -> AgentRuntimeResult<Value> {
     super::secret_guard::validate_memory_fact(&mutation.fact)?;
     super::secret_guard::validate_memory_content_value(&mutation.content)?;
+    if mutation.scope == "project" {
+        mutation.scope =
+            memory_scope::for_session(session_id)?.ok_or_else(memory_scope::invalid)?;
+    }
     apply_layer_fields_to_candidate(&mut mutation);
     let value_class = mutation.value_class.as_deref().unwrap_or(VALUE_SEMANTIC);
     let has_evidence = mutation.evidence_json.is_some() || mutation.trigger_event.is_some();

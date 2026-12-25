@@ -79,7 +79,6 @@ mod shell;
 mod shell_kind;
 mod shell_secrets;
 mod skill_adapter;
-mod software_adapter;
 mod streaming_diff_preview;
 mod terminal;
 mod timeouts;
@@ -97,7 +96,7 @@ pub(crate) use self::{
     clarification_adapter::*, design_quality::*, design_reference::*, dispatcher::*, file::*,
     host_executor::*, lsp::*, mcp_adapter::*, media::*, memory_adapter::*, native_executor::*,
     native_helpers::*, page_snapshot::*, permission_policy::*, plan::*, quality_gate::*, search::*,
-    shell::*, shell_kind::*, skill_adapter::*, software_adapter::*, streaming_diff_preview::*,
+    shell::*, shell_kind::*, skill_adapter::*, streaming_diff_preview::*,
     terminal::*, timeouts::*, todo::*, tool_search::*, user_action::*, web::*, web_jobs::*,
     workbench_adapter::*,
 };

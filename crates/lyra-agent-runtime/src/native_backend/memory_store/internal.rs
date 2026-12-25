@@ -516,7 +516,7 @@ pub(super) fn memory_passes_filters(record: &LongTermMemoryRecord, query: &Memor
         return false;
     }
     if let Some(scope) = query.scope.as_deref()
-        && record.scope != scope
+        && !memory_scope::matches(&record.scope, scope)
     {
         return false;
     }
@@ -1066,6 +1066,20 @@ pub(super) fn apply_memory_candidate_action(
     root: &Path,
     candidate: &MemoryCandidate,
 ) -> AgentRuntimeResult<Value> {
+    if candidate.scope == "project" {
+        return Err(memory_scope::invalid());
+    }
+    for id in candidate
+        .target_id
+        .iter()
+        .chain(candidate.conflict_with.iter())
+    {
+        let other = load_memory_record(&open_memory_connection(root)?, id)?
+            .ok_or_else(memory_scope::invalid)?;
+        if other.scope != candidate.scope {
+            return Err(memory_scope::invalid());
+        }
+    }
     match candidate.proposed_action.as_str() {
         "create" => {
             let record = create_long_term_memory(root, candidate_to_memory_mutation(candidate))?;
@@ -1295,7 +1309,7 @@ pub(crate) fn memory_candidate_json(candidate: &MemoryCandidate) -> Value {
         "fact": candidate.fact,
         "content": candidate.content,
         "category": candidate.category,
-        "scope": candidate.scope,
+        "scope": memory_scope::public(&candidate.scope), "projectId":memory_scope::owner(&candidate.scope),
         "layer": candidate.layer,
         "valueClass": candidate.value_class,
         "triggerEvent": candidate.trigger_event,

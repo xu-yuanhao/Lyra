@@ -6,8 +6,8 @@ use std::{
 use async_trait::async_trait;
 use lyra_agent_api::{
     AgentMemoryProjection, AgentToolActivity, AgentToolCapabilityRef, AgentToolResult,
-    AgentToolStatus, LyraAgentError, LyraAgentErrorCode, LyraSoftwareCapability,
-    LyraSoftwareCommand, LyraSoftwareEvent, LyraSoftwareRef, Recoverability, UserVisibleSeverity,
+    AgentToolStatus, LyraAgentError, LyraAgentErrorCode,
+    Recoverability, UserVisibleSeverity,
 };
 use serde_json::{Value, json};
 
@@ -104,7 +104,6 @@ impl From<ToolCapability> for ModelToolDescriptor {
 pub struct ToolExposureRequest {
     pub task_text: Option<String>,
     pub workspace_focus: Option<String>,
-    pub software_focus: Option<String>,
     pub provider_filter: Option<String>,
     pub server_filter: Option<String>,
     pub risk_filter: Option<String>,
@@ -201,26 +200,6 @@ pub trait ToolProvider: Send + Sync {
         })
     }
     async fn execute(&self, capability: &AgentToolCapabilityRef, input: Value) -> AgentToolResult;
-}
-
-#[async_trait]
-pub trait SoftwareAdapter: Send + Sync {
-    fn id(&self) -> &str;
-    fn capabilities(&self) -> Vec<LyraSoftwareCapability>;
-    fn surface(&self) -> SoftwareCapabilitySurface {
-        SoftwareCapabilitySurface::default()
-    }
-    async fn invoke(&self, command: LyraSoftwareCommand) -> LyraSoftwareEvent;
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct SoftwareCapabilitySurface {
-    pub readable_state: Vec<Value>,
-    pub commands: Vec<LyraSoftwareCapability>,
-    pub events: Vec<String>,
-    pub permissions: Vec<String>,
-    pub ui_affordances: Vec<String>,
-    pub lightweight_summary: Option<Value>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -375,109 +354,6 @@ impl ToolProviderRegistry {
                 LyraAgentErrorCode::CapabilityUnavailable,
                 format!(
                     "Lyra tool provider is not registered: {}",
-                    capability.provider_id
-                ),
-                Recoverability::UserActionRequired,
-            ),
-        }
-    }
-}
-
-#[derive(Clone, Default)]
-pub struct SoftwareAdapterRegistry {
-    adapters: Arc<RwLock<Vec<Arc<dyn SoftwareAdapter>>>>,
-}
-
-impl SoftwareAdapterRegistry {
-    pub fn register(&self, adapter: Arc<dyn SoftwareAdapter>) {
-        if let Ok(mut adapters) = self.adapters.write() {
-            adapters.push(adapter);
-        }
-    }
-
-    pub fn capabilities(&self) -> Vec<LyraSoftwareCapability> {
-        self.adapters
-            .read()
-            .map(|adapters| {
-                adapters
-                    .iter()
-                    .flat_map(|adapter| adapter.capabilities())
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    pub fn surfaces(&self) -> Vec<SoftwareCapabilitySurface> {
-        self.adapters
-            .read()
-            .map(|adapters| adapters.iter().map(|adapter| adapter.surface()).collect())
-            .unwrap_or_default()
-    }
-
-    pub fn minimal_surfaces(&self, max_adapters: usize) -> Vec<SoftwareCapabilitySurface> {
-        self.adapters
-            .read()
-            .map(|adapters| {
-                adapters
-                    .iter()
-                    .take(max_adapters)
-                    .map(|adapter| {
-                        let surface = adapter.surface();
-                        SoftwareCapabilitySurface {
-                            readable_state: Vec::new(),
-                            commands: surface.commands,
-                            events: surface.events,
-                            permissions: surface.permissions,
-                            ui_affordances: surface.ui_affordances,
-                            lightweight_summary: surface.lightweight_summary,
-                        }
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    pub async fn execute(
-        &self,
-        capability: &AgentToolCapabilityRef,
-        input: Value,
-    ) -> AgentToolResult {
-        let adapter = self.adapters.read().ok().and_then(|adapters| {
-            adapters
-                .iter()
-                .find(|adapter| adapter.id() == capability.provider_id)
-                .cloned()
-        });
-        match adapter {
-            Some(adapter) => {
-                let event = adapter
-                    .invoke(LyraSoftwareCommand {
-                        software: LyraSoftwareRef {
-                            id: capability.provider_id.clone(),
-                            label: capability.provider_id.clone(),
-                        },
-                        command: capability.tool_name.clone(),
-                        payload: Some(input),
-                    })
-                    .await;
-                AgentToolResult {
-                    tool_call_id: capability
-                        .capability_id
-                        .clone()
-                        .unwrap_or_else(|| capability.tool_name.clone()),
-                    status: AgentToolStatus::Completed,
-                    output: Some(json!(event)),
-                    error: None,
-                }
-            }
-            None => failed_tool_result(
-                capability
-                    .capability_id
-                    .clone()
-                    .unwrap_or_else(|| capability.tool_name.clone()),
-                LyraAgentErrorCode::CapabilityUnavailable,
-                format!(
-                    "Lyra software adapter is not registered: {}",
                     capability.provider_id
                 ),
                 Recoverability::UserActionRequired,
@@ -1291,7 +1167,6 @@ fn exposure_request_from_input(input: Value) -> ToolExposureRequest {
     ToolExposureRequest {
         task_text: string_field(&input, "query").or_else(|| string_field(&input, "taskText")),
         workspace_focus: string_field(&input, "workspaceFocus"),
-        software_focus: string_field(&input, "softwareFocus"),
         provider_filter: string_field(&input, "providerId"),
         server_filter: string_field(&input, "serverId"),
         risk_filter: string_field(&input, "riskLevel"),
@@ -1559,73 +1434,6 @@ mod tests {
             Some("Test Provider")
         );
         assert!(registry.can_accept_image_input(&key));
-    }
-
-    #[test]
-    fn software_surface_declares_minimal_exposure_shape() {
-        let surface = SoftwareCapabilitySurface {
-            readable_state: vec![serde_json::json!({ "kind": "summary" })],
-            commands: Vec::new(),
-            events: vec!["changed".to_string()],
-            permissions: vec!["read".to_string()],
-            ui_affordances: vec!["open".to_string()],
-            lightweight_summary: Some(serde_json::json!({ "title": "Test" })),
-        };
-        assert_eq!(surface.readable_state.len(), 1);
-        assert_eq!(surface.events, ["changed"]);
-        assert!(surface.lightweight_summary.is_some());
-    }
-
-    struct TestSoftware;
-
-    #[async_trait]
-    impl SoftwareAdapter for TestSoftware {
-        fn id(&self) -> &str {
-            "test-software"
-        }
-
-        fn capabilities(&self) -> Vec<LyraSoftwareCapability> {
-            vec![LyraSoftwareCapability {
-                software: lyra_agent_api::LyraSoftwareRef {
-                    id: "test-software".to_string(),
-                    label: "Test Software".to_string(),
-                },
-                name: "open".to_string(),
-                description: Some("Open a surface".to_string()),
-                schema: Some(serde_json::json!({ "type": "object" })),
-            }]
-        }
-
-        fn surface(&self) -> SoftwareCapabilitySurface {
-            SoftwareCapabilitySurface {
-                readable_state: vec![serde_json::json!({ "expensive": true })],
-                commands: self.capabilities(),
-                events: vec!["changed".to_string()],
-                permissions: vec!["software.open".to_string()],
-                ui_affordances: vec!["open".to_string()],
-                lightweight_summary: Some(serde_json::json!({ "title": "Test Software" })),
-            }
-        }
-
-        async fn invoke(&self, command: LyraSoftwareCommand) -> LyraSoftwareEvent {
-            LyraSoftwareEvent {
-                software: command.software,
-                event: "invoked".to_string(),
-                payload: command.payload,
-            }
-        }
-    }
-
-    #[test]
-    fn software_registry_exposes_only_minimal_surfaces_to_model() {
-        let registry = SoftwareAdapterRegistry::default();
-        registry.register(Arc::new(TestSoftware));
-        let surfaces = registry.minimal_surfaces(8);
-        assert_eq!(surfaces.len(), 1);
-        assert!(surfaces[0].readable_state.is_empty());
-        assert_eq!(surfaces[0].commands.len(), 1);
-        assert_eq!(surfaces[0].permissions, ["software.open"]);
-        assert!(surfaces[0].lightweight_summary.is_some());
     }
 
     #[test]

@@ -60,31 +60,6 @@ fn execute_model_tool_with_runtime_sync(
     ))
 }
 
-/// Test-only sync bridge: wraps the async `execute_software_capability_tool_adapter`.
-fn execute_software_capability_tool_adapter_sync(
-    session_id: &str,
-    turn_id: &str,
-    dispatcher: &Option<Arc<HostCapabilityDispatcher>>,
-    cancellation: &CancellationToken,
-    tool_call_id: &str,
-    software_id: &str,
-    action_id: &str,
-    arguments: Value,
-    started_at: &str,
-) -> Value {
-    super::turn_engine::block_on(execute_software_capability_tool_adapter(
-        session_id,
-        turn_id,
-        dispatcher,
-        cancellation,
-        tool_call_id,
-        software_id,
-        action_id,
-        arguments,
-        started_at,
-    ))
-}
-
 /// Test-only sync bridge: wraps the async `execute_plan_tool_adapter`.
 fn execute_plan_tool_adapter_sync(
     session_id: &str,
@@ -153,31 +128,22 @@ fn model_tool_names(request: &Value) -> Vec<String> {
 fn expected_provider_tool_names() -> Vec<String> {
     vec![
         LYRA_CLARIFICATION_ASK_TOOL.to_string(),
-        PLAN_BEGIN_MODEL_TOOL.to_string(),
-        PLAN_WRITE_MODEL_TOOL.to_string(),
-        PLAN_FINALIZE_MODEL_TOOL.to_string(),
-        PLAN_REVISE_MODEL_TOOL.to_string(),
-        TODO_WRITE_MODEL_TOOL.to_string(),
-        TODO_UPDATE_MODEL_TOOL.to_string(),
-        TODO_FINISH_MODEL_TOOL.to_string(),
         AGENT_SPAWN_MODEL_TOOL.to_string(),
         READ_FILE_MODEL_TOOL.to_string(),
         GLOB_MODEL_TOOL.to_string(),
         GREP_MODEL_TOOL.to_string(),
         EXEC_COMMAND_MODEL_TOOL.to_string(),
+        "terminal_list".to_string(),
+        "terminal_read".to_string(),
         WRITE_STDIN_MODEL_TOOL.to_string(),
         EDIT_FILE_MODEL_TOOL.to_string(),
         WRITE_FILE_MODEL_TOOL.to_string(),
         "web_search".to_string(),
         "web_fetch".to_string(),
-        "design_reference".to_string(),
-        "design_extract_reference".to_string(),
-        "design_quality".to_string(),
         "browser_navigate".to_string(),
         "browser_read".to_string(),
         "browser_map".to_string(),
         TOOL_SEARCH_TOOL_NAME.to_string(),
-        LYRA_SESSION_READ_MESSAGE_TOOL.to_string(),
     ]
 }
 
@@ -354,16 +320,6 @@ fn deferred_name_for_path(path: &str) -> String {
         .lookup_path(path)
         .map(lyra_tool_fs_core::deferred_tool_name)
         .unwrap_or_else(|| {
-            if let Some(rest) = path.strip_prefix("/tools/software/capability/") {
-                let mut parts = rest.splitn(2, '/');
-                if let (Some(software_id), Some(action_id)) = (parts.next(), parts.next()) {
-                    return format!(
-                        "software__{}__{}",
-                        software_id.replace(['/', ' '], "_"),
-                        action_id.replace(['/', ' '], "_")
-                    );
-                }
-            }
             path.trim_start_matches("/tools/").replace('/', "_")
         })
 }

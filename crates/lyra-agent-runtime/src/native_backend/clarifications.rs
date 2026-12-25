@@ -48,7 +48,8 @@ pub(crate) async fn wait_for_clarification_async(
     // Register the wake-up before the pending request becomes visible to
     // responders, so an instant answer can never slip between insert and wait.
     let receiver = super::waiters::register(&request_id, &turn_id);
-    let (callback, events, session_id) = {
+    let owner_id = request.session_id.clone();
+    let (callback, events) = {
         let mut state = state()
             .lock()
             .map_err(|_| AgentRuntimeError::Core("agent runtime state lock failed".to_string()))?;
@@ -61,15 +62,17 @@ pub(crate) async fn wait_for_clarification_async(
             .unwrap_or_else(|| request.session_id.clone());
         request.session_id = session_id.clone();
         let mut suspended_tool = None;
-        if let Some(session) = state.sessions.get_mut(&session_id) {
+        if let Some(session) = state
+            .sessions
+            .get_mut(&owner_id)
+            .filter(|s| s.snapshot["activeTurnId"].as_str() == Some(turn_id.as_str()))
+        {
             set_runtime_turn_state(
                 session,
                 &turn_id,
                 "waiting_for_user",
                 Some("clarification_request"),
             );
-            session.snapshot["turnStatus"] = Value::String("running".to_string());
-            session.snapshot["activeTurnId"] = Value::String(turn_id.clone());
             session.snapshot["follow"] = json!({ "running": true, "activity": "Waiting for user" });
             if let Some(tool) = session
                 .snapshot
@@ -107,7 +110,7 @@ pub(crate) async fn wait_for_clarification_async(
             }),
             json!({
                 "kind": "turnStateChanged",
-                "sessionId": session_id,
+                "sessionId": owner_id,
                 "turnId": turn_id,
                 "state": "waiting_for_user",
                 "reason": "clarification_request",
@@ -116,7 +119,7 @@ pub(crate) async fn wait_for_clarification_async(
         if let Some(tool) = suspended_tool {
             events.push(json!({
                 "kind": "toolUpdated",
-                "sessionId": session_id,
+                "sessionId": owner_id,
                 "turnId": turn_id,
                 "tool": tool,
             }));
@@ -136,7 +139,7 @@ pub(crate) async fn wait_for_clarification_async(
                 "toolCallId": request.tool_call_id,
             }),
         ));
-        (callback, events, session_id)
+        (callback, events)
     };
     for event in events {
         emit_with_callback(&callback, event);
@@ -145,7 +148,7 @@ pub(crate) async fn wait_for_clarification_async(
     // Event-driven wait: respond_clarification / turn cancellation fires the
     // channel. Pending state remains the source of truth; double-check it
     // around the park so no answer can be lost to a registration race.
-    if turn_was_cancelled(&session_id, &turn_id) {
+    if turn_was_cancelled(&owner_id, &turn_id) {
         super::waiters::unregister(&request_id);
         remove_pending_clarification(&request_id);
         return Err(AgentRuntimeError::Cancelled);
@@ -170,7 +173,7 @@ pub(crate) async fn wait_for_clarification_async(
             // Timeout or spurious wake: clean up the pending entry so a late
             // answer can never revive this already-ended turn.
             remove_pending_clarification(&request_id);
-            if turn_was_cancelled(&session_id, &turn_id) {
+            if turn_was_cancelled(&owner_id, &turn_id) {
                 return Err(AgentRuntimeError::Cancelled);
             }
             Err(AgentRuntimeError::Core(
@@ -211,11 +214,15 @@ pub(crate) fn respond_clarification(payload: Value) -> AgentRuntimeResult<Value>
         request.responded_at = Some(now());
         let turn_id = request.turn_id.clone();
         let tool_call_id = request.tool_call_id.clone();
+        // The gate can be presented in a parent. Only the originating turn may resume.
+        let owner_id = super::turns::gate_turn_owner(&state, &session_id, &turn_id);
         let mut resumed_tool = None;
-        if let Some(session) = state.sessions.get_mut(&session_id) {
+        if let Some(session) = state
+            .sessions
+            .get_mut(&owner_id)
+            .filter(|s| s.snapshot["activeTurnId"].as_str() == Some(turn_id.as_str()))
+        {
             set_runtime_turn_state(session, &turn_id, "waiting_for_tool", None);
-            session.snapshot["turnStatus"] = Value::String("running".to_string());
-            session.snapshot["activeTurnId"] = Value::String(turn_id.clone());
             session.snapshot["follow"] =
                 json!({ "running": true, "activity": "Clarification answered" });
             if let Some(tool) = session
@@ -249,7 +256,7 @@ pub(crate) fn respond_clarification(payload: Value) -> AgentRuntimeResult<Value>
             ),
             json!({
                 "kind": "turnStateChanged",
-                "sessionId": session_id,
+                "sessionId": owner_id,
                 "turnId": turn_id,
                 "state": "waiting_for_tool",
                 "reason": "clarification_answered",
@@ -258,7 +265,7 @@ pub(crate) fn respond_clarification(payload: Value) -> AgentRuntimeResult<Value>
         if let Some(tool) = resumed_tool {
             events.push(json!({
                 "kind": "toolUpdated",
-                "sessionId": session_id,
+                "sessionId": owner_id,
                 "turnId": turn_id,
                 "tool": tool,
             }));

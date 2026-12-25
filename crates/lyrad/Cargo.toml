@@ -5,6 +5,7 @@ edition = "2021"
 license-file.workspace = true
 
 [dependencies]
+lyra-computer-use-core = { path = "../lyra-computer-use-core", features = ["linux-atspi"] }
 lyra-agent-runtime = { path = "../lyra-agent-runtime" }
 lyra-download-core = { path = "../lyra-download-core" }
 lyra-files-core = { path = "../lyra-files-core" }

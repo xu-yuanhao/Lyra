@@ -228,7 +228,7 @@ pub(crate) fn record_tool_activity(
                 if event_kind == "toolFinished" {
                     super::session_resilience::update_resilience_from_tool_finish(session, &tool);
                 }
-                record_rollback_file_candidates(session, turn_id, &tool);
+                record_rollback_file_candidates(session, turn_id, &tool, event_kind);
                 session.snapshot["follow"] = json!({
                     "running": true,
                     "activity": tool.get("label").and_then(Value::as_str).unwrap_or("Using Lyra tool")
@@ -787,10 +787,6 @@ pub(crate) fn tool_label(name: &str, action: &str) -> String {
         ("skills", "activate") => "Activated Lyra skill",
         ("skills", "deactivate") => "Deactivated Lyra skill",
         ("mcp", _) => "Checked MCP capability",
-        ("software", "list_capabilities") => "Listed Lyra software",
-        ("software", "inspect_capability") => "Inspected Lyra software",
-        ("software", "read_state") => "Read Lyra software state",
-        ("software", "invoke_capability") => "Used Lyra software",
         ("lyra_lumen", "map") => "Mapped browser elements",
         ("lyra_lumen", "read") => "Read browser page",
         ("lyra_lumen", "see") => "Captured browser snapshot",
@@ -822,9 +818,9 @@ pub(crate) fn format_terminal_output(action: &str, value: &Value) -> String {
             .cloned()
             .unwrap_or_default();
         if terminals.is_empty() {
-            return "No terminal sessions are available.".to_string();
+            return format!("No terminal sessions are available. Shell profiles: {}", value["profiles"]);
         }
-        return terminals
+        let rows = terminals
             .iter()
             .take(20)
             .map(|terminal| {
@@ -840,10 +836,12 @@ pub(crate) fn format_terminal_output(action: &str, value: &Value) -> String {
                     .get("title")
                     .and_then(Value::as_str)
                     .unwrap_or("Terminal");
-                format!("- {target_type} {title} ({session_id})")
+                let access = if terminal["readOnly"] == true { "read-only" } else { "owned" };
+                format!("- {target_type} {title} ({session_id}) {access}")
             })
             .collect::<Vec<_>>()
             .join("\n");
+        return format!("{rows}\nShell profiles: {}", value["profiles"]);
     }
 
     let target_type = value
@@ -934,6 +932,9 @@ pub(crate) fn format_terminal_output(action: &str, value: &Value) -> String {
             lines.push(format!("regions={}", ids.join(",")));
         }
     }
+    if let Some(cursor) = value.get("cursor").and_then(Value::as_str) {
+        lines.push(format!("cursor={cursor}"));
+    }
     if memory_truncated {
         if let Some(path) = memory_output_path {
             lines.push(format!("fullOutputPath={path}"));
@@ -995,9 +996,6 @@ pub(crate) fn format_tool_output(name: &str, action: &str, value: &Value) -> Str
     }
     if name == "lyra_lumen" {
         return format_lumen_output(action, value);
-    }
-    if name == "software" {
-        return format_software_output(action, value);
     }
     if name == "memory" {
         return format_memory_output(action, value);
@@ -1399,105 +1397,6 @@ pub(crate) fn workbench_observation_excerpt(value: &Value) -> String {
         }
     }
     serde_json::to_string_pretty(observation).unwrap_or_else(|_| String::new())
-}
-
-pub(crate) fn format_software_output(action: &str, value: &Value) -> String {
-    match action {
-        "list_capabilities" => {
-            let software = value
-                .get("software")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            if software.is_empty() {
-                return "No Lyra software capabilities are currently available.".to_string();
-            }
-            software
-                .iter()
-                .map(|entry| {
-                    let id = entry.get("id").and_then(Value::as_str).unwrap_or("-");
-                    let title = entry.get("title").and_then(Value::as_str).unwrap_or(id);
-                    let action_count = entry
-                        .get("actions")
-                        .and_then(Value::as_array)
-                        .map(Vec::len)
-                        .unwrap_or(0);
-                    format!("- {title} [{id}] actions={action_count}")
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        }
-        "inspect_capability" => {
-            let software = value.get("software").unwrap_or(value);
-            let software_id = software.get("id").and_then(Value::as_str).unwrap_or("-");
-            let title = software
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or(software_id);
-            let action = value.get("action");
-            let mut lines = vec![format!("Lyra software {title} [{software_id}]")];
-            if let Some(action) = action {
-                let action_id = action.get("id").and_then(Value::as_str).unwrap_or("-");
-                let action_title = action
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .unwrap_or(action_id);
-                let risk = action.get("risk").and_then(Value::as_str).unwrap_or("read");
-                lines.push(format!(
-                    "Capability {action_title} [{action_id}] risk={risk}"
-                ));
-                if let Some(schema) = action.get("inputSchema") {
-                    lines.push(format!(
-                        "Input schema: {}",
-                        serde_json::to_string(schema).unwrap_or_default()
-                    ));
-                }
-            } else if let Some(actions) = software.get("actions").and_then(Value::as_array) {
-                lines.push(format!("Capabilities: {}", actions.len()));
-                for action in actions.iter().take(20) {
-                    let action_id = action.get("id").and_then(Value::as_str).unwrap_or("-");
-                    let action_title = action
-                        .get("title")
-                        .and_then(Value::as_str)
-                        .unwrap_or(action_id);
-                    lines.push(format!("- {action_title} [{action_id}]"));
-                }
-            }
-            if let Some(state) = value.get("readableState") {
-                lines.push(format!(
-                    "Readable state: {}",
-                    serde_json::to_string(state).unwrap_or_default()
-                ));
-            }
-            lines.join("\n")
-        }
-        "read_state" => value
-            .get("state")
-            .or_else(|| value.get("readableState"))
-            .map(|state| serde_json::to_string_pretty(state).unwrap_or_default())
-            .filter(|text| !text.trim().is_empty())
-            .unwrap_or_else(|| serde_json::to_string_pretty(value).unwrap_or_default()),
-        "invoke_capability" => {
-            let software_id = value
-                .get("softwareId")
-                .and_then(Value::as_str)
-                .unwrap_or("-");
-            let action_id = value
-                .get("actionId")
-                .or_else(|| value.get("capabilityId"))
-                .and_then(Value::as_str)
-                .unwrap_or("-");
-            if let Some(output) = value.get("output") {
-                format!(
-                    "Invoked {software_id}/{action_id}\n{}",
-                    serde_json::to_string_pretty(output).unwrap_or_default()
-                )
-            } else {
-                format!("Invoked {software_id}/{action_id}")
-            }
-        }
-        _ => serde_json::to_string_pretty(value).unwrap_or_else(|_| String::new()),
-    }
 }
 
 pub(crate) fn format_lumen_output(action: &str, value: &Value) -> String {

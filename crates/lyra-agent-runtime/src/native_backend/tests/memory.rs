@@ -81,7 +81,7 @@ fn long_term_memory_crud_list_link_forget_and_audit() {
         .call_agent_method(
             "agent.memory.longterm.create",
             json!({
-                "scope": "project",
+                "scope": "global",
                 "category": "project",
                 "fact": format!("phase one project memory {marker}"),
                 "confidence": 0.9,
@@ -453,7 +453,7 @@ fn memory_graph_include_related_adds_one_hop_related_records_without_loops() {
     let seed = create_long_term_memory(
         temp.path(),
         MemoryMutation {
-            scope: Some("project".to_string()),
+            scope: Some(memory_scope::key("project-28713c14")),
             category: Some("project".to_string()),
             fact: Some(format!("Lyra browser capability decision seed {marker}")),
             confidence: Some(0.95),
@@ -465,7 +465,7 @@ fn memory_graph_include_related_adds_one_hop_related_records_without_loops() {
     let related = create_long_term_memory(
         temp.path(),
         MemoryMutation {
-            scope: Some("project".to_string()),
+            scope: Some(memory_scope::key("project-28713c14")),
             category: Some("instruction".to_string()),
             fact: Some(
                 "Use visible follow mode when browser automation is user-facing".to_string(),
@@ -701,7 +701,7 @@ fn memory_candidate_events_record_to_session_ledger() {
             "id": session_id,
             "title": "Memory Ledger",
             "sessionKind": "normal",
-            "workingDir": "/tmp",
+            "workingDir": temp.path(),
             "projectBound": true,
             "workingDirIsHome": false,
             "turnStatus": "idle",
@@ -728,6 +728,8 @@ fn memory_candidate_events_record_to_session_ledger() {
     };
     save_session(temp.path(), &session).expect("save session");
 
+    projects::register_snapshot(&session.snapshot).expect("register");
+    state().lock().unwrap().sessions.insert(session_id.clone(),session);
     let created = process_extracted_candidate(
         temp.path(),
         &session_id,
@@ -750,6 +752,7 @@ fn memory_candidate_events_record_to_session_ledger() {
         .and_then(Value::as_str)
         .expect("candidate id")
         .to_string();
+    state().lock().unwrap().sessions.remove(&session_id);
     apply_memory_candidate(temp.path(), &created_id).expect("apply candidate");
 
     let rejected = create_memory_candidate(
@@ -864,9 +867,30 @@ fn proactive_events_are_structured_dismissible_and_open_sessions_without_chat_po
             .iter()
             .any(|item| item.get("id").and_then(Value::as_str) == Some(event.id.as_str()))
     }));
+    {
+        let mut state = state().lock().expect("state lock");
+        state.config.proactive_enabled = false;
+    }
+    assert!(
+        backend
+            .call_agent_method("agent.proactive.openSession", json!({"id": event.id}))
+            .is_err()
+    );
+    {
+        let mut state = state().lock().expect("state lock");
+        state.config.proactive_enabled = true;
+        state
+            .config
+            .proactive_disabled_triggers
+            .remove("memory_conflict");
+    }
     let opened = backend
         .call_agent_method("agent.proactive.openSession", json!({ "id": event.id }))
         .expect("open proactive session");
+    let reopened = backend
+        .call_agent_method("agent.proactive.openSession", json!({"id": event.id}))
+        .expect("repeat open");
+    assert_eq!(opened["sessionId"], reopened["sessionId"]);
     assert_eq!(
         opened.pointer("/snapshot/sessionKind"),
         Some(&json!("proactive"))
@@ -899,6 +923,11 @@ fn proactive_events_are_structured_dismissible_and_open_sessions_without_chat_po
         )
         .expect("dismiss proactive");
     assert_eq!(dismissed["status"], "dismissed");
+    assert!(
+        backend
+            .call_agent_method("agent.proactive.openSession", json!({"id": event.id}))
+            .is_err()
+    );
 }
 
 #[test]
@@ -1316,7 +1345,7 @@ fn model_request_includes_system_recall_without_llm_lookup() {
 }
 
 #[test]
-fn system_recall_keeps_foreign_assignment_but_ranks_same_project_first() {
+fn system_recall_excludes_foreign_assignment_even_for_identical_query() {
     let temp = tempfile::tempdir().expect("tempdir");
     let lyra_dir = "/home/xu-yuanhao/Documents/Lyra";
     let query = "了解一下这个项目";
@@ -1378,32 +1407,12 @@ fn system_recall_keeps_foreign_assignment_but_ranks_same_project_first() {
         record.item.text.contains(lyra_dir) && !record.item.text.contains("hermes-agent")
     });
     assert!(
-        hermes.is_some(),
-        "foreign assignment brief must still be recalled: {recall:?}"
+        hermes.is_none(),
+        "foreign assignment must never be recalled: {recall:?}"
     );
-    assert!(
-        lyra.is_some(),
-        "same-project assignment brief must be recalled: {recall:?}"
-    );
-    let hermes = hermes.expect("hermes");
-    let lyra = lyra.expect("lyra");
-    assert!(
-        lyra.score >= hermes.score,
-        "same-project brief should rank at least as high as the foreign one ({} vs {})",
-        lyra.score,
-        hermes.score
-    );
-    assert!(hermes.item.text.contains("historical assignment"));
-    assert!(hermes.item.text.contains("not this turn's instructions"));
-    assert!(
-        hermes
-            .item
-            .text
-            .contains(&format!("Current workingDir={lyra_dir}"))
-    );
-    let prompt = system_recall_prompt(&recall);
-    assert!(prompt.contains("do not switch the current task"));
-    assert!(prompt.contains("github.com/NousResearch/hermes-agent"));
+    assert!(lyra.is_some(),"same project missing: {recall:?}");
+    let prompt=system_recall_prompt(&recall);
+    assert!(!prompt.contains("github.com/NousResearch/hermes-agent"));
     assert!(prompt.contains(lyra_dir));
 }
 

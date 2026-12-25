@@ -1,43 +1,144 @@
-# Repository Guidelines
+# Lyra 工程约定
 
-## Project Structure & Module Organization
+适用于 LyraNext 全项目。用简体中文沟通。按当前任务交付，以下架构描述用于约束实现，不代表要一次建齐所有功能。先读相关代码和清单，区分已实现的能力与规划。以本项目为代码来源，外部参考只读。
 
-Lyra is a Rust/TypeScript monorepo: native code is in `crates/`, products in `apps/`, shared code in `packages/`, services in `services/`, and public projects in `web/`. Keep documentation in `docs/` and automation in `tools/` or `.github/workflows/`. Treat `archive/` and `references/` as non-product material.
+## 跨平台交付
 
-## Build, Test, and Development Commands
+所有功能默认覆盖 Windows、macOS 和 Linux，包括入口、系统集成、后台服务、快捷键、窗口生命周期与清理。优先共用官方跨平台 API，平台差异限于宿主适配层。运行路径、进程通信与权限不能只按开发机实现。依赖系统授权、签名、安装注册或桌面服务时，提供可用的应用内降级并记录发布条件。按平台区分真机验证、模拟验证和未验证项，不能将单平台通过视为全平台通过。
 
-Use Node 24, pnpm 11, and the Rust toolchain required by the workspace.
+## 产品与职责
 
-- `pnpm dev:desktop` starts the desktop application with local docs.
-- `pnpm build:ts` builds TypeScript workspaces; `cargo build --workspace` builds Rust crates.
-- `pnpm check` runs architecture, hygiene, type, component, app, docs, legal, and web checks.
-- `cargo test --workspace` runs the complete Rust test suite.
-- `pnpm --filter @lyra/desktop test` runs focused desktop tests.
+桌面功能作为内置模块按需加载，共用窗口、标签和主题。新增功能优先接入现有核心服务，不引入独立应用宿主、软件分发平台、应用间消息总线或单独的界面风格包。浏览器隔离、终端进程清理、技能和 MCP 管理各自保留职责。移除功能时同步检查工具发现、权限、提示词、协议、测试与构建依赖，避免向模型声明无法执行的操作。
 
-Use focused checks while iterating; run the full checks before release changes.
 
-## Coding Style & Naming Conventions
+Lyra 是以 Agent 对话为中心的桌面软件。一个 Electron 应用，按功能组织模块，共享组件、主题和快捷键约定。聊天窗口只含可收起的侧栏和对话区。需要工作区时按需创建并复用一个独立多标签窗口。后台操作不抢焦点。按需加载重型内容，避免隐藏视图持续渲染。
 
-Follow `.editorconfig`: UTF-8, LF, two-space indentation generally, and four spaces for Rust/Python. Use `kebab-case` TypeScript filenames, `PascalCase` components/types, and `camelCase` values. Rust uses `snake_case` modules/functions and `PascalCase` types. Run `cargo fmt --all`, `cargo clippy --workspace --all-targets --no-deps`, and `pnpm lint:structure`.
+聊天侧栏的浏览器和设置共用按需创建的独立非模态工作区 BrowserWindow。浏览器每次新建标签。终端在工作区只占一个标签，浮动侧边栏管理独立会话，每个会话各自保存分屏、焦点和输出。设置是单例标签，首次打开才加载，切换保留草稿，关闭即释放并取消验证。最后一个标签关闭时销毁窗口。聊天中用户主动点击的网页链接通过统一的受信任入口在工作区新标签打开，不调用系统浏览器，不额外弹窗。外部网页使用隔离的 WebContentsView，不得注入宿主 preload。窗口退出必须销毁全部网页实例。
 
-## Testing Guidelines
+**UI 绝对不负责业务逻辑。** 判断方法是关掉所有界面后仍须成立的规则，应由可信服务执行并可脱离 React 测试。
 
-TypeScript tests use Vitest or Node/tsx and are named `*.test.ts(x)`. Rust unit tests stay beside implementation; integration tests belong in `crates/<name>/tests/`. Review snapshot changes deliberately. Add regression tests for changed behavior and security boundaries; no universal coverage threshold exists.
+- React 负责呈现数据、收集意图，以及焦点、输入法、草稿、滚动、展开等局部状态。客户端状态只提供交互反馈，服务端仍须独立校验。
+- Hook、Action 和 View Model 负责交互协调、订阅清理和展示转换。把业务代码移进 use-*.ts 仍算违规。组件卸载只解除视图订阅，不隐式取消任务或结束终端。
+- Rust 核心与 lyrad 管理会话、项目、模型调用、工具、权限策略、重试、任务生命周期与持久化。各窗口订阅同一权威状态，按项目、会话和任务标识关联事件。切换会话不能串流。
+- Electron 主进程负责窗口、系统集成、受信任的宿主操作与 Chromium 控制。复用运行时协议，自研浏览器控制层直接使用 CDP。把细粒度浏览器操作留在宿主，避免逐步跨进程往返。
+- 渲染层仅通过 preload 暴露的窄接口请求能力。只在入口接入桥接并按需注入。禁止业务组件直接调用全局桌面 API、通用 IPC、Node、文件系统、数据库、凭据或 CDP。可信端验证调用来源、参数、权限和资源范围。
+- 开启上下文隔离与沙箱，关闭渲染进程 Node 集成。外部网页及模型生成的可执行内容与主界面、凭据、特权桥隔离。结构化生成界面只映射到允许的组件与动作，执行前由可信端重新校验。
 
-## Commit & Pull Request Guidelines
+保持实现简单。复用已有服务，不为每个控件机械创建多层包装，不为内置功能另建应用注册和生命周期框架。
 
-History follows Conventional Commits, for example `fix(agent): restore default tool calling`. Use an imperative, scoped subject and focused commits. Pull requests should explain intent and risk, link issues or ADRs, list validation, and include screenshots for UI changes. Call out migrations, compatibility, and rollback considerations. Never commit secrets, keys, caches, or build output.
+## 桌面选择与复制
 
-## Agent Collaboration Principles
+应用外壳默认不允许选取界面文字。新增界面按内容语义标记可复制区域，保留文档正文、诊断信息、代码、编辑区与专业组件原生选择能力。导航、操作、标题栏、菜单与快捷键标签保持不可选。禁止拦截全局复制快捷键、篡改剪贴板或向外部网页注入样式。按内容和控件分别测试，包含嵌套操作与弹层。
 
-Assume the repository owner is a non-technical vibe coder. Before implementing a request, check for false premises, logical gaps, missing requirements, and conflicts with repository constraints. Do not optimize for agreement: separate verified facts, forecasts, and subjective judgments. Verify consequential claims where practical. If a proposal is weak, say so and explain the evidence, risks, tradeoffs, and alternatives. Proactively surface overlooked variables, maintenance costs, accessibility, security, and bias. Treat option count and visible feature breadth as costs, not product value: reject speculative features that merely look powerful unless they solve a demonstrated user problem better than a smaller design. Prefer removing or consolidating weak capabilities before adding another path. Challenge design suggestions that harm usability, feasibility, or maintainability, and recommend a concrete alternative.
+## UI 复用与交付边界
 
-These diagnosis rules came from a long, wrong-framed investigation of project file-tree jank. They are not a file-tree playbook. Apply them to any report that something is slow, broken, worse than another product, or "still not fixed."
+普通界面、导航和操作优先复用 shadcn 官方完整组合。专业交互超出通用组件能力时，按缺口先问规则核实并取得同意后，仅在该内容区域使用成熟的专业组件及其官方交互、样式、滚动和无障碍机制。不得自行仿制、叠加同轴滚动或引入第二套通用设计体系。主题映射使用共享语义令牌，按需加载并明确视图和后台资源各自的释放边界。已批准的依赖与适用范围记录在组合清单中，同一用途直接复用。
 
-The owner's only instrument is a click. CPU, logs, occupancy, HMR, and green tests cannot sign off work they cannot see. Translate the request into the actions they will repeat (open this path, expand, scroll, click, type, save) and freeze those actions before choosing a theory. A directory listing is not evidence. A metric they cannot observe is not the frozen success criterion.
+React、TypeScript、Tailwind CSS 4、shadcn/ui、AI Elements、Lucide。官方注册表为 @shadcn。外部产品仅参考布局，项目使用统一的官方预设。用户明确指定的官方示例优先。**复用单位是完整交互，单个部件来自官方不能证明整套实现符合要求。**
 
-A diagnosis is a prediction: if this theory is right, that frozen action changes in this way. After a mutation, re-run the same action. If it still fails, the theory is dead — discard it and rebuild from all evidence. Do not add a second patch inside the same explanation. Patching a failed frame is how a winding diagnosis stays winding.
+全应用统一采用 shadcn Base UI / Rhea，Neutral 底色、Blue 主题、Geist、Lucide、默认圆角，CLI 预设 b27I2tlI。修改前用 pnpm exec shadcn preset resolve --json 核对实际解析结果及回退。官网不同预览可能使用不同主题，先查页面实际 styleName、主题容器、字体和全局变量，再追踪完整示例源码。不能从库名、默认安装或预览图推断预设。切换须经用户同意，通过官方 CLI 整体应用，禁止逐处模拟或混搭。
 
-Look at working products, local `參考/` trees, and the web before editing, without waiting to be told. The useful artifact is one sentence of what that product does not do on this job. Searching for similar function names, widget types, or stack identity (Electron, React, virtual lists) without reading a working artifact is ritual. Copying a widget into a different work boundary is not reuse; it can make the product worse. Work boundaries first: what work is refused on the frozen action. Implementation (virtualization, GPU, framework customization) only after that sentence exists.
+所有可见状态都要核对父容器、层级、浮层、示例类名及变体参数。用 desktop/ui-patterns.json 记录可读组合及来源，偏差须说明真实业务或宿主需要。运行 pnpm auditui 检查全部入口。组合变化时逐项对照官方代码审阅差异，禁止直接用现状批量覆盖基线。生成文件仅按已核实的官方更新逐项更新指纹。检查通过只证明未偏离已登记组合，不能代替官方来源核对。
 
-Green tests do not complete a request whose frozen observable still fails. Ask the owner to repeat the same click. Do not self-certify with counters they cannot see. These are working methods, not runtime interrupts: do not stop to ask for permission to look, and do not invent a gate that blocks the session. Choose a safe default and continue, but a weak idea is not a safe default.
+官方实现的核对必须包含交互行为。对照可运行示例、示例源码与本地依赖的实际默认值，明确一次操作前后的命中目标、焦点、状态及关闭条件。组合多个区域时，覆盖相邻入口双向切换、外部点击、键盘退出和焦点恢复。遇到默认行为冲突，优先采用官方公开参数并记录来源与差异。保留需要阻断背景操作的交互边界，不全局改库、不手写事件转发。涉及指针命中或遮挡时，用 Electron 鼠标输入验证单次操作，不能仅靠 DOM click()、组件指纹或单独打开成功。将关键行为参数纳入组合检查，回归测试不得因缺少测试数据跳过目标路径。
+
+所有应用管理的滚动区域统一使用官方 shadcn Scroll Area。横向标签导航使用同一 Base UI 视口，保留圆角裁切和键盘定位，按需省略可见滚动条，仅在溢出时把该区域普通纵向滚轮映射为横向移动。对已有滚动语义的组件使用 Base UI 的 render 组合，共用唯一视口和官方 ScrollBar。动态内容使用官方 Content 追踪尺寸。禁止叠加同轴滚动、手写滚动条、用全局隐藏溢出掩盖布局错误或以轮询和逐帧状态更新同步滚动。保留原组件的键盘导航、自动跟随、手动脱离、返回与分页定位。
+
+每次组合官方示例时核查可用空间与真实内容上限。验证最小窗口、窄宽切换、超长连续文本、多行内容和动态增长。主界面不得横向溢出，主要操作必须完整可达。只允许确需二维展示的独立内容在自身边界内横向滚动。用功能测试断言滚动归属、可达性和位置，不依赖截图。发现库默认值与要求冲突时先核对官方组合能力，不能自行重绘。
+
+按内容和操作逐项核查真实数据从服务输出、持久化、解析、组件映射到宿主行为的完整路径。覆盖动态插槽、插件和条件分支，不能以静态组件清单代替实际接入验证。对同一内容验证增量、完成和重新读取状态，覆盖混合语言、标点、嵌套结构和无效数据。不得伪造来源或缺失字段，不得降低安全检查来修复解析错误。核对现有能力与官方目录，记录缺口并区分数据缺失与界面遗漏。
+
+展示决策先按用户任务、结构上下文和原始内容确定用途，再判断附加数据能否增强该用途。附加字段不得单独决定组件类型。用户明确指定统一组件时，跨容器、状态与数据完整度复用同一实现，不得自行新增按位置切换外观的例外。原始值可通过组件自带的详情交互完整提供，保留实际操作目标。相同用途在同一区域采用一致的呈现规则。回归测试必须同时覆盖同一数据出现在不同用途、同一用途存在与缺少附加数据，并验证文本、实际目标及可操作性。具体业务规则记录在对应组合清单和测试中。
+
+在多个官方 Block 之间选择时，先核对现有同类界面的结构与官方变体，优先复用已采用的模式；任务匹配但宿主不同的示例只取适合的部分，记录组合来源。所有窗口通过共享入口加载同一份 CLI 生成的主题与语义变量，使用同一明暗模式来源。检查实际背景、前景、边界与选中态的令牌和组件层级，禁止另配局部色板或覆盖官方组件。新增窗口必须覆盖模式切换与共享主题一致性测试。
+
+1. 确定任务、状态变化和数据来源。先读 shadcn Skill（必要时直接读 ~/.codex/skills/shadcn/SKILL.md）和项目 components.json，核实基础库、预设、版本与现有依赖。检查项目内同类能力是否已有可复用入口。
+2. 先查官方完整模式与 Blocks，再查组件和注册表。结合 shadcn MCP、https://ui.shadcn.com/docs/ai-elements 、https://ui.shadcn.com/blocks 与各页源码。直接阅读示例实现和安装说明。注册表搜索无结果不代表官方缺少组合，旧版本同名组件不自动等价于当前实现。
+- 组合页面前，先按用户任务和页面类型检索官方 Blocks 的名称和描述，阅读命中 Block 的页面入口与子组件，再核对 shadcn Skill 的 rules/composition.md 和 rules/styling.md。优先复用覆盖整个任务的结构。局部示例只负责其所在区域。对照同一产品相邻页面，核实导航层级、操作归属、内容容器、滚动与窄窗行为。若无完整页面，选择最接近的官方布局作为骨架，明确每个未覆盖区域采用的官方组合及原因。审查组合时需说明保留和替换的部分，并用交互测试验证关键状态，组件清单或快照不能单独作为完成依据。
+3. 选择最贴合任务的完整示例作为起点，追踪其依赖、父子组成、行为归属、变体、默认值、示例附带的样式及可访问性。示例明确给出的组合参数属于官方方案，应随结构保留。禁止把保留默认外观误解为删除示例中的参数，或用外形相近的基础控件替换已有完整模式。
+4. 保留官方生成源码。在调用层只适配实际功能、文案、数据、状态与宿主边界。能交给官方机制处理的行为不另写一套。页面负责区域关系与响应式约束。官方完整示例中使用的原生语义元素、内容层次、交互和类名原样保留。若本地检查与官方源码冲突，核实来源后收窄检查并为该组合添加行为断言，不得为通过检查替换官方元素。按真实数据语义选择组件，缺少所需字段时保留原内容和正常操作，不得用重复值填充或把所有同类文本强制转换。禁止裸控件替代、另造样式、复制改名、全局覆盖或移植参考产品 CSS。演示数据及没有真实能力的演示动作不进入产品。
+5. **缺口先问。** 核查所有匹配的官方组合后，若仍有必需交互无法覆盖，停下说明目标、查过的方案、缺口和取舍，等用户明确选择。不得自行发明、删减或以占位绕过。
+6. 从真实入口追到运行时使用点，核对各可达状态和官方示例的差异。每次变更做同类横向排查。维护 desktop/ui-patterns.json 中的官方来源、实际入口、依赖和必要偏差。通用规则放在本文件，具体页面细节只放在实现与测试里。
+7. 运行 pnpm --dir desktop auditui、typecheck、build 和 test。来源哈希、活跃调用路径和行为测试分开验证。重要交互用运行中的状态变化、事件结果、键盘行为和可访问性断言证明，不能只查安装清单或源码字符串。新增依赖仅登记实际核对过的新增文件，不得重录整份基线、扩大排除或保留死代码来通过检查。
+
+检查间距时先核对整体内容轴、相邻操作的中心线和容器边界。区分外层布局、组件内边距与内容间距，避免叠加重复留白。文本截断只作用于文本，不能破坏父容器的排列与间距。嵌套圆角核对实际内缩和主题半径，不为追求四边等距覆盖官方样式。相同职责的关闭操作复用同一入口。按键提示不得改变操作位置，松键、失焦和切换后必须复位。
+
+依赖尺寸的界面应在可见且完成布局注册后再调用分栏等命令。不可把后台隐藏造成的零尺寸当作用户折叠。修改多标签或响应式布局时，覆盖多个页面共存、前后台轮换、反复跨越宽窄断点、恢复选中内容和异常隔离。检查实际内容和渲染错误，不能仅断言窗口进程存活。
+
+同一窗口内承担相同职责的页面须共享布局实现。先比较页面切换时导航、标题、主操作、正文和滚动边界是否保持一致，再检查局部组件。保留任务所需的不同交互，记录偏差及来源。对同时挂载的页面验证焦点、快捷键、浮层和选中状态只影响当前页面。新增页面要覆盖切换后返回与窄窗路径。
+
+页面导航应区分模块身份、当前位置和可执行操作。同一上下文已经由标签或路径说明时，不重复放置相同层级的标题。全局导航开关在各页使用同一实现和稳定位置，避免随面板显隐移动。悬停提示使用官方 Tooltip 或共享 Hint，禁止原生 title 提示。保留原控件的可访问名称、事件、焦点和 data-slot。所有浮动侧栏复用 SidebarResize，统一宽度界限、短柄和自动收起。工作区需比较标签下沿与浮动侧栏可见边界的实际距离，避免多层间距累加。响应式列数根据内容实际可用宽度和已有容器令牌确定。悬停提示必须同时兼顾键盘与无悬停设备。面板收起后仍要能访问页面级操作。与官网示例对比时检查空态、首条消息、滚动、加载和返回后的完整页面，避免隐藏内容残留占位。
+
+同一导航入口的模块标识不随内容有无、选中状态或侧栏开合改变。空闲时显示对应标识，指针悬停或键盘聚焦时显示操作图标，无悬停设备直接显示操作。保留原组件语义、命中区和键盘行为。进入、切换与返回后都要覆盖此规则。
+文案仅保留辨认操作、实际状态、必要输入、风险和恢复所需的信息。移除复述标题、解释显然功能或重复承诺的说明。相同入口避免在同一层重复出现。
+界面分组以用户任务和语义边界为准，不能让传输分片、存储记录数量或空容器决定行距。实时与历史路径共用分组逻辑。动效只用于新操作，尊重减少动态效果偏好，不能因状态迁移、补页或重新进入而重播。比对示例时核查实际事件处理函数，不接入没有真实效果的演示按钮。
+
+## 性能约束
+
+- 维持 Electron、React DOM 与原生 Rust 服务分工。主进程负责窗口、权限和宿主协调，交互路径禁止同步文件访问、阻塞等待和重计算。复用 lyrad 和现有协议，优先让计算靠近数据源。
+- 窗口与重型功能按需加载。入口不得静态拉入未打开功能的实现。隐藏时暂停无用渲染，关闭时释放专属监听、计时器、订阅和请求。界面释放不得中止独立后台任务。
+- 按状态所有权细分订阅。打字只更新草稿及相关控件。流式更新按会话和消息定位，合并高频展示刷新，保留事件顺序，结束、错误和取消时处理尾部增量。不得逐片广播完整历史、重建整棵消息树或重复解析已完成内容。
+- 历史和文件树按需读取、分页或分批。高频 IPC 只传必要增量，限制队列积压，切换上下文后丢弃过期结果。避免同步布局读写交错，动效优先使用 transform 和 opacity。保留原生文本选择、输入法和无障碍语义。
+- 先减少不必要的工作。仅在测量定位瓶颈后针对热点采用列表虚拟化、Worker、MessagePort、二进制编码或 GPU 绘制。引入额外运行时或改变技术栈前说明证据与代价并征得用户同意。
+- 影响性能的改动用相同机器、构建模式与数据集对比。按改动选择启动到可输入、长会话流式输出时输入延迟、长任务、掉帧、IPC 流量或重复开关后的资源留存。高频交互以每帧主线程 JS 约 4 ms 为初始预算，同时检查端到端延迟。稳定可复现的退化用自动测试或基准守住，普通改动不跑无关全套分析。
+
+## 核心能力核查与结论
+
+- 在判断功能缺失前，先从用户行为定位核心写入、存储与读回路径，并从渲染调用反向追踪到原始响应，逐层对照服务接口、实时事件、历史快照、宿主转换、进程通信与组件入参。查找同义概念、嵌套字段和独立查询，核对官方实现可直接接收的原始格式。禁止仅凭前端类型、单次搜索、一个空字段或缺少同名接口判定核心未实现。
+- 在隔离环境用真实运行时核验，记录构建版本、触发条件、接口名和脱敏字段。区分冷启动与预热、配置差异、任务进行中与结束后的值，必要时重开会话复核。先确认测试进程加载了对应构建。模拟数据只证明消费方行为。
+- 逐项标明证据覆盖的最远一层及首次丢失的位置。区分尚未找到、条件未满足、核心已实现但未暴露、接口已返回但中间层丢弃、界面未消费。无法验证时明确未知和待核验项。优先修复首次断点，补跨层回归测试，纠正已有清单和文档中的错误结论。
+
+## 官方模式与核心数据核对
+
+- 改动可见功能时，核对官网目录、对应实现分支的完整示例和本地实际调用链。使用官方 CLI、Skill 和 llms.txt 查找来源。目录变化时同步 desktop/ai-elements.json，逐项登记实际入口与核心字段，缺少契约时记录具体缺口。已登记项需与 ui-patterns.json 和可达组件一致。不得以安装、静态匹配或重录快照代替行为验证。
+- 沿实时事件、历史投影、分页、重新进入、取消和异常路径追踪同一数据。区分增量和完整快照，按稳定标识合并，禁止用缺省值覆盖已有数据。复用完整官方组合及交互，只适配真实数据、宿主边界和本地化。缺少真实数据时不虚构内容，不推断不可逆操作的可用性。
+- 对可变请求，可信层重新读取并核对归属、状态与内容，核心执行时验证版本。只传递当前界面必需的展示字段，大内容按需读取，禁止透传原始协议或私密记录。新增路径同时测试正常操作和过期、跨会话等拒绝路径。
+
+## 工作方式与验收
+
+- 先核对需求、现有实现与冲突。指出会影响体验、维护或安全的取舍。只实现本次要求，避免占位入口和推测性功能。真实接入已有能力，禁止用假数据、模拟回复或假成功状态冒充联调。
+- 修复体验或性能问题前，固定可重复的点击、输入、滚动或拖动步骤和预期变化。修改后原样复测，未改善就重新诊断。日志和测试不能代替实际体验。
+- Rust 使用 cargo fmt --all -- --check、cargo check --workspace --all-targets --locked、cargo test -p <受影响包名> 和 cargo clippy --workspace --all-targets --no-deps。前端使用 pnpm，按实际 package.json 脚本运行类型、组件边界、测试和构建检查。补充行为与权限边界回归测试。审阅快照差异后再更新。
+- 视觉判断由用户负责。除非用户明确要求，Agent 不截图、不做视觉比对或审美评分，不为检查外观反复启动窗口，不设置人工看图通过后才能继续的关卡。按任务运行代码检查和功能测试，必要时用程序断言验证状态、事件、权限和资源释放。用户要求启动时打开真实应用供使用。
+- 交付说明改动、启动方式、已执行的检查和未验证项。保留用户工作，不写入密钥或构建产物。用户明确要求前不初始化 Git、不关联远程。
+
+## 文件回退与性能
+
+- 以用户轮次定义检查点。已知写入路径在实际写入前保存原始字节，同一路径首次写前版本优先，后续只更新最终状态。只读工具不能把无关编辑登记为回退目标。
+- 任意外部命令都可能写文件。禁止在单条命令前后递归枚举工作区或全量读取内容。按项目复用受限基线，监听先于基线建立，命令只处理去重变化路径。正常、失败、取消及延迟退出都要收尾。轮次边界复核元数据，通知中断、溢出或不支持时降级并明确告知覆盖范围。禁止依赖单一平台或修改用户 Git 状态。
+- 未知原始状态不得推断为新建。排除越界路径、链接和重解析点。预览和执行都核验最新预期状态与预览版本，冲突阻止文件恢复并保留仅回退对话。不能将同期外部编辑宣称为已准确归因。
+- 改动时测试真实命令、批量移动、二进制删除、重复写入、丢事件、重启加载、冲突及无改动连续命令。分别报告首次准备、热路径、轮次收尾和读取量。区分实测平台、模拟降级与待验证平台。
+
+## 桌面国际化
+- LyraNext 桌面端使用 i18next 和 react-i18next。产品文案、提示、无障碍名称、通知和主进程可展示错误均用稳定资源键，成对维护 desktop/zh.json 与 desktop/en.json。整句翻译并使用命名插值，避免拼接词序。组件通过 useLocale 订阅，译文在显示时求值。
+- 状态、通信和持久化用稳定标识，不以翻译后的文字做判断。用户内容、项目名、网页标题、模型原文、终端输出和路径保持原样。切换语言要保留会话、标签、表单和进程，已有窗口同步更新，新窗口与重启读取已保存选择。
+- 变更后运行 desktop 下的 node audit.cjs、pnpm typecheck、pnpm build 和 pnpm test。覆盖双向切换和资源占位符一致性。
+
+## 桌面窗口拖动
+主窗与工作区共用 desktop/src/window.css 的 Electron 原生拖动规则。空白处可按住拖动。交互控件、可选正文、网页宿主、画布、滚动条、终端及调整尺寸的手柄保留指针操作。新增自定义交互表面时优先使用语义控件，无法由现有选择器识别时在最小交互容器标记 data-no-drag。不要用整页鼠标监听模拟移动。长列表中滚出视口的不可拖动区域可能覆盖标题栏。让标题栏在滚动内容后声明并保持视觉置顶，改动后用长列表测试系统原生命中，不能只检查 CSS。弹层打开时保留外部点击关闭行为。
+
+## 同类页面一致性
+先对照同级页面的完整布局和官方组合。相同任务共享标题、主操作、列表项、表单及确认流程，统一按钮层级、尺寸和位置。新增入口时检查中英文、窄窗、空列表和操作返回路径。配置编辑须保留无关开关，测试不得隐式启用服务。
+
+
+## 功能接入验收
+
+- 从用户最终动作追到核心写入和回读。明确区分检测、记录引用、安装与启用。选择性操作必须在可信端限定范围，测试未选项保持原状、冲突拒绝与重启后的结果。
+- 同一对象在同一阶段只展示一次。阅读态复用富文本，编辑态保留原始内容。常用操作放在作用对象旁，长内容和导航共用工作区；偏好设置与运行中的任务分开，弹窗用于短流程和确认。
+- 滚动视口及嵌套交互区必须排除原生窗口拖动。用真实滚轮输入检查空白边距、内容、长列表和窄窗口的滚动结果，禁止用写入 scrollTop 代替滚轮验收。保留标题栏拖动和消息自动跟随。
+- 并行交付后统一审查实际入口、版本兼容和数据归属。测试应覆盖接线后的正式路径，旧适配器单测不能证明新界面可用。
+
+## 模型工具与桌面入口
+
+- 用户直接操作的界面导航由桌面承接，不为打开设置、文件管理等动作注册模型工具。保留浏览器操作和工作区必要的读取、切换、关闭能力。
+- 新能力默认进入 ToolSearch，目录提供精确名称，检索使用完整描述。只有高频基础动作或有真实调用证据的必要依赖才常驻。发现结果在当前用户任务内复用，换任务重新按需加载。不得绕过权限、连接状态、项目范围和参数校验。
+- 修改装配后用同一模型夹具、同一操作序列核对首轮与峰值工具数、累计请求字节、工具 token 估算及耗时。分别测精确查找、关键词、加载后实际执行、跨任务回收。标清估算口径和模拟服务，不能根据体积推断速度。
+- 回复中的链接和路径只在用户明确选择后交由宿主打开。路径按输出会话目录解析，浏览器由宿主枚举并二次确认，禁止拼接 shell 命令。覆盖无效目标、外部应用失败和已有工作区标签复用。
+
+## 多步骤执行与浏览器回归
+
+- 以本机日期解析相对时间，跨月跨年都要测试。日期、检索词、站点、任务和模型不能写成特例。
+- 分开验证普通会话清单、待审批草案、已批准项目计划。结束时核对未决项和结果，不能把未执行的任务静默标成完成或跳过。
+- 只读观察失败与有副作用的操作结果不明分别处理。恢复限制须可解除，恢复后验证能继续使用其他工具。禁止自动重放有副作用的操作。
+- 搜索命中、导航提交、读到正文、完成交互、仍保留标签是不同证据。检索批量读取接口只接受已知网址。对照实测记录去重后的标签、失败、阻塞、并发耗时和交付内容，提前停止不能算提速。
+- 跨模型实测必须从核心每次请求记录核对模型标识，不能以环境变量、界面或测试日志标题代替。区分用户要求的交付文件和聊天摘要，检查两者的引用与完成声明。

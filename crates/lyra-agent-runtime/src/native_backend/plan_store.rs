@@ -134,6 +134,12 @@ fn init_project_plan_schema(conn: &Connection) -> AgentRuntimeResult<()> {
           updated_at_iso TEXT NOT NULL,
           FOREIGN KEY(plan_id) REFERENCES plans(plan_id) ON DELETE CASCADE
         );
+        CREATE TABLE IF NOT EXISTS deleted_plans (plan_id TEXT PRIMARY KEY);
+        CREATE TRIGGER IF NOT EXISTS reject_deleted_plan_insert
+          BEFORE INSERT ON plans WHEN EXISTS (
+            SELECT 1 FROM deleted_plans WHERE plan_id = NEW.plan_id
+          )
+          BEGIN SELECT RAISE(ABORT, 'Plan has been deleted'); END;
         CREATE INDEX IF NOT EXISTS idx_plans_project_updated
           ON plans(project_key, updated_at_ms DESC);
         CREATE INDEX IF NOT EXISTS idx_plan_versions_plan_created
@@ -175,7 +181,7 @@ pub(crate) fn persist_plan_snapshot(
     scope: &PlanSessionScope,
     plan: &Value,
 ) -> AgentRuntimeResult<()> {
-    persist_plan_snapshot_with_source(root, session_id, scope, plan, "agent", None)
+    persist_plan_snapshot_with_source(root, session_id, scope, plan, "agent", None, false)
 }
 
 pub(crate) fn persist_plan_snapshot_with_source(
@@ -185,6 +191,7 @@ pub(crate) fn persist_plan_snapshot_with_source(
     plan: &Value,
     source: &str,
     parent_version_id: Option<&str>,
+    checked: bool,
 ) -> AgentRuntimeResult<()> {
     let Some(project_key) = scope.project_key.as_deref() else {
         return Ok(());
@@ -214,9 +221,28 @@ pub(crate) fn persist_plan_snapshot_with_source(
     .unwrap_or_else(|_| "[]".to_string());
     let now_iso = now();
     let now_ms = Utc::now().timestamp_millis();
-    let conn = open_project_plan_store(root, project_key)?;
-    upsert_project_meta(&conn, project_key, &scope.working_dir, &now_iso)?;
-    conn.execute(
+    let mut conn = open_project_plan_store(root, project_key)?;
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|error| AgentRuntimeError::Core(error.to_string()))?;
+    if checked {
+        let actual = tx.query_row(
+            "SELECT session_id, current_version_id FROM plans WHERE project_key = ?1 AND plan_id = ?2 AND status NOT IN ('planning','todo_required','executing','executing_todo')",
+            params![project_key, plan_id],
+            |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, Option<String>>(1)?)),
+        ).optional().map_err(|error| AgentRuntimeError::Core(error.to_string()))?;
+        if actual
+            .as_ref()
+            .map(|(owner, version)| (owner.as_deref(), version.as_deref()))
+            != Some((Some(session_id), parent_version_id))
+        {
+            return Err(AgentRuntimeError::Core(
+                "Plan owner or stored version changed".to_string(),
+            ));
+        }
+    }
+    upsert_project_meta(&tx, project_key, &scope.working_dir, &now_iso)?;
+    tx.execute(
         r#"
         INSERT INTO plans (
           plan_id, project_key, session_id, title, status, current_version_id, created_at_ms, created_at_iso, updated_at_ms, updated_at_iso
@@ -231,7 +257,7 @@ pub(crate) fn persist_plan_snapshot_with_source(
         params![plan_id, project_key, session_id, title, phase, version_id, now_ms, now_iso],
     )
     .map_err(|error| AgentRuntimeError::Core(error.to_string()))?;
-    conn.execute(
+    tx.execute(
         r#"
         INSERT OR REPLACE INTO plan_versions (
           version_id, plan_id, parent_version_id, source, markdown, annotations_json, created_at_ms, created_at_iso
@@ -249,6 +275,8 @@ pub(crate) fn persist_plan_snapshot_with_source(
         ],
     )
     .map_err(|error| AgentRuntimeError::Core(error.to_string()))?;
+    tx.commit()
+        .map_err(|error| AgentRuntimeError::Core(error.to_string()))?;
     Ok(())
 }
 
@@ -467,28 +495,39 @@ pub(crate) fn delete_project_plan(
     root: &Path,
     working_dir: &str,
     plan_id: &str,
+    session_id: &str,
+    version_id: &str,
 ) -> AgentRuntimeResult<Value> {
     let project_key = project_key_for_working_dir(working_dir)?;
+    let conflict =
+        || AgentRuntimeError::Core("Plan is missing, still executing, or changed".to_string());
     if !project_plan_db_path(root, &project_key).exists() {
-        return Ok(json!({
-            "projectKey": project_key,
-            "workingDir": working_dir,
-            "planId": plan_id,
-            "deleted": false,
-        }));
+        return Err(conflict());
     }
-    let conn = open_project_plan_store(root, &project_key)?;
-    let deleted = conn
-        .execute(
-            "DELETE FROM plans WHERE project_key = ?1 AND plan_id = ?2",
-            params![&project_key, plan_id],
-        )
+    let mut conn = open_project_plan_store(root, &project_key)?;
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|error| AgentRuntimeError::Core(error.to_string()))?;
+    let changed = tx.execute(
+        "DELETE FROM plans WHERE project_key = ?1 AND plan_id = ?2 AND session_id = ?3
+         AND current_version_id = ?4 AND status NOT IN ('planning','executing','executing_todo','todo_required')",
+        params![&project_key, plan_id, session_id, version_id],
+    ).map_err(|error| AgentRuntimeError::Core(error.to_string()))?;
+    if changed != 1 {
+        return Err(conflict());
+    }
+    tx.execute(
+        "INSERT INTO deleted_plans (plan_id) VALUES (?1)",
+        params![plan_id],
+    )
+    .map_err(|error| AgentRuntimeError::Core(error.to_string()))?;
+    tx.commit()
         .map_err(|error| AgentRuntimeError::Core(error.to_string()))?;
     Ok(json!({
         "projectKey": project_key,
         "workingDir": working_dir,
         "planId": plan_id,
-        "deleted": deleted > 0,
+        "deleted": true,
     }))
 }
 
@@ -562,4 +601,77 @@ fn parse_json_array(value: &str) -> Value {
         .ok()
         .filter(Value::is_array)
         .unwrap_or_else(|| Value::Array(Vec::new()))
+}
+
+#[test]
+fn checked_plan_storage_rejects_stale_owner_version_and_resurrection() {
+    let root = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let working_dir = project.path().to_str().unwrap().to_string();
+    let scope = PlanSessionScope {
+        project_key: Some(project_key_for_working_dir(&working_dir).unwrap()),
+        working_dir,
+    };
+    let old = json!({"activePlanId": "plan-a", "activeVersionId": "v1", "phase": "completed"});
+    let updated = json!({"activePlanId": "plan-a", "activeVersionId": "v2", "phase": "completed"});
+    let second =
+        json!({"activePlanId": "plan-b", "activeVersionId": "other", "phase": "completed"});
+    persist_plan_snapshot(root.path(), "owner", &scope, &old).unwrap();
+    persist_plan_snapshot(root.path(), "owner", &scope, &second).unwrap();
+    let busy = json!({"activePlanId": "plan-b", "activeVersionId": "other", "phase": "executing"});
+    persist_plan_snapshot(root.path(), "owner", &scope, &busy).unwrap();
+    let other_update =
+        json!({"activePlanId": "plan-b", "activeVersionId": "other-new", "phase": "reviewing"});
+    assert!(
+        persist_plan_snapshot_with_source(
+            root.path(),
+            "owner",
+            &scope,
+            &other_update,
+            "user_edit",
+            Some("other"),
+            true
+        )
+        .is_err()
+    );
+    assert!(
+        persist_plan_snapshot_with_source(
+            root.path(),
+            "other",
+            &scope,
+            &updated,
+            "user_edit",
+            Some("v1"),
+            true
+        )
+        .is_err()
+    );
+    assert!(
+        persist_plan_snapshot_with_source(
+            root.path(),
+            "owner",
+            &scope,
+            &updated,
+            "user_edit",
+            Some("wrong-version"),
+            true
+        )
+        .is_err()
+    );
+    persist_plan_snapshot_with_source(
+        root.path(),
+        "owner",
+        &scope,
+        &updated,
+        "user_edit",
+        Some("v1"),
+        true,
+    )
+    .unwrap();
+    assert!(delete_project_plan(root.path(), &scope.working_dir, "plan-a", "owner", "v1").is_err());
+    assert!(delete_project_plan(root.path(), &scope.working_dir, "plan-a", "other", "v2").is_err());
+    delete_project_plan(root.path(), &scope.working_dir, "plan-a", "owner", "v2").unwrap();
+    assert!(persist_plan_snapshot(root.path(), "owner", &scope, &old).is_err());
+    assert!(read_project_plan(root.path(), &scope.working_dir, "plan-a").is_err());
+    assert!(read_project_plan(root.path(), &scope.working_dir, "plan-b").is_ok());
 }

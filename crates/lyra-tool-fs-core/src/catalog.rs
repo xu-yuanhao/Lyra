@@ -20,7 +20,6 @@ mod memory;
 mod network;
 mod runtime;
 mod skills;
-mod software;
 mod todo;
 mod web;
 mod workbench;
@@ -142,7 +141,6 @@ pub(crate) fn builtin_manifests() -> Vec<ToolManifest> {
     entries.extend(memory::manifests());
     entries.extend(media::manifests());
     entries.extend(workbench::manifests());
-    entries.extend(software::manifests());
     entries.extend(browser::manifests());
     entries.extend(browser_ax::manifests());
     entries.extend(agent::manifests());
@@ -315,7 +313,6 @@ fn tags_for(domain: &str, operation: &str) -> Vec<String> {
             "memory" => vec!["memory", "preference", "profile"],
             "media" => vec!["media", "image", "audio", "video", "generation"],
             "todo" => vec!["task", "plan", "checklist"],
-            "software" => vec!["adapter", "app", "capability"],
             "skills" => vec!["skill", "activation", "instructions"],
             "mcp" => vec!["server", "external", "tool"],
             "runtime" => vec!["artifact", "projection", "large-output"],
@@ -363,11 +360,9 @@ fn risk_level(domain: &str, operation: &str) -> &'static str {
         ) => "external",
         (
             "workbench",
-            "activate_tab" | "close_tab" | "reorder_tab" | "split_tabs" | "detach_split"
-            | "open_terminal" | "focus_terminal" | "close_terminal" | "move_terminal"
+            "activate_tab" | "close_tab"
             | "remove_favorite",
         ) => "runtime_mutation",
-        ("software", "invoke_capability") => "external",
         _ => "read",
     }
 }
@@ -378,7 +373,7 @@ fn permission_policy(domain: &str, operation: &str) -> &'static str {
         | ("browser", "elevate")
         | ("browser_ax", "act")
         | ("computer", "act" | "focus") => "ask_on_risk",
-        ("software", "invoke_capability") | ("mcp", "tool_execute") => "host_policy",
+        ("mcp", "tool_execute") => "host_policy",
         ("media", _) => "ask_on_risk",
         _ => "runtime_policy",
     }
@@ -447,7 +442,12 @@ fn browser_tab_id_schema() -> Value {
 }
 
 fn browser_target_mode_schema() -> Value {
-    json!({ "type": "string", "enum": ["live", "isolated"], "default": "live" })
+    json!({
+        "type": "string",
+        "enum": ["live", "isolated"],
+        "default": "live",
+        "description": "live: the shared browser profile. isolated: a private background browser instance the user does not see."
+    })
 }
 
 fn browser_timeout_ms_schema() -> Value {
@@ -1197,14 +1197,14 @@ fn input_schema_for(path: &str, domain: &str, operation: &str) -> Value {
                 (
                     "tabId",
                     string(
-                        "Explicitly replace this tab. Omit to open another task tab and preserve the current page.",
+                        "Explicitly replace this browser tab. Omit to open a new tab and preserve the current page.",
                     ),
                 ),
                 ("targetMode", browser_target_mode_schema()),
                 ("url", string("URL to open.")),
                 (
                     "newTab",
-                    json!({"type":"boolean","description":"true always opens a new tab; false deliberately replaces the current task tab. Omit to preserve the current page."}),
+                    json!({"type":"boolean","description":"true opens a new tab; false replaces the current tab. Omit to preserve the current page."}),
                 ),
                 ("effect", browser_action_effect_schema()),
                 ("timeoutMs", browser_timeout_ms_schema()),
@@ -1766,7 +1766,7 @@ fn input_schema_for(path: &str, domain: &str, operation: &str) -> Value {
                 (
                     "tabId",
                     string(
-                        "Optional Lyra workbench tab id. Omit to read the current focused/active tab. Values from page citations, list_tabs, and short browser-tab suffixes are accepted.",
+                        "Optional connected host tab id. Omit to read the current focused/active tab. Values from page citations, list_tabs, and short browser-tab suffixes are accepted.",
                     ),
                 ),
                 (
@@ -1796,7 +1796,7 @@ fn input_schema_for(path: &str, domain: &str, operation: &str) -> Value {
             ],
             &[],
         ),
-        ("workbench", "activate_tab" | "close_tab" | "detach_split") => object_schema(
+        ("workbench", "activate_tab" | "close_tab") => object_schema(
             [(
                 "tabId",
                 string(
@@ -1805,80 +1805,6 @@ fn input_schema_for(path: &str, domain: &str, operation: &str) -> Value {
             )],
             &["tabId"],
         ),
-        ("workbench", "reorder_tab") => object_schema(
-            [
-                ("tabId", string("Workbench tab id to move.")),
-                (
-                    "targetIndex",
-                    json!({ "type": "integer", "minimum": 0, "default": 0 }),
-                ),
-            ],
-            &["tabId"],
-        ),
-        ("workbench", "split_tabs") => object_schema(
-            [
-                (
-                    "sourceTabId",
-                    string("Tab id to add to the split layout; it becomes the focused split pane."),
-                ),
-                (
-                    "targetTabId",
-                    string(
-                        "Tab id to split alongside. If either tab already belongs to the active split group, the other joins that group. Repeated calls accumulate tabs into the same group up to four panes; extras are dropped. Use detach_split to remove a tab.",
-                    ),
-                ),
-            ],
-            &["sourceTabId", "targetTabId"],
-        ),
-        ("workbench", "open_terminal") => object_schema(
-            [
-                (
-                    "placement",
-                    json!({
-                        "type": "string",
-                        "enum": ["dock", "workspace"],
-                        "default": "dock"
-                    }),
-                ),
-                ("title", string("Optional terminal title.")),
-                ("cwd", string("Optional working directory.")),
-                (
-                    "splitDirection",
-                    json!({
-                        "type": "string",
-                        "enum": ["horizontal", "vertical"],
-                        "description": "Split an existing pane in this direction when supported."
-                    }),
-                ),
-            ],
-            &[],
-        ),
-        ("workbench", "focus_terminal" | "close_terminal") => object_schema(
-            [
-                (
-                    "terminalTabId",
-                    string("Terminal tab id; one of terminalTabId/paneId/sessionId is required."),
-                ),
-                ("paneId", string("Terminal pane id.")),
-                ("sessionId", string("Terminal session id.")),
-            ],
-            &[],
-        ),
-        ("workbench", "move_terminal") => object_schema(
-            [
-                ("terminalTabId", string("Terminal tab id to move.")),
-                (
-                    "placement",
-                    json!({
-                        "type": "string",
-                        "enum": ["dock", "workspace"],
-                        "default": "dock"
-                    }),
-                ),
-                ("targetIndex", json!({ "type": "integer", "minimum": 0 })),
-            ],
-            &["terminalTabId"],
-        ),
         ("workbench", "capture_visual_evidence") => object_schema(
             [
                 (
@@ -1886,13 +1812,13 @@ fn input_schema_for(path: &str, domain: &str, operation: &str) -> Value {
                     json!({
                         "type": "string",
                         "enum": ["workspace_window", "active_tab"],
-                        "description": "Omit to capture the visible browser page when a browser tab is active. Use active_tab for that page's pixels; use workspace_window for the Lyra window including BrowserView content."
+                        "description": "Omit to capture the visible browser page when a browser tab is active. Use active_tab for that page's pixels; use workspace_window for the host-provided capture surface."
                     }),
                 ),
                 (
                     "tabId",
                     string(
-                        "Optional Lyra workbench tab id. Required only when capturing a non-active browser tab.",
+                        "Optional connected host tab id. Required only when capturing a non-active browser tab.",
                     ),
                 ),
             ],
@@ -1952,17 +1878,6 @@ fn input_schema_for(path: &str, domain: &str, operation: &str) -> Value {
             ],
             &["toolName"],
         ),
-        ("software", "inspect_capability" | "read_state") => object_schema(
-            [
-                ("softwareId", string("Software adapter id.")),
-                ("capabilityId", string("Capability id.")),
-                (
-                    "input",
-                    json!({ "type": "object", "additionalProperties": true }),
-                ),
-            ],
-            &[],
-        ),
         ("skills", "list") => object_schema([], &[]),
         ("skills", "inspect" | "activate" | "deactivate" | "install_store" | "uninstall") => {
             object_schema(
@@ -2016,7 +1931,7 @@ Web / external content
 Lyra browser / Lumen (interactive pages)
 - Discover what the user can operate → /tools/browser/map (one cleaned surface), then act/type/press those targetRefs
 - Page text, in-page search, or structured extract → /tools/browser/read
-- Open a URL → /tools/browser/navigate; wait for SPA → /tools/browser/wait
+- Open a URL → /tools/browser/navigate (targetMode=live for a tab the user sees, isolated for private background lookups; newTab=true opens a fresh tab in one step); wait for SPA → /tools/browser/wait
 - Infinite scroll with no targetRef → /tools/browser/scroll
 - Canvas or cross-origin region with no cursor meaning → /tools/browser/see then /tools/browser/vact
 - Isolated login → /tools/browser/elevate
@@ -2074,9 +1989,7 @@ mod tests {
             "/tools/skills/list",
             "/tools/workbench/list_tabs",
             "/tools/workbench/read_workspace",
-            "/tools/workbench/list_terminals",
             "/tools/workbench/list_favorites",
-            "/tools/software/list_capabilities",
             "/tools/computer/observe",
             "/tools/network/status",
             "/tools/todo/read",
@@ -2112,8 +2025,7 @@ pub fn domain_summary(domain: &str) -> &'static str {
         "media" => {
             "Generate images, speech, and video, or transcribe audio using explicitly configured specialist models."
         }
-        "workbench" => "Read and operate Lyra workspace tabs and workspace state.",
-        "software" => "Inspect and invoke installed Lyra software adapters.",
+        "workbench" => "Read and operate host targets and workspace state.",
         "browser" => {
             "Operate Lyra browser/Lumen pages. Map the visible surface, then act, type, or press those targetRefs."
         }

@@ -648,6 +648,8 @@ pub(crate) struct ProactiveEvent {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RollbackCheckpoint {
+    #[serde(default)]
+    pub(crate) warnings: Vec<String>,
     pub(crate) id: String,
     pub(crate) session_id: String,
     pub(crate) turn_id: String,
@@ -668,12 +670,16 @@ pub(crate) struct RollbackCheckpoint {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RollbackFileCheckpoint {
+    #[serde(default)]
+    pub(crate) binary: bool,
     pub(crate) path: String,
     pub(crate) absolute_path: String,
     pub(crate) before_exists: bool,
     pub(crate) before_content: Option<String>,
     pub(crate) after_exists: Option<bool>,
     pub(crate) after_content: Option<String>,
+    #[serde(default)]
+    pub(crate) expected_hash: Option<[u8; 32]>,
     #[serde(default)]
     pub(crate) artifact_refs: Vec<Value>,
 }

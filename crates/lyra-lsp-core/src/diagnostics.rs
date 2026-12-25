@@ -213,7 +213,8 @@ mod tests {
 
     #[test]
     fn publish_diagnostics_replace_the_uri_store() {
-        let uri = "file:///tmp/lyra-diag-store.rs";
+        let path = std::env::temp_dir().join("lyra-diag-store.rs");
+        let uri = super::path_to_file_uri(&path).unwrap();
         apply_publish_diagnostics(
             &json!({
                 "uri": uri,
@@ -228,11 +229,11 @@ mod tests {
             }),
             &HashMap::new(),
         );
-        let items = for_path("/tmp/lyra-diag-store.rs");
+        let items = for_path(&path.to_string_lossy());
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].message, "missing type");
         apply_publish_diagnostics(&json!({ "uri": uri, "diagnostics": [] }), &HashMap::new());
-        assert!(for_path("/tmp/lyra-diag-store.rs").is_empty());
+        assert!(for_path(&path.to_string_lossy()).is_empty());
     }
 
     #[test]

@@ -15,8 +15,6 @@ use rmcp::{
 };
 use std::{
     collections::{BTreeMap, HashMap},
-    future::Future,
-    pin::Pin,
     process::Stdio,
     sync::{Arc, Mutex as StdMutex, OnceLock},
 };
@@ -107,7 +105,7 @@ impl CredentialStore for McpOAuthCredentialStore {
             dispatcher,
             "sensitiveValues.storeForAgentUse".to_string(),
             json!({
-                "owner": "external",
+                "owner": "external", "mcpServerId": self.server_id,
                 "valueKind": "token",
                 "label": format!("MCP OAuth credentials for {}", self.server_id),
                 "description": "OAuth client and refresh credentials encrypted by Electron safeStorage",
@@ -263,8 +261,11 @@ fn mcp_sdk_runtime() -> &'static tokio::runtime::Runtime {
     })
 }
 
-fn mcp_sdk_peers() -> &'static tokio::sync::Mutex<HashMap<String, Peer<RoleClient>>> {
-    static PEERS: OnceLock<tokio::sync::Mutex<HashMap<String, Peer<RoleClient>>>> = OnceLock::new();
+fn mcp_sdk_peers()
+-> &'static tokio::sync::Mutex<HashMap<String, (Peer<RoleClient>, RunningMcpService)>> {
+    static PEERS: OnceLock<
+        tokio::sync::Mutex<HashMap<String, (Peer<RoleClient>, RunningMcpService)>>,
+    > = OnceLock::new();
     PEERS.get_or_init(|| tokio::sync::Mutex::new(HashMap::new()))
 }
 
@@ -337,7 +338,7 @@ fn resolved_remote_headers(
         .collect()
 }
 
-type RunningMcpService = Pin<Box<dyn Future<Output = ()> + Send>>;
+type RunningMcpService = rmcp::service::RunningServiceCancellationToken;
 
 #[derive(Debug)]
 struct RemoteMcpConnectError {
@@ -391,15 +392,22 @@ async fn serve_remote_mcp(
         AuthClient::new(http_client, auth_manager),
         config,
     );
-    let service = ClientInfo::default()
-        .serve(transport)
-        .await
-        .map_err(|error| RemoteMcpConnectError {
-            challenge: mcp_auth_challenge_from_error(&error),
-            message: error.to_string(),
-        })?;
+    let service = tokio::time::timeout(
+        timeout_from_payload_or(&Value::Null, server.startup_timeout_ms),
+        ClientInfo::default().serve(transport),
+    )
+    .await
+    .map_err(|_| RemoteMcpConnectError {
+        message: "MCP initialization timed out".into(),
+        challenge: None,
+    })?
+    .map_err(|error| RemoteMcpConnectError {
+        challenge: mcp_auth_challenge_from_error(&error),
+        message: error.to_string(),
+    })?;
     let peer = service.peer().clone();
-    let running = Box::pin(async move {
+    let running = service.cancellation_token();
+    tokio::spawn(async move {
         let _ = service.waiting().await;
     });
     Ok((peer, running))
@@ -515,12 +523,14 @@ async fn connect_mcp_sdk(server: &McpServerConfig) -> AgentRuntimeResult<Peer<Ro
     let _connect_guard = connect_lock.lock().await;
     {
         let mut peers = mcp_sdk_peers().lock().await;
-        if let Some(peer) = peers.get(&key)
+        if let Some((peer, _)) = peers.get(&key)
             && !peer.is_transport_closed()
         {
             return Ok(peer.clone());
         }
-        peers.remove(&key);
+        if let Some((_, token)) = peers.remove(&key) {
+            token.cancel();
+        }
     }
 
     let (peer, running): (Peer<RoleClient>, RunningMcpService) = match &server.transport {
@@ -534,6 +544,7 @@ async fn connect_mcp_sdk(server: &McpServerConfig) -> AgentRuntimeResult<Peer<Ro
         } => {
             let mut process = tokio::process::Command::new(command);
             process
+                .kill_on_drop(true)
                 .args(args)
                 .envs(env)
                 .stdin(Stdio::piped())
@@ -556,12 +567,16 @@ async fn connect_mcp_sdk(server: &McpServerConfig) -> AgentRuntimeResult<Peer<Ro
             }
             let transport = TokioChildProcess::new(process)
                 .map_err(|error| AgentRuntimeError::Core(error.to_string()))?;
-            let service = ClientInfo::default()
-                .serve(transport)
-                .await
-                .map_err(|error| AgentRuntimeError::Core(error.to_string()))?;
+            let service = tokio::time::timeout(
+                timeout_from_payload_or(&Value::Null, server.startup_timeout_ms),
+                ClientInfo::default().serve(transport),
+            )
+            .await
+            .map_err(|_| AgentRuntimeError::Core("MCP initialization timed out".into()))?
+            .map_err(|error| AgentRuntimeError::Core(error.to_string()))?;
             let peer = service.peer().clone();
-            let running = Box::pin(async move {
+            let running = service.cancellation_token();
+            tokio::spawn(async move {
                 let _ = service.waiting().await;
             });
             (peer, running)
@@ -599,8 +614,10 @@ async fn connect_mcp_sdk(server: &McpServerConfig) -> AgentRuntimeResult<Peer<Ro
             }
         }
     };
-    tokio::spawn(running);
-    mcp_sdk_peers().lock().await.insert(key, peer.clone());
+    mcp_sdk_peers()
+        .lock()
+        .await
+        .insert(key, (peer.clone(), running));
     Ok(peer)
 }
 
@@ -657,10 +674,10 @@ fn sdk_call_tool(
 fn sdk_disconnect_server(server_id: &str) {
     mcp_sdk_runtime().block_on(async {
         let prefix = format!("{server_id}:");
-        mcp_sdk_peers()
-            .lock()
-            .await
-            .retain(|key, _| !key.starts_with(&prefix));
+        let mut peers = mcp_sdk_peers().lock().await;
+        for (_, (_, token)) in peers.extract_if(|key, _| key.starts_with(&prefix)) {
+            token.cancel();
+        }
     });
 }
 
@@ -915,7 +932,7 @@ fn resolve_mcp_secret(secret_ref: &Value, server_id: &str) -> AgentRuntimeResult
     let value = tools::invoke_host_capability_with_timeout(
         dispatcher,
         "sensitiveValues.resolveForAgentUse".to_string(),
-        json!({ "ref": secret_ref, "reason": "mcp-server", "timeoutMs": 30_000 }),
+        json!({ "ref": secret_ref, "reason": "mcp-server", "mcpServerId": server_id, "timeoutMs": 30_000 }),
         30_000,
     )
     .map_err(AgentRuntimeError::HostCapability)?;
@@ -1210,12 +1227,8 @@ pub(crate) fn upsert_mcp_servers_at(
                 .unwrap_or(draft.enabled),
             startup_timeout_ms: draft.startup_timeout_ms,
             tool_timeout_ms: draft.tool_timeout_ms,
-            state: existing
-                .map(|server| server.state.clone())
-                .unwrap_or_else(default_disconnected),
-            tools: existing
-                .map(|server| server.tools.clone())
-                .unwrap_or_default(),
+            state: default_disconnected(),
+            tools: Vec::new(),
             last_error: None,
             created_at: existing
                 .map(|server| server.created_at.clone())
@@ -1270,9 +1283,75 @@ pub(crate) fn install_http_server_at(storage: &Path, payload: &Value) -> AgentRu
     Ok(())
 }
 
+// A settings probe must not alter the global or project enable policy.
+pub(crate) fn mcp_server_test(payload: Value) -> AgentRuntimeResult<Value> {
+    let id = string_field(&payload, &["serverId"])
+        .ok_or_else(|| AgentRuntimeError::Core("serverId required".into()))?;
+    let mut server = read_registry()
+        .servers
+        .into_iter()
+        .find(|s| s.id == id)
+        .ok_or_else(|| AgentRuntimeError::Core("Unknown MCP server".into()))?;
+    sdk_disconnect_server(&id);
+    let result = sdk_list_tools(
+        &server,
+        timeout_from_payload_or(&payload, server.startup_timeout_ms),
+    );
+    if !server.enabled || result.is_err() {
+        sdk_disconnect_server(&id);
+    }
+    let ok = result.is_ok();
+    server.tools = result.unwrap_or_default();
+    let updated = update_server(&id, |stored| {
+        if stored.updated_at != server.updated_at {
+            return Err(AgentRuntimeError::Core("MCP configuration changed".into()));
+        }
+        stored.tools = server.tools.clone();
+        stored.state = if !ok {
+            "failed"
+        } else if stored.enabled {
+            "connected"
+        } else {
+            "disconnected"
+        }
+        .into();
+        stored.last_error = None;
+        Ok(())
+    })?;
+    Ok(json!({"ok":ok,"server":server_value(&updated)}))
+}
+
+fn clear_server_auth(id: &str) -> AgentRuntimeResult<()> {
+    let _guard = oauth_credential_refs_lock()
+        .lock()
+        .map_err(|_| AgentRuntimeError::Core("OAuth lock failed".into()))?;
+    let path = oauth_credential_refs_path();
+    let mut document = read_json::<McpOAuthCredentialRefs>(&path).unwrap_or_default();
+    if document.refs.remove(id).is_some() {
+        write_json(&path, &document)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn mcp_server_upsert(payload: Value) -> AgentRuntimeResult<Value> {
     let storage = mcp_storage_root();
+    let prior = read_registry();
     let result = upsert_mcp_servers_at(&storage, payload)?;
+    for item in result["servers"].as_array().into_iter().flatten() {
+        if let Some(id) = item["id"].as_str() {
+            sdk_disconnect_server(id);
+            if prior
+                .servers
+                .iter()
+                .find(|s| s.id == id)
+                .is_some_and(|old| {
+                    server_value(old)["transport"]["url"] != item["transport"]["url"]
+                })
+            {
+                clear_server_auth(id)?;
+            }
+        }
+    }
     projects::notify_changed();
     Ok(result)
 }
@@ -1286,6 +1365,8 @@ pub(crate) fn mcp_server_remove(payload: Value) -> AgentRuntimeResult<Value> {
         .ok_or_else(|| AgentRuntimeError::Core("serverId is required".to_string()))?;
     let storage = mcp_storage_root();
     let mut registry = read_registry_from(&storage);
+    sdk_disconnect_server(&server_id);
+    clear_server_auth(&server_id)?;
     let before = registry.servers.len();
     registry.servers.retain(|server| server.id != server_id);
     write_registry_to(&storage, &registry)?;

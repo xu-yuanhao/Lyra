@@ -1,12 +1,12 @@
 use super::*;
 
 #[test]
-fn catalog_outage_unknown_call_and_local_image_recover_in_one_turn() {
+fn discovery_unknown_call_and_local_image_recover_in_one_turn() {
     run_catalog_and_image_turn(false);
 }
 
 #[test]
-fn streaming_catalog_outage_unknown_call_and_image_recover_with_fragmented_names() {
+fn streaming_discovery_unknown_call_and_image_recover_with_fragmented_names() {
     run_catalog_and_image_turn(true);
 }
 
@@ -26,36 +26,15 @@ fn run_catalog_and_image_turn(streaming: bool) {
         .unwrap();
     let session = created["id"].as_str().unwrap();
     let turn = start_test_runtime_turn(session);
-    let catalog_reads = Arc::new(AtomicUsize::new(0));
-    let invocations = Arc::new(AtomicUsize::new(0));
-    let (reads, calls) = (catalog_reads.clone(), invocations.clone());
     let host: Arc<HostCapabilityDispatcher> = Arc::new(move |method, _| match method.as_str() {
-        "software.listCapabilities" => {
-            if reads.fetch_add(1, Ordering::SeqCst) > 0 {
-                return Err("renderer temporarily unavailable".into());
-            }
-            Ok(json!({"software":[{"id":"fixture", "actions":[{
-                    "id":"inspect","title":"Inspect","risk":"read","inputSchema":{"type":"object","properties":{}}
-                }]}]}).to_string())
-        }
-        "software.invokeCapability" => {
-            calls.fetch_add(1, Ordering::SeqCst);
-            Ok(json!({"ok":true,"text":"Inspected"}).to_string())
-        }
         other => panic!("Unexpected UI/host request: {other}"),
     });
     let steps = [
         (
             "ToolSearch",
-            json!({"query":"select:software__fixture__inspect"}),
-        ),
-        ("software__fixture__inspect", json!({})),
-        (
-            "ToolSearch",
-            json!({"query":"select:software__fixture__inspect","refresh":true}),
+            json!({"query":"select:todo_read"}),
         ),
         ("unavailable_tool", json!({})),
-        ("software__fixture__inspect", json!({})),
         ("read_file", json!({"path":image_path})),
     ];
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -191,18 +170,8 @@ fn run_catalog_and_image_turn(streaming: bool) {
     let requests: Vec<_> = rx.try_iter().collect();
     assert_eq!(
         requests.len(),
-        7,
+        4,
         "No protocol retry or extra discovery round"
-    );
-    assert_eq!(
-        catalog_reads.load(Ordering::SeqCst),
-        2,
-        "Initial snapshot plus explicit failed refresh only"
-    );
-    assert_eq!(
-        invocations.load(Ordering::SeqCst),
-        2,
-        "Unknown names never reach host execution"
     );
     for request in &requests[1..] {
         assert!(
@@ -210,12 +179,12 @@ fn run_catalog_and_image_turn(streaming: bool) {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|t| t["function"]["name"] == "software__fixture__inspect")
+                .any(|t| t["function"]["name"] == "todo_read")
         );
     }
-    let messages = requests[6]["messages"].as_array().unwrap();
+    let messages = requests[3]["messages"].as_array().unwrap();
     assert!(messages.iter().any(|m| m["role"] == "tool"
-        && m["tool_call_id"] == "call-3"
+        && m["tool_call_id"] == "call-1"
         && m["content"].as_str().unwrap().contains("unavailable_tool")));
     assert!(
         messages.iter().any(|m| m["content"]

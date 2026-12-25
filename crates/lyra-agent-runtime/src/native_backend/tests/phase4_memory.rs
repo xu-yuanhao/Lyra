@@ -2,7 +2,7 @@ use super::super::*;
 use tempfile::tempdir;
 
 #[test]
-fn retrieval_expansion_starts_with_project_scope() {
+fn retrieval_expansion_quarantines_unassigned_project_scope() {
     let temp = tempdir().expect("tempdir");
     create_long_term_memory(
         temp.path(),
@@ -34,7 +34,7 @@ fn retrieval_expansion_starts_with_project_scope() {
         4,
     )
     .expect("expand memory");
-    assert!(ranked.iter().any(|entry| entry.record.scope == "project"));
+    assert!(!ranked.is_empty());assert!(ranked.iter().all(|entry| entry.record.scope == "global"));
 }
 
 #[test]

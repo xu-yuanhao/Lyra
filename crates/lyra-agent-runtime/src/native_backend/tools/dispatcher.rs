@@ -335,6 +335,13 @@ pub(crate) async fn execute_model_tool_with_runtime(
         )
         .await;
     }
+    if let Some(spec) = TERMINAL_TOOL_SPECS.iter().find(|s| s.read_only && s.name == call.name) {
+        return execute_terminal_tool_adapter(
+            session_id, turn_id, dispatcher, cancellation, &call.id,
+            spec.host_method, spec.action, call.arguments, &started_at,
+        )
+        .await;
+    }
     if call.name == WRITE_STDIN_MODEL_TOOL {
         return execute_terminal_tool_adapter(
             session_id,
@@ -705,20 +712,6 @@ pub(crate) async fn execute_tool_fs_target(context: ToolFsTargetExecution<'_>) -
                     )
                     .await
                 }
-                "software" => {
-                    execute_software_tool_adapter(
-                        context.session_id,
-                        context.turn_id,
-                        context.dispatcher,
-                        context.cancellation,
-                        context.tool_call_id,
-                        host_method,
-                        action,
-                        context.arguments,
-                        &started_at,
-                    )
-                    .await
-                }
                 _ => {
                     execute_host_tool_adapter(
                         context.session_id,
@@ -735,23 +728,6 @@ pub(crate) async fn execute_tool_fs_target(context: ToolFsTargetExecution<'_>) -
                     .await
                 }
             };
-        }
-        tool_fs::RuntimeToolTarget::SoftwareCapability {
-            software_id,
-            action_id,
-        } => {
-            return execute_software_capability_tool_adapter(
-                context.session_id,
-                context.turn_id,
-                context.dispatcher,
-                context.cancellation,
-                context.tool_call_id,
-                software_id,
-                action_id,
-                context.arguments,
-                &started_at,
-            )
-            .await;
         }
         tool_fs::RuntimeToolTarget::McpCapability {
             server_id,

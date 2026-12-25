@@ -342,11 +342,11 @@ fn merge_user_content_with_file_citations(message: &Value, role: &str, content: 
     };
     let merged = if user_text.trim().is_empty() {
         format!(
-            "The user attached local files from the Lyra file manager. Treat every <lyra-file-cite> block as a canonical anchor to a file path the user referenced.\n\n{cite_blocks}"
+            "The user attached local files. Treat every <lyra-file-cite> block as a canonical anchor to a file path the user referenced.\n\n{cite_blocks}"
         )
     } else {
         format!(
-            "The user attached local files from the Lyra file manager. Treat every <lyra-file-cite> block as a canonical anchor to a file path the user referenced.\n\n{cite_blocks}\n\nUser message:\n{user_text}"
+            "The user attached local files. Treat every <lyra-file-cite> block as a canonical anchor to a file path the user referenced.\n\n{cite_blocks}\n\nUser message:\n{user_text}"
         )
     };
     Value::String(merged)

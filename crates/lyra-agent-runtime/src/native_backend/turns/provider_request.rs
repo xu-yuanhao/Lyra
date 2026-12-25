@@ -359,7 +359,7 @@ pub(crate) fn build_model_request(session_id: &str) -> AgentRuntimeResult<ModelR
     let selected_ranked_memory = select_ranked_long_term_memory_for_injection(
         &root,
         &latest_user,
-        working_dir.as_deref(),
+        projects::snapshot_root(&session_snapshot),
         SHARED_MEMORY_INJECTION_LIMIT,
     )?;
     let memory_query = [Some(latest_user.clone()), working_dir.clone()]
@@ -381,10 +381,11 @@ pub(crate) fn build_model_request(session_id: &str) -> AgentRuntimeResult<ModelR
         &root,
         Some(session_id),
         &latest_user,
-        working_dir.as_deref(),
+        projects::snapshot_root(&session_snapshot),
         &session_messages,
     )
     .unwrap_or_default();
+    providers::protocol::ollama_chat::ensure_local_capabilities(&provider, &model);
     let capabilities = model_capabilities(&provider, &model);
     let retention_signals = crate::retention_policy::retention_signals_from_session_messages(
         &session_messages,
@@ -432,16 +433,8 @@ pub(crate) fn build_model_request(session_id: &str) -> AgentRuntimeResult<ModelR
     )
     .unwrap_or(route.protocol_id.as_str());
     let host_context = context::read_turn_host_context(host_dispatcher.as_ref());
-    tools::tool_fs::update_software_catalog(host_dispatcher.as_ref(), &host_context["software"]);
     tools::tool_search::persist_discovered_snapshot(session_id, host_dispatcher.as_ref());
-    let workbench = host_context
-        .get("workbench")
-        .cloned()
-        .unwrap_or_else(|| json!({}));
     let mut session_snapshot = session_snapshot;
-    let office_tools = tools::tool_search::office_turn_signal(&session_snapshot, Some(&workbench));
-    session_snapshot[tools::tool_search::EPHEMERAL_OFFICE_TOOLS_KEY] = json!(office_tools);
-    tools::tool_search::set_ephemeral_office_tools(session_id, office_tools);
     let tools = if capabilities.supports_tool_calling {
         let mut tools = tools::tool_search::assemble_provider_tools(
             &session_snapshot,

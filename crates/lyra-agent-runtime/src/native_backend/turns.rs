@@ -71,6 +71,54 @@ fn apply_user_message_transcript_attachments(
     }
 }
 
+// Retry changes only the last text exchange. Never restore files or replay tool turns.
+fn prepare_text_retry(
+    session: &mut NativeSession,
+    expected_id: &str,
+    text: &str,
+) -> AgentRuntimeResult<()> {
+    let reject = || AgentRuntimeError::Core("只能重新生成最后一轮未执行工具的纯文本回答".into());
+    let messages = session.snapshot["messages"].as_array().ok_or_else(reject)?;
+    let index = messages
+        .iter()
+        .rposition(|m| m["role"] == "user")
+        .ok_or_else(reject)?;
+    let original = &messages[index];
+    let checkpoint = session.rollback_checkpoints.last().ok_or_else(reject)?;
+    if original["id"] != expected_id
+        || original["text"] != text
+        || checkpoint.message_id != expected_id
+        || checkpoint.before_message_count != index
+        || !checkpoint.changed_files.is_empty()
+        || !checkpoint.artifact_refs.is_empty()
+        || session.snapshot["tools"].as_array().map_or(0, Vec::len) != checkpoint.before_tool_count
+        || original["blocks"]
+            .as_array()
+            .is_none_or(|blocks| blocks.len() != 1 || blocks[0]["type"] != "text")
+        || messages[index + 1..]
+            .iter()
+            .any(|m| m["role"] != "assistant")
+    {
+        return Err(reject());
+    }
+    let removed: std::collections::HashSet<_> = messages[index..]
+        .iter()
+        .filter_map(|m| m["id"].as_str())
+        .collect();
+    session.provider_protocol_log.retain(|entry| {
+        !entry["messageId"]
+            .as_str()
+            .is_some_and(|id| removed.contains(id))
+    });
+    session.snapshot["messages"]
+        .as_array_mut()
+        .ok_or_else(reject)?
+        .truncate(index);
+    session.rollback_checkpoints.pop();
+    mark_dialog_dirty_from(session, index);
+    Ok(())
+}
+
 pub(crate) fn send_turn(payload: Value) -> AgentRuntimeResult<Value> {
     let text = string_opt(&payload, "text")
         .or_else(|| string_opt(&payload, "prompt"))
@@ -123,7 +171,19 @@ pub(crate) fn send_turn(payload: Value) -> AgentRuntimeResult<Value> {
             .map_err(|_| AgentRuntimeError::Core("agent runtime state lock failed".to_string()))?;
         let session_id = state.resolve_session_id(requested_session)?;
         state.ensure_dialog(&session_id)?;
-        if only_if_idle {
+        let retry = string_opt(&payload, "retryUserMessageId");
+        let edit = payload.get("editCheckpoint");
+        if edit.is_some()
+            && (retry.is_some()
+                || ui_hidden
+                || text.trim().is_empty()
+                || !only_if_idle
+                || !citations.is_empty()
+                || goal_continuation)
+        {
+            return Err(AgentRuntimeError::Core("无效的编辑请求".into()));
+        }
+        if only_if_idle || retry.is_some() {
             let turn_status = state
                 .sessions
                 .get(&session_id)
@@ -197,6 +257,8 @@ pub(crate) fn send_turn(payload: Value) -> AgentRuntimeResult<Value> {
                 turn_id: active_turn_id,
             }
         } else {
+            let mut undo_files = None;
+            let before_edit = edit.map(|_| session.clone());
             let dispatch_legacy_todos = migrate_legacy_todo_required_phase(session, &root)?;
             apply_user_message_transcript_attachments(
                 &mut user_message,
@@ -223,6 +285,12 @@ pub(crate) fn send_turn(payload: Value) -> AgentRuntimeResult<Value> {
                     "unavailableReason": "Rollback is unavailable for menu action turns."
                 });
             } else {
+                if let Some(edit) = edit {
+                    undo_files = super::rollback::edit_conversation(session, edit)?;
+                }
+                if let Some(expected_id) = retry {
+                    prepare_text_retry(session, &expected_id, &text)?;
+                }
                 session.snapshot["goalContinuation"] = Value::Null;
                 session.snapshot["completionBlocked"] = Value::Null;
                 let checkpoint =
@@ -250,13 +318,27 @@ pub(crate) fn send_turn(payload: Value) -> AgentRuntimeResult<Value> {
             ));
             let snapshot = session.snapshot.clone();
             let cancellation = CancellationToken::new();
+            if let Err(err) = state.save_state() {
+                if let Some(original) = before_edit {
+                    state.sessions.insert(session_id.clone(), original);
+                }
+                if let Some(undo) = undo_files {
+                    let result = super::rollback::restore_checkpoint_files(&undo);
+                    if !result.errors.is_empty() {
+                        return Err(AgentRuntimeError::Core(format!(
+                            "保存失败，文件还原不完整，请核对文件：{err} {}",
+                            result.errors.join(", ")
+                        )));
+                    }
+                }
+                return Err(err);
+            }
             super::session_runtime::register_active_turn(
                 &session_id,
                 &turn_id,
                 cancellation.clone(),
             );
             let callback = event_callback();
-            state.save_state()?;
             SendTurnPlan::StartTurn {
                 session_id,
                 callback,
@@ -658,6 +740,7 @@ pub(crate) fn finish_turn_with_metadata_for_message(
     failure_kind: Option<String>,
     final_message_id: Option<String>,
 ) {
+    super::rollback::seal_shell_turn(session_id, turn_id);
     let failure_kind = failure_kind.or_else(|| {
         (status != "cancelled" && failure.is_some()).then(|| "runtime_error".to_string())
     });
@@ -1104,6 +1187,23 @@ mod provider_protocol_interruption_tests {
     }
 }
 
+pub(super) fn gate_turn_owner(state: &NativeRuntimeState, display: &str, turn: &str) -> String {
+    if state
+        .sessions
+        .get(display)
+        .and_then(|s| s.snapshot["activeTurnId"].as_str())
+        == Some(turn)
+    {
+        return display.to_owned();
+    }
+    state
+        .sessions
+        .iter()
+        .find(|(_, s)| s.snapshot["activeTurnId"].as_str() == Some(turn))
+        .map(|(id, _)| id.clone())
+        .unwrap_or_else(|| display.to_owned())
+}
+
 fn clear_pending_interactions_for_turn(state: &mut NativeRuntimeState, turn_id: &str) {
     state
         .pending_permissions
@@ -1162,7 +1262,26 @@ pub(crate) fn reconcile_orphan_running_turn(
          active_turn_id={:?} stale_waiting_for_tool={stale_waiting_for_tool}",
         active_turn_id
     );
-    let turn_id = active_turn_id.unwrap_or_else(|| format!("orphan-turn-{}", Uuid::new_v4()));
+    // Older delegated gates could persist the child's ID in the parent.
+    let turn_id = active_turn_id
+        .clone()
+        .filter(|id| {
+            session
+                .runtime_turns
+                .iter()
+                .any(|r| r["runtimeTurnId"] == *id)
+        })
+        .or_else(|| {
+            session
+                .runtime_turns
+                .iter()
+                .rev()
+                .find(|r| r["completedAtMs"].is_null())
+                .and_then(|r| r["runtimeTurnId"].as_str())
+                .map(str::to_owned)
+        })
+        .or(active_turn_id)
+        .unwrap_or_else(|| format!("orphan-turn-{}", Uuid::new_v4()));
     finalize_provider_state_before_interrupt(session, &turn_id, None);
     session.snapshot["turnStatus"] = Value::String("cancelled".to_string());
     session.snapshot["activeTurnId"] = Value::Null;

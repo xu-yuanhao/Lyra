@@ -76,7 +76,7 @@ pub(crate) fn fetch_capability_map(provider_id: &str) -> HashMap<String, ModelDe
     parse_provider_catalog(&body, provider_id)
 }
 
-fn stale_capability_map(provider_id: &str) -> HashMap<String, ModelDevCapabilities> {
+pub(crate) fn stale_capability_map(provider_id: &str) -> HashMap<String, ModelDevCapabilities> {
     read_cached_catalog(false)
         .or_else(|| serde_json::from_str(EMBEDDED_MODELS_DEV_SNAPSHOT).ok())
         .map(|body| parse_provider_catalog(&body, provider_id))
@@ -382,14 +382,33 @@ pub(crate) fn cached_capability(
     model_id: &str,
     key: &str,
 ) -> Option<CapabilitySupport> {
-    cached_model_capabilities(provider_id, model_id)?
-        .capabilities
-        .get(key)
-        .copied()
+    let live = cached_model_capabilities(provider_id, model_id)
+        .and_then(|entry| entry.capabilities.get(key).copied());
+    if live.is_some() || key != INPUT_IMAGE {
+        return live;
+    }
+    // The compact offline index carries only image-input facts. Never infer
+    // vision from a model's output formats or a fuzzy display-name match.
+    static INPUTS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../assets/model-capabilities/image-input.json"))
+            .expect("invalid offline model input index")
+    });
+    let ids = requested_model_keys(model_id);
+    // DeepSeek's published deepseek-flash release, including gateway-qualified IDs.
+    if ids.iter().any(|id| matches!(id.as_str(), "deepseek-v4.1-flash" | "deepseek-v4.1-flash-1214" | "deepseek-flash")) {
+        return Some(CapabilitySupport::Supported);
+    }
+    let lookup = |scope: &str| {
+        let entries = INPUTS.get(scope)?;
+        ids.iter().find_map(|id| entries.get(id).and_then(Value::as_bool))
+    };
+    catalog_provider_candidates(provider_id).iter().find_map(|scope| lookup(scope))
+        .or_else(|| lookup("*"))
+        .map(|supported| if supported { CapabilitySupport::Supported } else { CapabilitySupport::Unsupported })
 }
 
-pub(crate) fn cached_catalog_body() -> Option<Value> {
-    read_cached_catalog(false)
+pub(crate) fn cached_consensus() -> Option<HashMap<String, ModelDevCapabilities>> {
+    read_cached_catalog(false).map(|body| build_consensus_index(&body))
 }
 
 fn insert_optional_bool(
@@ -616,13 +635,13 @@ pub(crate) fn enrich_models_with_catalog(
     models: &mut [NativeProviderModel],
     _provider_id: &str,
     capability_map: &HashMap<String, ModelDevCapabilities>,
-    catalog_body: Option<&Value>,
+    consensus: Option<&HashMap<String, ModelDevCapabilities>>,
 ) {
     for model in models {
         let scoped = capability_entry(capability_map, &model.id).cloned();
         let capabilities = scoped
             .clone()
-            .or_else(|| catalog_body.and_then(|body| consensus_for_model(body, &model.id)));
+            .or_else(|| consensus.and_then(|index| lookup_consensus(index, &model.id).cloned()));
         let Some(capabilities) = capabilities else {
             continue;
         };
@@ -681,12 +700,12 @@ pub(crate) fn enrich_capability_record_with_catalog(
     _provider_id: &str,
     model_id: &str,
     capability_map: &HashMap<String, ModelDevCapabilities>,
-    catalog_body: Option<&Value>,
+    consensus: Option<&HashMap<String, ModelDevCapabilities>>,
 ) {
     let scoped = capability_entry(capability_map, model_id).cloned();
     let from_scope = scoped.is_some();
     let Some(mut capabilities) =
-        scoped.or_else(|| catalog_body.and_then(|body| consensus_for_model(body, model_id)))
+        scoped.or_else(|| consensus.and_then(|index| lookup_consensus(index, model_id).cloned()))
     else {
         return;
     };
@@ -1048,7 +1067,7 @@ mod tests {
             &mut models,
             "custom_openai_compatible",
             &HashMap::new(),
-            Some(&body),
+            Some(&build_consensus_index(&body)),
         );
         assert!(models[0].supports_image_input);
         assert_eq!(models[0].api_npm.as_deref(), Some("keep-me"));
@@ -1059,7 +1078,7 @@ mod tests {
             "custom_openai_compatible",
             "xiaomi/mimo-v2.5",
             &HashMap::new(),
-            Some(&body),
+            Some(&build_consensus_index(&body)),
         );
         assert_eq!(
             record.detected.get(INPUT_IMAGE),

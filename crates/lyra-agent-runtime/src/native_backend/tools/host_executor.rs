@@ -178,13 +178,13 @@ pub(crate) fn validate_browser_action_effect(
             // Fail closed on contradictions (codex never rewrites a
             // mismatching declaration): hover inspects only under observe,
             // and a mutating gesture requires a mutating declaration.
-            if interaction == "hover" {
+            if matches!(interaction, "hover" | "focus") {
                 match declared {
                     Some(effect) if effect != BrowserActionEffect::Observe => {
                         return Err(BrowserActionEffectFailure {
                             code: "invalid_browser_action",
                             message: format!(
-                                "{} does not match the hover gesture; declare observe for inspection or use a mutating gesture.",
+                                "{} does not match the {interaction} gesture; declare observe for inspection or use a mutating gesture.",
                                 effect_name(effect)
                             ),
                             detail: json!({
@@ -301,6 +301,12 @@ pub(crate) async fn execute_host_tool_adapter(
         display_name,
         action,
     );
+    if display_name == "lyra_computer" {
+        if let Some(fields) = input.as_object_mut() {
+            fields.remove("permissionGranted");
+            fields.remove("toolOperation");
+        }
+    }
     strip_untrusted_ax_authorization(display_name, action, &mut input);
     default_lumen_type_effect(display_name, action, &mut input);
     default_browser_interaction(display_name, action, &mut input);
@@ -514,7 +520,7 @@ pub(crate) async fn execute_host_tool_adapter(
         let dispatcher = dispatcher
             .as_ref()
             .ok_or_else(|| "Lyra host capability bridge is not available".to_string())?;
-        let _concurrency_guard = if display_name == "lyra_lumen" || display_name == "lyra_ax" {
+        let _concurrency_guard = if matches!(display_name, "lyra_lumen" | "lyra_ax" | "lyra_computer") {
             loop {
                 if cancellation.is_cancelled() || turn_was_cancelled(session_id, turn_id) {
                     return Err("cancelled".to_string());
@@ -587,6 +593,14 @@ pub(crate) async fn execute_host_tool_adapter(
                 action,
                 &mut value,
             );
+            if display_name == "lyra_computer" && action == "see" {
+                if let Some(fields) = value.as_object_mut() {
+                    fields.remove("screenshot");
+                    if !fields.contains_key("providerImage") && fields.get("ok") == Some(&json!(true)) {
+                        value = json!({"ok":false,"error":{"kind":"captureFailed","message":"Could not store screenshot."}});
+                    }
+                }
+            }
             attach_workbench_visual_evidence_artifact(
                 session_id,
                 turn_id,
@@ -862,42 +876,6 @@ pub(crate) fn browser_host_adapter_arguments(
             .or_insert(Value::Bool(runtime.supports_image_input));
     }
     input
-}
-
-pub(crate) fn software_capability_adapter_arguments(
-    arguments: Value,
-    software_id: &str,
-    action_id: &str,
-) -> Value {
-    let original_args = arguments
-        .pointer("/toolOperation/args")
-        .cloned()
-        .unwrap_or_else(|| strip_tool_fs_metadata(arguments.clone()));
-    let reason = original_args
-        .get("reason")
-        .and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-        .map(str::to_string);
-    let mut payload = serde_json::Map::new();
-    payload.insert(
-        "softwareId".to_string(),
-        Value::String(software_id.to_string()),
-    );
-    payload.insert("actionId".to_string(), Value::String(action_id.to_string()));
-    payload.insert(
-        "capabilityId".to_string(),
-        Value::String(action_id.to_string()),
-    );
-    payload.insert("input".to_string(), original_args);
-    if let Some(reason) = reason {
-        payload.insert("reason".to_string(), Value::String(reason));
-    }
-    for key in ["toolPath", "domain", "operation", "toolOperation"] {
-        if let Some(value) = arguments.get(key).cloned() {
-            payload.insert(key.to_string(), value);
-        }
-    }
-    Value::Object(payload)
 }
 
 pub(crate) fn strip_tool_fs_metadata(arguments: Value) -> Value {

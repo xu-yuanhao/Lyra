@@ -11,7 +11,7 @@ pub(crate) enum RetrievalDomain {
 
 const MIN_RECALL_COUNT: usize = 2;
 const MIN_RECALL_TOP_SCORE: f64 = 0.30;
-const MIN_MEMORY_TOP_SCORE: f64 = 0.22;
+
 const SHARED_INJECTION_QUOTA: usize = 5;
 const FROZEN_INJECTION_QUOTA: usize = 3;
 
@@ -30,12 +30,12 @@ pub(crate) fn expand_long_term_memory_injection(
     let query_opt = (!query.trim().is_empty()).then_some(query.as_str());
     let mut selected = Vec::new();
 
-    if working_dir.is_some() {
+    if let Some(owner) = memory_scope::for_dir(working_dir) {
         let project = search_ranked_long_term_memory(
             root,
             MemoryQuery {
                 query: query_opt.map(str::to_string),
-                scope: Some("project".to_string()),
+                scope: Some(owner),
                 include_archived: false,
                 include_related: true,
                 touch_access: true,
@@ -52,7 +52,7 @@ pub(crate) fn expand_long_term_memory_injection(
         }
     }
 
-    if !memory_retrieval_sufficient(&selected, MIN_MEMORY_TOP_SCORE, 1) {
+    if selected.len() < limit {
         let shared_quota = limit.min(SHARED_INJECTION_QUOTA);
         let shared = search_ranked_long_term_memory(
             root,
@@ -208,17 +208,6 @@ fn recall_item_in_domain(
     }
 }
 
-fn memory_retrieval_sufficient(
-    results: &[RankedMemoryRecord],
-    min_top_score: f64,
-    min_count: usize,
-) -> bool {
-    results.len() >= min_count
-        || results
-            .first()
-            .is_some_and(|entry| entry.score >= min_top_score)
-}
-
 fn recall_retrieval_sufficient(
     results: &[RankedSystemRecallItem],
     min_top_score: f64,
@@ -276,17 +265,4 @@ fn merge_ranked_recall(
             })
     });
     selected.truncate(SYSTEM_RECALL_LIMIT);
-}
-
-pub(crate) fn project_scope_memory_ids(root: &Path) -> AgentRuntimeResult<HashSet<String>> {
-    let records = list_long_term_memory(
-        root,
-        MemoryQuery {
-            scope: Some("project".to_string()),
-            status: Some("active".to_string()),
-            limit: 500,
-            ..MemoryQuery::default()
-        },
-    )?;
-    Ok(records.into_iter().map(|record| record.id).collect())
 }

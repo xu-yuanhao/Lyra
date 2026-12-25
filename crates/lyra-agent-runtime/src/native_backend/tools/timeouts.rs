@@ -11,7 +11,6 @@ pub(crate) fn is_timeout_error(text: &str) -> bool {
 pub(crate) const DEFAULT_HOST_TOOL_TIMEOUT_MS: u64 = 15_000;
 const DEFAULT_BROWSER_TOOL_TIMEOUT_MS: u64 = 8_000;
 const DEFAULT_BROWSER_WAIT_TIMEOUT_MS: u64 = 30_000;
-const DEFAULT_SOFTWARE_TOOL_TIMEOUT_MS: u64 = 30_000;
 const MAX_TOOL_TIMEOUT_MS: u64 = 120_000;
 /// Claude: exec_command occupies the turn this long, then parks (does not kill).
 pub(crate) const EXEC_OCCUPANCY_CAP_MS: u64 = 120_000;
@@ -40,8 +39,6 @@ pub(crate) fn attach_runtime_cancellation(
                     (display_name, action),
                     ("lyra_lumen", _)
                         | ("lyra_ax", _)
-                        | ("software", "invoke_capability")
-                        | ("software", "read_state")
                 ),
             }),
         );
@@ -91,8 +88,6 @@ pub(crate) fn default_tool_timeout_ms(display_name: &str, action: &str) -> u64 {
         ("web", "batch") => 180_000,
         ("web", "map") => 25_000,
         ("lyra_ax", _) => DEFAULT_BROWSER_TOOL_TIMEOUT_MS,
-        ("software", "invoke_capability" | "read_state") => DEFAULT_SOFTWARE_TOOL_TIMEOUT_MS,
-        ("software", _) => DEFAULT_HOST_TOOL_TIMEOUT_MS,
         ("terminal", "wait" | "read_until") => 35_000,
         ("terminal", _) => DEFAULT_HOST_TOOL_TIMEOUT_MS,
         ("workbench", _) => 5_000,

@@ -11,12 +11,11 @@ pub(crate) async fn execute_memory_tool_adapter(
 ) -> Value {
     let mut input = memory_tool_input(tool_name, arguments);
     if let Some(object) = input.as_object_mut() {
-        object
-            .entry("sessionId".to_string())
-            .or_insert_with(|| Value::String(session_id.to_string()));
-        object
-            .entry("turnId".to_string())
-            .or_insert_with(|| Value::String(turn_id.to_string()));
+        object.insert("sessionId".into(), json!(session_id));
+        object.insert("turnId".into(), json!(turn_id));
+        for k in ["workingDir", "working_dir", "projectId"] {
+            object.remove(k);
+        }
     }
     let action = input
         .get("action")
@@ -45,6 +44,7 @@ pub(crate) async fn execute_memory_tool_adapter(
     let task_input = input.clone();
     let raw_result =
         match tokio::task::spawn_blocking(move || -> Result<Value, AgentRuntimeError> {
+            check_memory_tool(&task_input, &tool_name_owned)?;
             match tool_name_owned.as_str() {
                 "memory_write" => dispatch_memory_write(&task_input),
                 "memory_remember" => long_term_memory_create(task_input.clone()),

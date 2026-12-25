@@ -344,7 +344,10 @@ pub fn act_json(payload: &str) -> String {
     // credential fill, where the host resolved a sensitive-value-ref to
     // plaintext out-of-band and the agent never saw the secret. Plain `setText`
     // with agent-authored text into a password field stays blocked.
-    if action == ComputerAction::SetText
+    if credential_fill && (action != ComputerAction::SetText || !before.as_ref().is_some_and(|node| node.secure)) {
+        return error_envelope(&BackendError::new("secureFieldRequired","Select a protected password field first.")).to_string();
+    }
+    if matches!(action, ComputerAction::SetText | ComputerAction::TypeText)
         && before.as_ref().is_some_and(|node| node.secure)
         && !credential_fill
     {

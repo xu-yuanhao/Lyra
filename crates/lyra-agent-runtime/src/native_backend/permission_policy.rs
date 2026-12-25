@@ -230,21 +230,140 @@ pub(crate) fn pin_ask_for_file_policy_for_session(session_id: &str) {
     );
 }
 
+fn policy_write_lock(path: &Path) -> AgentRuntimeResult<fs::File> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|_| policy_write_error())?;
+    }
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path.with_extension("lock"))
+        .map_err(|_| policy_write_error())?;
+    fs2::FileExt::lock_exclusive(&lock).map_err(|_| policy_write_error())?;
+    Ok(lock)
+}
+
+fn policy_write_error() -> AgentRuntimeError {
+    AgentRuntimeError::Core("Could not save the permission policy".to_string())
+}
+
+fn write_locked_policy(path: &Path, config: &PermissionPolicyConfig) -> AgentRuntimeResult<()> {
+    use std::io::Write;
+    let bytes = serde_json::to_vec_pretty(config).map_err(|_| policy_write_error())?;
+    let temp = path.with_file_name(format!(".permission-policy-{}.tmp", Uuid::new_v4()));
+    let result = (|| -> std::io::Result<()> {
+        let mut options = fs::OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temp)?;
+        file.write_all(&bytes)?;
+        file.write_all(b"\n")?;
+        file.sync_all()?;
+        drop(file);
+        // std::fs::rename replaces the existing file without removing it first.
+        fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result.map_err(|_| policy_write_error())
+}
+
 pub(crate) fn write_policy_config(config: &PermissionPolicyConfig) -> AgentRuntimeResult<()> {
     let path = permission_policy_path()?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| {
-            AgentRuntimeError::Core(format!(
-                "Failed to create permission policy directory: {error}"
-            ))
-        })?;
+    let _lock = policy_write_lock(&path)?;
+    write_locked_policy(&path, config)
+}
+
+fn read_unmigrated_policy(path: &Path) -> (PermissionPolicyConfig, bool, bool) {
+    match fs::read_to_string(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            (approval_preset(None), false, true)
+        }
+        Err(_) => (approval_preset(None), true, false),
+        Ok(raw) => {
+            match serde_json::from_str::<PermissionPolicyConfig>(&raw)
+                .ok()
+                .and_then(|config| validate_policy(config).ok())
+            {
+                Some(config) => (config, true, true),
+                None => (approval_preset(None), true, false),
+            }
+        }
     }
-    let serialized = serde_json::to_string_pretty(config).map_err(|error| {
-        AgentRuntimeError::Core(format!("Failed to serialize permission policy: {error}"))
-    })?;
-    fs::write(&path, format!("{serialized}\n")).map_err(|error| {
-        AgentRuntimeError::Core(format!("Failed to write permission policy: {error}"))
+}
+
+fn safe_policy_snapshot(config: &PermissionPolicyConfig, exists: bool, valid: bool) -> Value {
+    let mode = mode_label(config, valid);
+    let can_restrict = exists && valid && matches!(mode.as_str(), "full_auto" | "autonomous");
+    json!({
+        "mode": mode,
+        "effectiveMode": config.mode,
+        "valid": valid,
+        "exists": exists,
+        "canRestrict": can_restrict,
     })
+}
+
+pub(crate) fn inspect_permission_policy() -> AgentRuntimeResult<Value> {
+    let (config, exists, valid) = read_unmigrated_policy(&permission_policy_path()?);
+    Ok(safe_policy_snapshot(&config, exists, valid))
+}
+
+fn restrict_policy_at(path: &Path, expected: &str) -> AgentRuntimeResult<Value> {
+    if !matches!(expected, "full_auto" | "autonomous") {
+        return Err(AgentRuntimeError::Core(
+            "Unsupported current permission mode".to_string(),
+        ));
+    }
+    let _lock = policy_write_lock(path)?;
+    let (current, exists, valid) = read_unmigrated_policy(path);
+    if !exists || !valid || mode_label(&current, valid) != expected {
+        return Err(AgentRuntimeError::Core(
+            "Permission policy changed or cannot be restricted".to_string(),
+        ));
+    }
+    let restricted = approval_preset(current.elevation_credential_ref);
+    write_locked_policy(path, &restricted)?;
+    Ok(safe_policy_snapshot(&restricted, true, true))
+}
+
+pub(crate) fn restrict_permission_policy(payload: Value) -> AgentRuntimeResult<Value> {
+    let expected = string_opt(&payload, "expectedMode").ok_or_else(|| {
+        AgentRuntimeError::Core("Expected permission mode is required".to_string())
+    })?;
+    restrict_policy_at(&permission_policy_path()?, &expected)
+}
+
+#[test]
+fn checked_permission_inspection_is_read_only_and_restriction_is_narrow() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("permission-policy.json");
+    let mut legacy = approval_preset(None);
+    legacy.rules.remove(0);
+    let raw = serde_json::to_vec(&legacy).unwrap();
+    fs::write(&path, &raw).unwrap();
+    let (config, exists, valid) = read_unmigrated_policy(&path);
+    assert!(exists && valid && is_legacy_approval_catch_all(&config));
+    assert_eq!(fs::read(&path).unwrap(), raw);
+    assert!(restrict_policy_at(&path, "full_auto").is_err());
+    let auto = full_auto_preset(Some(json!({"opaque": "synthetic-reference"})));
+    write_locked_policy(&path, &auto).unwrap();
+    assert!(restrict_policy_at(&path, "autonomous").is_err());
+    let result = restrict_policy_at(&path, "full_auto").unwrap();
+    assert_eq!(result["mode"], "approval");
+    assert!(result.get("elevationCredentialRef").is_none());
+    let (config, _, _) = read_unmigrated_policy(&path);
+    assert_eq!(
+        config.elevation_credential_ref,
+        auto.elevation_credential_ref
+    );
 }
 
 fn mode_label(config: &PermissionPolicyConfig, valid: bool) -> String {

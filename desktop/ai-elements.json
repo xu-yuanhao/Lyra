@@ -1,0 +1,86 @@
+{
+  "chain-of-thought": [
+    "activity",
+    "同一消息的推理与实际工具步骤共用 Trace，按工具 ID 更新。"
+  ],
+  "chat": [
+    "index",
+    "会话窗口使用真实会话与消息滚动容器。"
+  ],
+  "checkpoint": [
+    "checkpoint",
+    "rollback.preview 显示跨轮文件变化与消息数。restoreConversation 仅回退对话，restore 按确认的文件版本一并恢复文件。"
+  ],
+  "confirmation": [
+    "activity",
+    "userGate.list / resolve。权限、计划、澄清使用独立 Item，提交前重读请求。"
+  ],
+  "context": [
+    "context-usage",
+    "使用会话 tokenEstimate 与所选模型有效上限，未知上限时仅展示估算，不虚构用量分类。"
+  ],
+  "file-tree": [
+    "file-tree",
+    "工具 changes 中多个 file 路径按目录折叠，单个路径显示在工具详情。"
+  ],
+  "inline-citation": [
+    "citation",
+    "保留所有网页地址的引用入口和内置浏览器，真实网页结果提供摘要。"
+  ],
+  "message": [
+    "thread",
+    "官方消息结构，正文保留 Streamdown，操作限定真实能力。"
+  ],
+  "model-selector": [
+    "composer",
+    "使用已配置模型与实际支持的推理选项。"
+  ],
+  "plan": [
+    "activity",
+    "planUpdated / plan，标题、内容及实际任务。"
+  ],
+  "prompt-input": [
+    "composer",
+    "使用输入组、附件、提交及取消操作。"
+  ],
+  "queue": [
+    "activity",
+    "todoUpdated / todos，无计划时按完成状态分组。"
+  ],
+  "reasoning": [
+    "activity",
+    "messageReasoningDelta / reasoningContent，仅展示公开消息字段。"
+  ],
+  "sources": [
+    "activity",
+    "web_search 和 web_research 的真实结果，按轮次收集。"
+  ],
+  "stack-trace": [
+    "stack-trace",
+    "解析失败工具的文本堆栈，区分框架帧与应用帧。没有编辑器跳转时去掉示例锚点，长行换行。"
+  ],
+  "subagent": [
+    "activity",
+    "TraceCollapsible 展开时校验父子关系，从 session.readWindow 分页读取任务、工具与结果。"
+  ],
+  "suggestion": [
+    null,
+    "没有下一轮建议提示词。澄清选项按请求回答，不当成新消息。"
+  ],
+  "task": [
+    "activity",
+    "执行步骤与 Tool 共用 TraceLine，不重复展示相同任务。"
+  ],
+  "terminal": [
+    "activity",
+    "命令与文本输出使用 Trace 和 CodeBlock，历史截断输出展开时按 ID 读取。"
+  ],
+  "test-results": [
+    null,
+    "没有结构化的测试套件、用例及断言结果，保留命令输出。"
+  ],
+  "tool": [
+    "activity",
+    "toolStarted / toolUpdated / toolFinished 和历史工具块，按 ID 合并。"
+  ]
+}

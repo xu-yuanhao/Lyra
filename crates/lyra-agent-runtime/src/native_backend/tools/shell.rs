@@ -311,6 +311,7 @@ pub(crate) async fn tool_shell_run_async(
         ));
     }
     if wants_background || shell_command_is_long_lived(&analysis) {
+        warn_rollback(session_id, turn_id, "独立后台终端的改动未自动备份。");
         return start_long_lived_in_background_terminal(
             session_id,
             turn_id,
@@ -322,6 +323,7 @@ pub(crate) async fn tool_shell_run_async(
         .await;
     }
     let secrets = ShellSecrets::resolve(input).await?;
+    let capture = begin_shell_capture(session_id, turn_id).await;
     let predicted_timeout = predicted_exec_timeout(input)?;
     let timeout_ms = occupancy_wait(predicted_timeout);
     let max_output = value_usize(
@@ -370,6 +372,7 @@ pub(crate) async fn tool_shell_run_async(
             })
             .await;
             if let Ok(Some(result)) = helper_result {
+                finish_shell_capture(capture).await;
                 return result;
             }
             // spawn_blocking panicked or helper returned None → fall through.
@@ -516,6 +519,7 @@ pub(crate) async fn tool_shell_run_async(
         stderr_output = snapshot_live_pipe(&stderr_buf, &stderr_total);
         output_collection_timed_out = false;
         follow_exec_until_exit(
+            capture,
             child,
             stdout_task,
             stderr_task,
@@ -532,6 +536,7 @@ pub(crate) async fn tool_shell_run_async(
             secrets.clone(),
         );
     } else {
+        finish_shell_capture(capture).await;
         // 成功退出后不杀进程组。后台子进程（nohup &、detached）合法存活。
         // A descendant holding the pipe blocks EOF — stop waiting for the
         // pumps after OUTPUT_DRAIN_TIMEOUT, abort them (so reader tasks never
@@ -915,6 +920,7 @@ async fn join_pipe_pumps(
 
 #[allow(clippy::too_many_arguments)]
 fn follow_exec_until_exit(
+    capture: Option<ShellCapture>,
     mut child: tokio::process::Child,
     stdout_task: tokio::task::JoinHandle<()>,
     stderr_task: tokio::task::JoinHandle<()>,
@@ -935,6 +941,7 @@ fn follow_exec_until_exit(
             result = child.wait() => (result.ok(), false),
             _ = lifetime.cancelled() => (stop_foreground_shell(&mut child).await, true),
         };
+        finish_shell_capture(capture).await;
         forget_foreground_shell(&turn_id, pid);
         let _ = join_pipe_pumps(stdout_task, stderr_task, OUTPUT_DRAIN_TIMEOUT).await;
         if !notify || stopped {

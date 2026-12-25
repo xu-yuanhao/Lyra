@@ -1,15 +1,15 @@
 use std::io::{Read, Write};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
+use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 
-use crate::events::{emit_cwd_changed, emit_event, NativeEvent};
+use crate::events::{NativeEvent, emit_cwd_changed, emit_event};
 use crate::input_controller;
-use crate::live_output::{append_output, mark_session_exit, Utf8StreamDecoder};
+use crate::live_output::{Utf8StreamDecoder, append_output, mark_session_exit};
 use crate::protocol::{
     TerminalShellLaunchEnvPair, TerminalShellLaunchPlanRequest, TerminalShellLaunchPlanResponse,
     TerminalWriteRequest,
@@ -20,7 +20,7 @@ use crate::shell::{
 };
 use crate::shell_integration;
 use crate::shell_integration::ShellIntegrationEventKind;
-use crate::{to_error, Result};
+use crate::{Result, to_error};
 
 const EXIT_READER_DRAIN_WAIT_MS: u64 = 1_000;
 
@@ -43,7 +43,30 @@ pub(crate) fn spawn_pty(
     command_text: Option<&str>,
 ) -> Result<SpawnedPty> {
     let pty_system = native_pty_system();
-    let shell_candidates = make_shell_candidates(requested_shell);
+    // A WSL profile is a distribution name, never a command line.
+    let distro = requested_shell
+        .filter(|_| cfg!(windows))
+        .and_then(|s| s.strip_prefix("wsl:"));
+    let shell_candidates = if let Some(name) = distro {
+        if mode != "shell"
+            || name.trim().is_empty()
+            || name.starts_with('-')
+            || name.chars().any(char::is_control)
+        {
+            return Err(to_error("invalid WSL profile"));
+        }
+        let root =
+            std::env::var_os("SystemRoot").ok_or_else(|| to_error("missing Windows directory"))?;
+        vec![
+            std::path::PathBuf::from(root)
+                .join("System32")
+                .join("wsl.exe")
+                .to_string_lossy()
+                .into_owned(),
+        ]
+    } else {
+        make_shell_candidates(requested_shell)
+    };
     let use_flatpak_host = std::env::var("FLATPAK_ID").as_deref() == Ok("ltd.lyra.Lyra")
         && shell_exists("flatpak-spawn");
     let mut spawn_error = String::from("no shell available");
@@ -80,7 +103,10 @@ pub(crate) fn spawn_pty(
             apply_shell_cwd(&mut local, cwd);
             local
         };
-        if mode == "shell" {
+        if let Some(name) = distro {
+            builder.arg("--distribution");
+            builder.arg(name);
+        } else if mode == "shell" {
             configure_shell_environment(&mut builder, &shell);
             configure_shell_command(&mut builder, &shell);
         } else if let Some(command) = command_text {
@@ -128,11 +154,7 @@ pub(crate) fn parse_exit_code(status: portable_pty::ExitStatus) -> i32 {
     if let Some(signal) = status.signal() {
         return 128 + signal;
     }
-    if status.success() {
-        0
-    } else {
-        1
-    }
+    if status.success() { 0 } else { 1 }
 }
 
 pub(crate) fn spawn_io_threads(

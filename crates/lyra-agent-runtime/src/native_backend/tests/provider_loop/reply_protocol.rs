@@ -4,7 +4,7 @@ use super::*;
 fn textual_tool_call_is_rejected_before_assistant_text_commit() {
     let mut reply = ModelReply {
         content: Some(
-            "好的，我来帮你在工作区打开。\n\n[Tool call: software_invoke_capability({\"softwareId\":\"browser-search\",\"capabilityId\":\"browser-search.openUrl\",\"input\":{\"url\":\"https://vimeo.com/1148303712\"}})]"
+            "好的，我来帮你在工作区打开。\n\n[Tool call: mcp_tool_execute({\"serverId\":\"fixture\",\"toolName\":\"openUrl\",\"input\":{\"url\":\"https://vimeo.com/1148303712\"}})]"
                 .to_string(),
         ),
         reasoning_content: None,

@@ -25,7 +25,6 @@ impl RuntimeToolManifestProvider {
                 "memory",
                 "skills",
                 "mcp",
-                "software",
                 "runtime",
             ],
             builtin_registry.manifests().len(),
@@ -71,18 +70,8 @@ impl RuntimeToolManifestProvider {
             skills_manifests.len(),
             skills_diagnostics,
         ));
-        let (software_manifests, software_diagnostics) =
-            software_manifests_with_diagnostics(dispatcher);
-        sources.push(runtime_manifest_source(
-            "software_host_capabilities",
-            "dynamic",
-            &["software"],
-            software_manifests.len(),
-            software_diagnostics,
-        ));
         let mut all_manifests = mcp_manifests;
         all_manifests.extend(skills_manifests);
-        all_manifests.extend(software_manifests);
         Self {
             manifests: all_manifests,
             sources,
@@ -100,14 +89,12 @@ impl RuntimeToolManifestProvider {
 }
 
 pub(crate) fn dynamic_capability_manifests(
-    dispatcher: Option<&Arc<HostCapabilityDispatcher>>,
+    _dispatcher: Option<&Arc<HostCapabilityDispatcher>>,
     root: Option<&str>,
 ) -> Vec<ToolManifest> {
     let (mut manifests, _) = mcp_capability_manifests(root);
     let (skills, _) = skill_capability_manifests(root);
-    let (software, _) = software_manifests_with_diagnostics(dispatcher);
     manifests.extend(skills);
-    manifests.extend(software);
     manifests
 }
 
@@ -247,7 +234,7 @@ pub(super) fn runtime_registry_for_tool_fs_call(
     input: &Value,
     dispatcher: Option<&Arc<HostCapabilityDispatcher>>,
 ) -> ToolFsRegistry {
-    if tool_fs_call_needs_dynamic_software(tool_name, input) {
+    if tool_fs_call_needs_dynamic_tools(tool_name, input) {
         match projects::session_root(session_id) {
             Ok(root) => runtime_registry_for_project(dispatcher, root.as_deref()),
             Err(_) => ToolFsRegistry::builtin(),
@@ -257,18 +244,17 @@ pub(super) fn runtime_registry_for_tool_fs_call(
     }
 }
 
-pub(super) fn tool_fs_call_needs_dynamic_software(tool_name: &str, input: &Value) -> bool {
+pub(super) fn tool_fs_call_needs_dynamic_tools(tool_name: &str, input: &Value) -> bool {
     let path = input
         .get("path")
         .and_then(Value::as_str)
         .unwrap_or_default()
         .trim()
         .trim_end_matches('/');
-    // Dynamic manifests (MCP, skills, software) are rebuilt on demand.
+    // Dynamic manifests (MCP and skills) are rebuilt on demand.
     // Named deferred calls always include the internal path so this gate still
-    // fires when the model invoked a handle such as software__notes__open.
-    let dynamic_path = path.starts_with("/tools/software/capability")
-        || path.starts_with(super::mcp_dynamic::MCP_CAPABILITY_PREFIX)
+    // fires when the model invoked a handle such as mcp__notes__open.
+    let dynamic_path = path.starts_with(super::mcp_dynamic::MCP_CAPABILITY_PREFIX)
         || path.starts_with(super::skills_dynamic::SKILLS_CAPABILITY_PREFIX);
     match tool_name {
         TOOL_FS_SEARCH => true,
@@ -277,17 +263,10 @@ pub(super) fn tool_fs_call_needs_dynamic_software(tool_name: &str, input: &Value
                 || path == "/tools"
                 || path == "/tools/mcp"
                 || path == "/tools/skills"
-                || path == "/tools/software"
         }
         TOOL_FS_READ_DOC | TOOL_FS_INSPECT | TOOL_FS_RUN => dynamic_path,
         _ => false,
     }
-}
-
-pub(super) fn software_manifests_with_diagnostics(
-    dispatcher: Option<&Arc<HostCapabilityDispatcher>>,
-) -> (Vec<ToolManifest>, Vec<Value>) {
-    super::software_catalog::software_catalog(dispatcher, false)
 }
 
 pub(super) fn count_registry_domains(registry: &ToolFsRegistry, domains: &[&str]) -> usize {
@@ -312,34 +291,6 @@ pub(super) fn runtime_manifest_source(
         "manifestCount": manifest_count,
         "diagnostics": diagnostics,
     })
-}
-
-pub(super) fn software_capability_directory_requested(path: &str) -> bool {
-    path.trim().trim_end_matches('/') == "/tools/software/capability"
-}
-
-pub(super) fn empty_software_capability_directory(
-    page: usize,
-    page_size: usize,
-    diagnostics: Vec<Value>,
-) -> Value {
-    json!({
-        "kind": "tool_fs_directory",
-        "path": "/tools/software/capability",
-        "directories": [],
-        "tools": [],
-        "total": 0,
-        "page": page,
-        "pageSize": page_size,
-        "hasMore": false,
-        "diagnostics": diagnostics,
-    })
-}
-
-pub(super) fn software_capability_provider_diagnostics(
-    dispatcher: Option<&Arc<HostCapabilityDispatcher>>,
-) -> Vec<Value> {
-    software_manifests_with_diagnostics(dispatcher).1
 }
 
 pub(super) fn with_tool_directory_diagnostics(
@@ -374,7 +325,7 @@ pub(super) fn host_availability_diagnostics(
     };
     if !matches!(
         domain,
-        "browser" | "workbench" | "software" | "terminal" | "mcp"
+        "browser" | "workbench" | "terminal" | "mcp"
     ) {
         return Vec::new();
     }
@@ -386,129 +337,3 @@ pub(super) fn host_availability_diagnostics(
     })]
 }
 
-pub(super) fn software_action_manifests(software: &Value) -> Vec<ToolManifest> {
-    let software_id = software
-        .get("id")
-        .and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or("software");
-    let software_title = software
-        .get("title")
-        .and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or(software_id);
-    software
-        .get("actions")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|action| {
-            let action_id = action
-                .get("id")
-                .and_then(Value::as_str)
-                .filter(|value| !value.trim().is_empty())?;
-            let action_title = action
-                .get("title")
-                .and_then(Value::as_str)
-                .filter(|value| !value.trim().is_empty())
-                .unwrap_or(action_id);
-            let summary = action
-                .get("description")
-                .and_then(Value::as_str)
-                .filter(|value| !value.trim().is_empty())
-                .map(str::to_string)
-                .unwrap_or_else(|| format!("Invoke {action_title} in {software_title}."));
-            let risk = action
-                .get("risk")
-                .and_then(Value::as_str)
-                .filter(|value| !value.trim().is_empty())
-                .unwrap_or("external");
-            let path = software_capability_path(software_id, action_id);
-            Some(ToolManifest {
-                path: path.clone(),
-                handle: Some(format!(
-                    "software__{}__{}",
-                    software_id.replace(['/', ' '], "_"),
-                    action_id.replace(['/', ' '], "_")
-                )),
-                domain: "software".to_string(),
-                operation: "invoke_capability".to_string(),
-                title: action_title.to_string(),
-                summary: summary.clone(),
-                description: format!(
-                    "Invoke the {action_title} capability in the {software_title} Lyra software adapter. {summary} Use when the agent needs an installed app or local software integration instead of a built-in Tool-FS domain."
-                ),
-                aliases: software_capability_aliases(software_id, software_title, action_id, action_title),
-                examples: vec![
-                    format!("Use {action_title} in {software_title}."),
-                    format!("Invoke software capability {software_id}/{action_id}."),
-                    "Find and run an installed app capability.".to_string(),
-                ],
-                tags: vec![
-                    "software".to_string(),
-                    "adapter".to_string(),
-                    "capability".to_string(),
-                    software_id.to_string(),
-                    action_id.to_string(),
-                ],
-                risk_level: risk.to_string(),
-                permission_policy: "host_policy".to_string(),
-                input_schema: attach_schema_id(&path, software_action_input_schema(action)),
-                output_kind: "json".to_string(),
-                activity_kind: "task".to_string(),
-                renderer_hint: "software".to_string(),
-            })
-        })
-        .collect()
-}
-
-pub(super) fn software_capability_aliases(
-    software_id: &str,
-    software_title: &str,
-    action_id: &str,
-    action_title: &str,
-) -> Vec<String> {
-    let mut values = vec![
-        software_id.to_string(),
-        software_title.to_string(),
-        action_id.to_string(),
-        action_title.to_string(),
-        format!("{software_title} {action_title}"),
-        "software adapter".to_string(),
-        "app capability".to_string(),
-        "应用能力".to_string(),
-    ];
-    values.sort();
-    values.dedup();
-    values
-}
-
-pub(super) fn software_action_input_schema(action: &Value) -> Value {
-    action
-        .get("inputSchema")
-        .filter(|schema| schema.is_object())
-        .cloned()
-        .unwrap_or_else(|| json!({ "type": "object", "additionalProperties": true }))
-}
-
-pub(super) fn software_capability_path(software_id: &str, action_id: &str) -> String {
-    format!(
-        "/tools/software/capability/{}/{}",
-        urlencoding::encode(software_id),
-        urlencoding::encode(action_id)
-    )
-}
-
-pub(super) fn parse_software_capability_path(path: &str) -> Option<(String, String)> {
-    let rest = path.strip_prefix("/tools/software/capability/")?;
-    let mut parts = rest.split('/');
-    let software_id = parts.next().filter(|value| !value.trim().is_empty())?;
-    let action_id = parts.next().filter(|value| !value.trim().is_empty())?;
-    if parts.next().is_some() {
-        return None;
-    }
-    let software_id = urlencoding::decode(software_id).ok()?.into_owned();
-    let action_id = urlencoding::decode(action_id).ok()?.into_owned();
-    (!software_id.trim().is_empty() && !action_id.trim().is_empty())
-        .then_some((software_id, action_id))
-}

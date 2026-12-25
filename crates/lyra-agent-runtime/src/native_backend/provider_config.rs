@@ -77,7 +77,7 @@ pub(crate) fn save_provider_profile(payload: Value) -> AgentRuntimeResult<Value>
     };
     let (default_tool_calling, default_streaming) =
         providers::model_capabilities::protocol_capability_defaults(Some(&route));
-    let models = payload
+    let mut models = payload
         .get("models")
         .and_then(Value::as_array)
         .map(|items| {
@@ -137,6 +137,33 @@ pub(crate) fn save_provider_profile(payload: Value) -> AgentRuntimeResult<Value>
                 .map(|profile| profile.models.clone())
                 .unwrap_or_default()
         });
+    // A verified manual addition must not replace discovered model metadata.
+    if payload.get("mergeModels").and_then(Value::as_bool) == Some(true)
+        && let Some(previous) = &existing_profile
+        && previous.route_id == route_id
+        && previous.base_url == base_url
+    {
+        let mut merged = previous.models.clone();
+        for model in models {
+            if let Some(saved) = merged.iter_mut().find(|saved| saved.id == model.id) {
+                if payload
+                    .get("models")
+                    .and_then(Value::as_array)
+                    .is_some_and(|items| {
+                        items
+                            .iter()
+                            .any(|item| item["id"] == model.id && item.get("detected").is_some())
+                    })
+                {
+                    *saved = model;
+                }
+                saved.enabled = true;
+            } else {
+                merged.push(model);
+            }
+        }
+        models = merged;
+    }
     let default_auth_header = default_auth_header_for_route(&route);
     let profile = NativeProviderProfile {
         id: profile_name.clone(),
@@ -191,9 +218,44 @@ pub(crate) fn save_provider_profile(payload: Value) -> AgentRuntimeResult<Value>
             }),
         models,
     };
+    let overrides = read_model_overrides(&payload, &profile.models)?;
     let mut state = state()
         .lock()
         .map_err(|_| AgentRuntimeError::Core("agent runtime state lock failed".to_string()))?;
+    if let Some(items) = payload.get("models").and_then(Value::as_array) {
+        let records = state
+            .model_capabilities
+            .entry(profile_name.clone())
+            .or_default();
+        if existing_profile
+            .as_ref()
+            .is_some_and(|old| old.route_id != profile.route_id || old.base_url != profile.base_url)
+        {
+            records.clear();
+        }
+        for item in items {
+            let Some(id) = item.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let detected = item.get("detected").and_then(|v| {
+                serde_json::from_value::<HashMap<String, CapabilitySupport>>(v.clone()).ok()
+            });
+            if let Some(detected) = detected {
+                let record = records.entry(id.to_string()).or_default();
+                record.detected.extend(detected);
+                record.recompute_runtime_conflict();
+            }
+        }
+    }
+    if !overrides.is_empty() {
+        apply_model_overrides(
+            state
+                .model_capabilities
+                .entry(profile_name.clone())
+                .or_default(),
+            overrides,
+        );
+    }
     state.config.providers.insert(profile_name.clone(), profile);
     if payload
         .get("setDefault")
@@ -351,6 +413,8 @@ fn model_catalog_for_config_with_capabilities(
                 api_npm.as_deref(),
             )
             .unwrap_or(route.api_method.as_str());
+            let mut automatic = serde_json::Map::new();
+            let mut editable = serde_json::Map::new();
             let effective_capabilities = providers::model_capabilities::CAPABILITY_KEYS
                 .iter()
                 .map(|key| {
@@ -381,6 +445,38 @@ fn model_catalog_for_config_with_capabilities(
                         key,
                         fallback,
                     );
+                    if matches!(
+                        *key,
+                        "input.image" | "feature.toolCalling" | "feature.reasoningEffort"
+                    ) {
+                        editable.insert(
+                            key.to_string(),
+                            Value::Bool(providers::model_capabilities::protocol_can_execute(
+                                effective_protocol_id,
+                                &provider.route_id,
+                                key,
+                            )),
+                        );
+                        if let Some(saved) =
+                            capability_record.filter(|r| r.overrides.contains_key(*key))
+                        {
+                            let mut auto = saved.clone();
+                            auto.overrides.remove(*key);
+                            automatic.insert(
+                                key.to_string(),
+                                Value::Bool(
+                                    providers::model_capabilities::effective_capability_for_model(
+                                        Some(&auto),
+                                        effective_protocol_id,
+                                        &provider.route_id,
+                                        &model.id,
+                                        key,
+                                        fallback,
+                                    ),
+                                ),
+                            );
+                        }
+                    }
                     ((*key).to_string(), Value::Bool(executable))
                 })
                 .collect::<serde_json::Map<String, Value>>();
@@ -445,6 +541,8 @@ fn model_catalog_for_config_with_capabilities(
                     "detected": capability_record.map(|record| &record.detected),
                     "overrides": capability_record.map(|record| &record.overrides),
                     "effective": effective_capabilities,
+                    "automatic": automatic,
+                    "editable": editable,
                     "evidence": capability_record.map(|record| &record.evidence),
                     "runtimeConflict": capability_record.and_then(|record| record.runtime_conflict.as_deref()),
                     "contextWindowOverride": capability_record.and_then(|record| record.context_window_override),
@@ -622,18 +720,80 @@ fn unique_provider_for_model(config: &NativeConfig, model_id: &str) -> Option<St
     Some(first)
 }
 
+fn read_model_overrides(
+    payload: &Value,
+    models: &[NativeProviderModel],
+) -> AgentRuntimeResult<HashMap<String, HashMap<String, CapabilityOverride>>> {
+    let Some(raw) = payload.get("modelOverrides") else {
+        return Ok(HashMap::new());
+    };
+    let changes: HashMap<String, HashMap<String, CapabilityOverride>> =
+        serde_json::from_value(raw.clone())
+            .map_err(|_| AgentRuntimeError::Core("invalid model overrides".into()))?;
+    for (id, flags) in &changes {
+        if !models.iter().any(|m| m.id == *id)
+            || flags.keys().any(|k| {
+                !matches!(
+                    k.as_str(),
+                    "input.image" | "feature.toolCalling" | "feature.reasoningEffort"
+                )
+            })
+        {
+            return Err(AgentRuntimeError::Core("invalid model capability".into()));
+        }
+    }
+    Ok(changes)
+}
+
+fn apply_model_overrides(
+    records: &mut HashMap<String, NativeModelCapabilityRecord>,
+    changes: HashMap<String, HashMap<String, CapabilityOverride>>,
+) {
+    for (id, flags) in changes {
+        let record = records.entry(id).or_default();
+        for (key, flag) in flags {
+            if flag == CapabilityOverride::Auto {
+                record.overrides.remove(&key);
+            } else {
+                record.overrides.insert(key, flag);
+            }
+        }
+        record.recompute_runtime_conflict();
+    }
+}
+
 pub(crate) fn set_model_enabled(payload: Value) -> AgentRuntimeResult<Value> {
     let provider_id = string_opt(&payload, "provider")
         .ok_or_else(|| AgentRuntimeError::Core("provider is required".to_string()))?;
-    let model_id = string_opt(&payload, "model")
-        .ok_or_else(|| AgentRuntimeError::Core("model is required".to_string()))?;
-    let enabled = payload
-        .get("enabled")
-        .and_then(Value::as_bool)
-        .ok_or_else(|| AgentRuntimeError::Core("enabled is required".to_string()))?;
+    let changes: std::collections::HashMap<String, bool> = match payload.get("changes") {
+        Some(value) => serde_json::from_value(value.clone())
+            .map_err(|_| AgentRuntimeError::Core("invalid model changes".into()))?,
+        None => {
+            let id = string_opt(&payload, "model")
+                .ok_or_else(|| AgentRuntimeError::Core("model is required".into()))?;
+            let enabled = payload
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| AgentRuntimeError::Core("enabled is required".into()))?;
+            [(id, enabled)].into_iter().collect()
+        }
+    };
     let mut state = state()
         .lock()
         .map_err(|_| AgentRuntimeError::Core("agent runtime state lock failed".to_string()))?;
+    if payload.get("changes").is_some()
+        && state.config.default_provider.as_ref() == Some(&provider_id)
+        && state
+            .config
+            .default_model
+            .as_ref()
+            .and_then(|id| changes.get(id))
+            == Some(&false)
+    {
+        return Err(AgentRuntimeError::Core(
+            "cannot disable the active model".into(),
+        ));
+    }
     let provider = state
         .config
         .providers
@@ -641,13 +801,45 @@ pub(crate) fn set_model_enabled(payload: Value) -> AgentRuntimeResult<Value> {
         .ok_or_else(|| {
             AgentRuntimeError::Core(format!("provider {provider_id} is not configured"))
         })?;
-    let model = provider
+    let previous: Vec<_> = provider
         .models
-        .iter_mut()
-        .find(|entry| entry.id == model_id)
-        .ok_or_else(|| AgentRuntimeError::Core(format!("model {model_id} is not configured")))?;
-    model.enabled = enabled;
-    state.save_state()?;
+        .iter()
+        .enumerate()
+        .filter(|(_, model)| changes.contains_key(&model.id))
+        .map(|(index, model)| (index, model.enabled))
+        .collect();
+    if previous.is_empty() || previous.len() != changes.len() {
+        return Err(AgentRuntimeError::Core("unknown model selection".into()));
+    }
+    let overrides = read_model_overrides(&payload, &provider.models)?;
+    for &(index, _) in &previous {
+        let model = &mut provider.models[index];
+        model.enabled = changes[&model.id];
+    }
+    let backup = if overrides.is_empty() {
+        None
+    } else {
+        let records = state
+            .model_capabilities
+            .entry(provider_id.clone())
+            .or_default();
+        let old = records.clone();
+        apply_model_overrides(records, overrides);
+        Some(old)
+    };
+    if let Err(error) = state.save_state() {
+        if let Some(records) = backup {
+            state
+                .model_capabilities
+                .insert(provider_id.clone(), records);
+        }
+        if let Some(provider) = state.config.providers.get_mut(&provider_id) {
+            for (index, enabled) in previous {
+                provider.models[index].enabled = enabled;
+            }
+        }
+        return Err(error.into());
+    }
     drop(state);
     list_models(payload)
 }
@@ -818,42 +1010,42 @@ fn delete_provider(provider_id: &str) -> AgentRuntimeResult<Value> {
     let mut state = state()
         .lock()
         .map_err(|_| AgentRuntimeError::Core("agent runtime state lock failed".to_string()))?;
-    state.config.providers.remove(provider_id);
-    state.model_capabilities.remove(provider_id);
+    let mut config = state.config.clone();
+    config.providers.remove(provider_id);
+    config
+        .accounts
+        .retain(|account| account.provider != provider_id);
+    if config.default_provider.as_deref() == Some(provider_id) {
+        let catalog = model_catalog_for_config_with_capabilities(
+            &config,
+            &state.model_capabilities,
+            &state.media_model_defaults,
+            json!({}),
+        )?;
+        let next = catalog["models"].as_array().and_then(|rows| {
+            rows.iter().find(|m| {
+                m["enabled"] == true && m["agentUsable"] == true && m["available"] == true
+            })
+        });
+        config.default_provider = next.and_then(|row| string_opt(row, "provider"));
+        config.default_model = next.and_then(|row| string_opt(row, "model"));
+    }
+    let previous = std::mem::replace(&mut state.config, config);
+    let capabilities = state.model_capabilities.remove(provider_id);
+    let media = state.media_model_defaults.clone();
     state
         .media_model_defaults
         .retain(|_, model| model.provider_id != provider_id);
-    state
-        .config
-        .accounts
-        .retain(|account| account.provider != provider_id);
-    if state.config.default_provider.as_deref() == Some(provider_id) {
-        let next = state
-            .config
-            .providers
-            .iter()
-            .find(|(_, profile)| !profile.models.is_empty())
-            .map(|(id, profile)| {
-                (
-                    id.clone(),
-                    profile
-                        .default_model
-                        .clone()
-                        .or_else(|| profile.models.first().map(|model| model.id.clone())),
-                )
-            });
-        match next {
-            Some((id, model)) => {
-                state.config.default_provider = Some(id);
-                state.config.default_model = model;
-            }
-            None => {
-                state.config.default_provider = None;
-                state.config.default_model = None;
-            }
+    if let Err(error) = state.save_state() {
+        state.config = previous;
+        state.media_model_defaults = media;
+        if let Some(records) = capabilities {
+            state
+                .model_capabilities
+                .insert(provider_id.to_owned(), records);
         }
+        return Err(error.into());
     }
-    state.save_state()?;
     drop(state);
     list_models(json!({}))
 }
@@ -880,7 +1072,31 @@ pub(crate) fn refresh_models(payload: Value) -> AgentRuntimeResult<Value> {
             host_dispatcher(),
         )
     };
-    let Some(provider) = provider else {
+    let provider = if let Some(draft) = payload.get("draft") {
+        let route = providers::registry::require_route(&provider_id)?;
+        if !route.model_discovery_supported
+            || providers::subscription::is_subscription_route(&provider_id)
+        {
+            return Err(AgentRuntimeError::Core(
+                "unsupported model discovery".into(),
+            ));
+        }
+        NativeProviderProfile {
+            id: provider_id.clone(),
+            label: route.label.clone(),
+            route_id: provider_id.clone(),
+            base_url: string_opt(draft, "baseUrl"),
+            api_key: string_opt(draft, "apiKey"),
+            auth_header: default_auth_header_for_route(&route),
+            api_key_ref: None,
+            api_key_env: None,
+            embedding_model: None,
+            models: vec![],
+            default_model: None,
+        }
+    } else if let Some(profile) = provider {
+        profile
+    } else {
         return list_models(payload);
     };
     let stored_provider = provider.clone();
@@ -930,7 +1146,8 @@ pub(crate) fn refresh_models(payload: Value) -> AgentRuntimeResult<Value> {
             None,
         );
     }
-    let client = http_client_builder(Duration::from_secs(30))
+    let interactive = payload.get("draft").is_some() || payload["discoverOnly"] == true;
+    let client = http_client_builder(Duration::from_secs(if interactive { 15 } else { 30 }))
         .build()
         .map_err(|error| AgentRuntimeError::Core(error.to_string()))?;
     let mut explicit_records = HashMap::new();
@@ -960,7 +1177,7 @@ pub(crate) fn refresh_models(payload: Value) -> AgentRuntimeResult<Value> {
         explicit_records.extend(records);
         models
     } else if route.protocol_id == providers::protocol::ollama_chat::PROTOCOL_ID {
-        providers::protocol::ollama_chat::discover_models(&client, &provider)?
+        providers::protocol::ollama_chat::discover_models(&client, &provider, !interactive)?
     } else {
         return list_models(payload);
     };
@@ -991,15 +1208,67 @@ fn save_refreshed_models(
     explicit_records: HashMap<String, NativeModelCapabilityRecord>,
     verified_route: Option<(&NativeProviderProfile, &NativeProviderProfile)>,
 ) -> AgentRuntimeResult<Value> {
+    if payload.get("draft").is_some() {
+        let protocol =
+            providers::registry::require_route(capability_catalog_provider_id)?.protocol_id;
+        let effective = |m: &NativeProviderModel, key: &str, fallback: bool| {
+            providers::model_capabilities::effective_capability_for_model(
+                explicit_records.get(&m.id),
+                &protocol,
+                capability_catalog_provider_id,
+                &m.id,
+                key,
+                fallback,
+            )
+        };
+        let editable = [
+            "input.image",
+            "feature.toolCalling",
+            "feature.reasoningEffort",
+        ]
+        .into_iter()
+        .map(|key| {
+            (
+                key.to_string(),
+                Value::Bool(providers::model_capabilities::protocol_can_execute(
+                    &protocol,
+                    capability_catalog_provider_id,
+                    key,
+                )),
+            )
+        })
+        .collect::<serde_json::Map<String, Value>>();
+        return Ok(json!({
+          "candidates": models.iter().map(|model| &model.id).collect::<Vec<_>>(),
+          "metadata": models.iter().map(|model| json!({
+            "id":model.id,"contextWindow":model.context_window,
+            "editable":editable,
+            "effective":{
+                "input.image":effective(model,"input.image",model.supports_image_input),
+                "feature.toolCalling":effective(model,"feature.toolCalling",model.supports_tool_calling),
+                "feature.reasoningEffort":effective(model,"feature.reasoningEffort",model.supports_reasoning_effort.unwrap_or(false)),
+            },
+            "supportsImageInput":model.supports_image_input,
+            "supportsToolCalling":model.supports_tool_calling,
+            "supportsStreaming":model.supports_streaming,
+            "supportsReasoningEffort":model.supports_reasoning_effort,
+            "supportsToolChoice":model.supports_tool_choice,
+            "detected":explicit_records.get(&model.id).map(|record| &record.detected),
+          })).collect::<Vec<_>>()
+        }));
+    }
     if models.is_empty() {
         return list_models(payload);
     }
     // Network discovery must never hold the runtime state mutex. Apart from
     // freezing the UI, doing so can deadlock callers that receive progress
     // events while the catalog request is in flight.
-    let capability_map =
-        providers::models_dev::fetch_capability_map(capability_catalog_provider_id);
-    let catalog_body = providers::models_dev::cached_catalog_body();
+    let capability_map = if payload["discoverOnly"] == true {
+        providers::models_dev::stale_capability_map(capability_catalog_provider_id)
+    } else {
+        providers::models_dev::fetch_capability_map(capability_catalog_provider_id)
+    };
+    let consensus = providers::models_dev::cached_consensus();
     let mut state = state()
         .lock()
         .map_err(|_| AgentRuntimeError::Core("agent runtime state lock failed".to_string()))?;
@@ -1025,6 +1294,13 @@ fn save_refreshed_models(
         } else {
             existing
         };
+        // A picker fetches candidates. Only explicit choices enter the chat menu.
+        let mut models = models;
+        if payload.get("discoverOnly").and_then(Value::as_bool) == Some(true) {
+            for model in &mut models {
+                model.enabled = false;
+            }
+        }
         profile.models =
             providers::model_capabilities::merge_discovered_models(&existing_for_merge, models);
         if subscription
@@ -1043,7 +1319,7 @@ fn save_refreshed_models(
             &mut profile.models,
             capability_catalog_provider_id,
             &capability_map,
-            catalog_body.as_ref(),
+            consensus.as_ref(),
         );
         Some(profile.models.clone())
     } else {
@@ -1085,19 +1361,32 @@ fn save_refreshed_models(
                 None,
             );
             let record = records.entry(model.id.clone()).or_default();
+            // A bare list of names is not evidence against previously reported
+            // image input. Explicit provider metadata below can revoke support.
+            let prior_image = record
+                .detected
+                .get(providers::model_capabilities::INPUT_IMAGE)
+                .copied();
             record.detected = discovered.detected;
+            if let Some(value) = prior_image {
+                record
+                    .detected
+                    .entry(providers::model_capabilities::INPUT_IMAGE.into())
+                    .or_insert(value);
+            }
             record.evidence = discovered.evidence;
             record.recompute_runtime_conflict();
             if let Some(explicit) = explicit_records.get(&model.id) {
                 record.detected.extend(explicit.detected.clone());
                 record.evidence.extend(explicit.evidence.clone());
             }
+            record.recompute_runtime_conflict();
             providers::models_dev::enrich_capability_record_with_catalog(
                 record,
                 capability_catalog_provider_id,
                 &model.id,
                 &capability_map,
-                catalog_body.as_ref(),
+                consensus.as_ref(),
             );
         }
     }
@@ -1221,16 +1510,19 @@ pub(crate) fn start_account_login(payload: Value) -> AgentRuntimeResult<Value> {
 fn complete_subscription_login(payload: Value, provider: String) -> AgentRuntimeResult<Value> {
     let token = providers::subscription::complete_login(&payload)?;
     let secret = token.to_secret();
-    let api_key_ref = host_dispatcher().and_then(|dispatcher| {
-        providers::subscription::store_secret(&dispatcher, &provider, &secret).ok()
-    });
+    let api_key_ref = host_dispatcher().map(|dispatcher|
+        providers::subscription::store_secret(&dispatcher, &provider, &secret)
+    ).transpose()?;
+    if payload["requireSecureStore"] == true && api_key_ref.is_none() {
+        return Err(AgentRuntimeError::Core("Secure storage unavailable".into()));
+    }
     let route_label = providers::registry::route_descriptor(&provider)
         .map(|route| route.label.clone())
         .unwrap_or_else(|| provider.clone());
     let base_url = string_opt(&payload, "baseUrl").or_else(|| {
         providers::registry::route_descriptor(&provider).and_then(|route| route.default_base_url)
     });
-    let _ = save_provider_profile(json!({
+    save_provider_profile(json!({
         "profileName": provider,
         "routeId": provider,
         "label": string_opt(&payload, "label").unwrap_or_else(|| route_label.clone()),
@@ -1238,7 +1530,7 @@ fn complete_subscription_login(payload: Value, provider: String) -> AgentRuntime
         "apiKey": if api_key_ref.is_some() { Value::Null } else { Value::String(secret.clone()) },
         "apiKeyRef": api_key_ref.unwrap_or(Value::Null),
         "setDefault": payload.get("setDefault").and_then(Value::as_bool).unwrap_or(true),
-    }));
+    }))?;
     let who = token
         .email
         .clone()

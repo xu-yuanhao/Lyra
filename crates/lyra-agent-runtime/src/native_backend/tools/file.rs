@@ -452,6 +452,7 @@ pub(crate) fn tool_file_write(
         &workspace_path.relative,
         &preview_diff,
     );
+    capture_before_write(session_id, turn_id, &[&workspace_path.absolute]);
     fs::write(&workspace_path.absolute, &content).map_err(|error| {
         NativeToolFailure::new(
             "write_failed",
@@ -594,6 +595,7 @@ pub(crate) fn tool_file_strict_edit(
         &workspace_path.relative,
         &preview_diff,
     );
+    capture_before_write(session_id, turn_id, &[&workspace_path.absolute]);
     fs::write(&workspace_path.absolute, &updated).map_err(|error| {
         NativeToolFailure::new(
             "write_failed",
@@ -1006,6 +1008,7 @@ pub(crate) fn tool_file_multiedit(
     }
     let mut lsp_files = Vec::new();
     for (path, (relative, old, updated)) in staged {
+        capture_before_write(session_id, turn_id, &[&path]);
         fs::write(&path, &updated).map_err(|error| {
             NativeToolFailure::new(
                 "write_failed",
@@ -1858,6 +1861,17 @@ fn execute_staged_patch(
         );
     }
     for operation in &staged {
+        match operation {
+            StagedPatchOperation::Write { absolute, .. }
+            | StagedPatchOperation::Delete { absolute, .. } => {
+                capture_before_write(session_id, turn_id, &[absolute])
+            }
+            StagedPatchOperation::Move {
+                from_absolute,
+                to_absolute,
+                ..
+            } => capture_before_write(session_id, turn_id, &[from_absolute, to_absolute]),
+        }
         if let Err(error) = apply_staged_patch_operation(operation) {
             rollback_staged_patch_operations(&applied);
             return Err(error);

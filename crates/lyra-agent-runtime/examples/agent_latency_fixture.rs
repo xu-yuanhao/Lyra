@@ -31,10 +31,9 @@ fn main() {
         std::thread::sleep(Duration::from_millis(delay_ms));
         let result = match method.as_str() {
             "agent.readTurnContext" => json!({
-                "software": {"software": []}, "workbench": {"tabs": []},
+                "workbench": {"tabs": []},
                 "persona": {}, "personaSignalsAllowed": false, "workspace": {}
             }),
-            "software.listCapabilities" => json!({"software": []}),
             "workbench.listTabs" => json!({"tabs": []}),
             "agent.readPersonaConsent" => json!({"allowed": false}),
             _ => json!({}),

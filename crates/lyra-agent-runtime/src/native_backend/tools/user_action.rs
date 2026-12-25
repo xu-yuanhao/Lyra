@@ -145,7 +145,21 @@ pub(crate) async fn resolve_shared_control_user_action(
     dispatcher: Option<&Arc<HostCapabilityDispatcher>>,
 ) -> Value {
     let tab_id = user_action_tab_id(input, value, action);
-    let request = shared_control_clarification(session_id, turn_id, tool_call_id).await;
+    let handoff = user_action_string(action, "handoffId");
+    let request = if handoff.is_some() {
+        wait_for_automatic_user_action(
+            session_id, turn_id, tool_call_id,
+            "The browser is under your control. Return control when ready.",
+            "browserHandoff",
+            vec![
+                json!({"value":"continue_agent","label":"Continue Agent"}),
+                json!({"value":"cancel_task","label":"Cancel Task"}),
+            ],
+            None, None,
+        ).await
+    } else {
+        shared_control_clarification(session_id, turn_id, tool_call_id).await
+    };
     match request {
         Ok(request) => {
             let label = selected_answer_label(&request);
@@ -156,10 +170,18 @@ pub(crate) async fn resolve_shared_control_user_action(
                 json!({
                     "tabId": tab_id,
                     "targetMode": "live",
+                    "handoffId": handoff,
+                    "sessionId": session_id,
+                    "turnId": turn_id,
+                    "toolCallId": tool_call_id,
                     "decision": decision,
                 }),
             )
             .await;
+            if handoff.is_some() && (decision != "continue_agent" || control_resolution["ok"] != true) {
+                crate::native_backend::session_runtime::request_turn_cancellation(turn_id);
+                return json!({"kind":"shared_control_decision","decision":"cancel_task"});
+            }
             json!({
                 "kind": "shared_control_decision",
                 "clarificationId": request.id,

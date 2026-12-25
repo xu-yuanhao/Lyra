@@ -125,7 +125,16 @@ fn persist_worker(rx: mpsc::Receiver<PersistCmd>) {
 }
 
 /// 三阶段 flush：Phase 1 锁内 snapshot + clear dirty → Phase 2 锁外 I/O → Phase 3 失败时 re-set dirty
+static SESSION_PERSIST_GATE: Mutex<()> = Mutex::new(());
+
+pub(super) fn session_persist_gate() -> AgentRuntimeResult<std::sync::MutexGuard<'static, ()>> {
+    SESSION_PERSIST_GATE
+        .lock()
+        .map_err(|_| AgentRuntimeError::Core("agent session persistence lock failed".to_string()))
+}
+
 fn flush_now() -> AgentRuntimeResult<()> {
+    let _persist = session_persist_gate()?;
     // Phase 1: 锁内 snapshot dirty 数据 + 清零 dirty 标记
     let (root, state_file, dirty_sessions) = {
         let mut state = state()
@@ -261,9 +270,7 @@ impl NativeRuntimeState {
             .map(|state| state.config.clone())
             .unwrap_or_default();
         let free_provider_catalog_migration = config.providers.contains_key("mimo-free")
-            || config
-                .providers
-                .contains_key("opencode-free");
+            || config.providers.contains_key("opencode-free");
         install_default_providers(&mut config);
 
         let previous_tool_runtime_schema_version = state_file
@@ -854,10 +861,16 @@ fn session_has_active_turn(
     session_id: &str,
     turn_id: &str,
 ) -> bool {
-    sessions.get(session_id).is_some_and(|session| {
+    let matches = |session: &NativeSession| {
         session.snapshot.get("turnStatus").and_then(Value::as_str) == Some("running")
             && session.snapshot.get("activeTurnId").and_then(Value::as_str) == Some(turn_id)
-    })
+    };
+    sessions.get(session_id).is_some_and(matches)
+        || sessions.values().any(|s| {
+            matches(s)
+                && s.snapshot["parentSessionId"] == session_id
+                && super::subagent::is_subagent_snapshot(&s.snapshot)
+        })
 }
 
 pub(crate) fn default_true() -> bool {
@@ -1490,19 +1503,12 @@ pub(crate) fn install_default_providers(config: &mut NativeConfig) {
     // profile on startup for both new and existing installations. The paid
     // OpenCode Zen / Go routes stay available through the normal provider
     // setup flow.
-    let removed_opencode_free = config
-        .providers
-        .remove("opencode-free")
-        .is_some();
-    if removed_opencode_free && config.default_provider.as_deref()
-        == Some("opencode-free")
-    {
+    let removed_opencode_free = config.providers.remove("opencode-free").is_some();
+    if removed_opencode_free && config.default_provider.as_deref() == Some("opencode-free") {
         config.default_provider = Some("openai".to_string());
         config.default_model = None;
     }
-    if config.memory_agent_provider.as_deref()
-        == Some("opencode-free")
-    {
+    if config.memory_agent_provider.as_deref() == Some("opencode-free") {
         config.memory_agent_provider = None;
         config.memory_agent_model = None;
     }

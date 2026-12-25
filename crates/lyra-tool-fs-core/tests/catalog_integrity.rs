@@ -9,6 +9,7 @@ fn builtin_catalog_has_unique_paths_handles_and_required_fields() {
     let mut handles = HashSet::new();
 
     for manifest in registry.manifests() {
+        assert_ne!(manifest.domain, "software", "retired app host has no executor");
         assert!(
             paths.insert(manifest.path.as_str()),
             "duplicate tool path: {}",
@@ -116,7 +117,6 @@ fn duplicate_dead_and_hardware_manifests_are_absent() {
         "/tools/todo/write",
         "/tools/terminal/read",
         "/tools/hardware/list",
-        "/tools/software/invoke_capability",
     ] {
         assert!(
             registry.inspect_path(path).is_err(),

@@ -21,20 +21,60 @@ pub(crate) fn project_plan_read(payload: Value) -> AgentRuntimeResult<Value> {
         let working_dir = resolve_working_dir(&state, &payload)?;
         (state.root.clone(), working_dir)
     };
-    read_project_plan(&root, &working_dir, &plan_id)
+    let mut plan = read_project_plan(&root, &working_dir, &plan_id)?;
+    plan["supportsCheckedMutation"] = Value::Bool(true);
+    Ok(plan)
 }
 
 pub(crate) fn project_plan_delete(payload: Value) -> AgentRuntimeResult<Value> {
-    let plan_id = string_opt(&payload, "planId")
-        .ok_or_else(|| AgentRuntimeError::Core("planId is required".to_string()))?;
-    let (root, working_dir) = {
-        let state = state()
-            .lock()
-            .map_err(|_| AgentRuntimeError::Core("agent runtime state lock failed".to_string()))?;
-        let working_dir = resolve_working_dir(&state, &payload)?;
-        (state.root.clone(), working_dir)
+    let required = |field| {
+        string_opt(&payload, field)
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| AgentRuntimeError::Core(format!("{field} is required")))
     };
-    delete_project_plan(&root, &working_dir, &plan_id)
+    let plan_id = required("planId")?;
+    let session_id = required("expectedSessionId")?;
+    let version_id = required("baseVersionId")?;
+    let state = state()
+        .lock()
+        .map_err(|_| AgentRuntimeError::Core("agent runtime state lock failed".to_string()))?;
+    let working_dir = resolve_working_dir(&state, &payload)?;
+    let project_key = project_key_for_working_dir(&working_dir)?;
+    let owner = state
+        .sessions
+        .get(&session_id)
+        .ok_or_else(|| AgentRuntimeError::Core("Plan owner not found".to_string()))?;
+    if plan_scope_from_session(owner).project_key.as_deref() != Some(project_key.as_str()) {
+        return Err(AgentRuntimeError::Core("Plan project mismatch".to_string()));
+    }
+    if plan_owner_busy(owner)
+        || state.sessions.values().any(|session| {
+            plan_scope_from_session(session).project_key.as_deref() == Some(project_key.as_str())
+                && ["/plan/activePlanId", "/projectTodo/planId"]
+                    .iter()
+                    .any(|path| {
+                        session.snapshot.pointer(path).and_then(Value::as_str)
+                            == Some(plan_id.as_str())
+                    })
+        })
+    {
+        return Err(AgentRuntimeError::Core(
+            "Cannot delete a plan still used by a session".to_string(),
+        ));
+    }
+    delete_project_plan(
+        &state.root,
+        &working_dir,
+        &plan_id,
+        &session_id,
+        &version_id,
+    )
+}
+
+fn plan_owner_busy(session: &NativeSession) -> bool {
+    session.snapshot.get("turnStatus").and_then(Value::as_str) == Some("running")
+        || super::session_runtime::active_turn_id(&session.id).is_some()
+        || super::subagent::snapshot_has_running_workers(&session.snapshot)
 }
 
 pub(crate) fn project_todo_read_for_project(payload: Value) -> AgentRuntimeResult<Value> {
@@ -68,7 +108,8 @@ pub(crate) fn project_plan_revise(payload: Value) -> AgentRuntimeResult<Value> {
         .unwrap_or_else(|| Value::Array(Vec::new()));
     let summary = string_opt(&payload, "summary");
 
-    let (callback, snapshot, plan) = {
+    let checked = payload.get("expectedWorkingDir").is_some();
+    let (callback, mut snapshot, plan, metadata_pending) = {
         let mut state = state()
             .lock()
             .map_err(|_| AgentRuntimeError::Core("agent runtime state lock failed".to_string()))?;
@@ -77,6 +118,36 @@ pub(crate) fn project_plan_revise(payload: Value) -> AgentRuntimeResult<Value> {
             .sessions
             .get_mut(&session_id)
             .ok_or_else(|| AgentRuntimeError::Core(format!("session not found: {session_id}")))?;
+        if let Some(expected) = payload.get("expectedWorkingDir") {
+            let expected = expected
+                .as_str()
+                .filter(|path| !path.trim().is_empty())
+                .ok_or_else(|| {
+                    AgentRuntimeError::Core("Expected plan project is required".to_string())
+                })?;
+            if plan_scope_from_session(session).project_key.as_deref()
+                != Some(project_key_for_working_dir(expected)?.as_str())
+                || plan_id.as_deref().is_none_or(str::is_empty)
+                || base_version_id.as_deref().is_none_or(str::is_empty)
+                || plan_owner_busy(session)
+                || matches!(
+                    session
+                        .snapshot
+                        .pointer("/plan/phase")
+                        .and_then(Value::as_str),
+                    Some(
+                        PLAN_PHASE_PLANNING
+                            | PLAN_PHASE_TODO_REQUIRED
+                            | PLAN_PHASE_EXECUTING
+                            | PLAN_PHASE_EXECUTING_TODO
+                    )
+                )
+            {
+                return Err(AgentRuntimeError::Core(
+                    "Plan is busy or project/version changed".to_string(),
+                ));
+            }
+        }
         let mut plan = session
             .snapshot
             .get("plan")
@@ -105,12 +176,12 @@ pub(crate) fn project_plan_revise(payload: Value) -> AgentRuntimeResult<Value> {
             .map(str::to_string);
         plan["activeVersionId"] = Value::String(format!("plan-version-{}", Uuid::new_v4()));
         plan["markdown"] = Value::String(markdown);
-        plan["annotations"] = annotations;
+        if payload.get("annotations").is_some() {
+            plan["annotations"] = annotations;
+        }
         plan["phase"] = Value::String(PLAN_PHASE_REVIEWING.to_string());
         plan["review"] = json!({ "status": "changed", "summary": summary });
         let scope = plan_scope_from_session(session);
-        session.snapshot["plan"] = plan.clone();
-        touch_session(session);
         persist_plan_snapshot_with_source(
             &root,
             &session_id,
@@ -118,13 +189,24 @@ pub(crate) fn project_plan_revise(payload: Value) -> AgentRuntimeResult<Value> {
             &plan,
             &source,
             parent_version_id.as_deref(),
+            checked,
         )?;
+        session.snapshot["plan"] = plan.clone();
+        touch_session(session);
         let snapshot = session.snapshot.clone();
         let callback = event_callback();
-        state.save_state()?;
-        (callback, snapshot, plan)
+        let metadata_pending = if checked {
+            state.save_state().is_err()
+        } else {
+            state.save_state()?;
+            false
+        };
+        (callback, snapshot, plan, metadata_pending)
     };
 
+    if checked && (flush_state().is_err() || metadata_pending) {
+        snapshot["metadataPending"] = Value::Bool(true);
+    }
     emit_with_callback(
         &callback,
         json!({
@@ -134,6 +216,19 @@ pub(crate) fn project_plan_revise(payload: Value) -> AgentRuntimeResult<Value> {
         }),
     );
     Ok(snapshot)
+}
+
+fn validate_review_version(plan: &Value, payload: &Value) -> AgentRuntimeResult<()> {
+    if let Some(expected) = payload.get("expectedReviewVersion")
+        && (expected.as_str().is_none_or(str::is_empty)
+            || plan.get("activeVersionId") != Some(expected)
+            || plan.get("phase").and_then(Value::as_str) != Some(PLAN_PHASE_REVIEWING))
+    {
+        return Err(AgentRuntimeError::Core(
+            "plan review is no longer current".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn plan_review_respond(payload: Value) -> AgentRuntimeResult<Value> {
@@ -184,6 +279,7 @@ pub(crate) fn plan_review_respond(payload: Value) -> AgentRuntimeResult<Value> {
             .filter(|value| value.is_object())
             .cloned()
             .ok_or_else(|| AgentRuntimeError::Core("no active plan to review".to_string()))?;
+        validate_review_version(&plan, &payload)?;
         let (resolution, continuation, dispatch_todos) = match action.as_str() {
             "approve" | "approved" => {
                 let project_todo = activate_plan_todos(session, &root)?;
@@ -392,4 +488,14 @@ fn resolve_working_dir(state: &NativeRuntimeState, payload: &Value) -> AgentRunt
     Err(AgentRuntimeError::Core(
         "workingDir or sessionId is required".to_string(),
     ))
+}
+
+#[test]
+fn review_rejects_stale_decision() {
+    let mut plan = json!({"activeVersionId":"new","phase":PLAN_PHASE_REVIEWING});
+    let request = json!({"expectedReviewVersion":"new"});
+    assert!(validate_review_version(&plan, &json!({"expectedReviewVersion":"old"})).is_err());
+    assert!(validate_review_version(&plan, &request).is_ok());
+    plan["phase"] = json!("completed");
+    assert!(validate_review_version(&plan, &request).is_err());
 }

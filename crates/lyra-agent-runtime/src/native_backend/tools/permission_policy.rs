@@ -56,7 +56,6 @@ pub(crate) fn policy_record_required(display_name: &str, action: &str, _input: &
             "act" | "vact" | "type" | "press" | "submit" | "navigate" | "reload" | "elevate",
         ) => true,
         ("lyra_ax", "act" | "press") => true,
-        ("software", "invoke_capability") => true,
         ("media", "generate_image" | "generate_speech" | "transcribe_audio" | "generate_video") => {
             true
         }

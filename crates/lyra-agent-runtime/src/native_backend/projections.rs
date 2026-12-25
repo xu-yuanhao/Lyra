@@ -108,6 +108,7 @@ pub(crate) fn session_summary(session: &NativeSession) -> Value {
         "saveLabel": session.save_label,
         "archived": session.archived,
         "workingDir": snapshot.get("workingDir").cloned().unwrap_or(Value::Null),
+        "workingDirIsHome": snapshot.get("workingDirIsHome").and_then(Value::as_bool).unwrap_or(false),
         "inlineImages": records.inline_images,
         "fileAttachments": records.file_attachments,
         "pageCitations": records.page_citations,

@@ -113,7 +113,6 @@ fn search_intent_adjustment(
     let query = raw_query.to_lowercase();
     let path = manifest.path.as_str();
     let operation = manifest.operation.as_str();
-    let title = manifest.title.to_lowercase();
 
     if is_design_quality_intent(&query, normalized_query) {
         if path == "/tools/design/quality" {
@@ -165,12 +164,6 @@ fn search_intent_adjustment(
                 reason: "open-url native-browser intent boost".to_string(),
             };
         }
-        if is_software_open_url_tool(path, &title) {
-            return IntentAdjustment {
-                score: 18.0,
-                reason: "open-url software fallback boost".to_string(),
-            };
-        }
         if is_browser_act_tool(path, operation) || is_page_search_tool(path, operation) {
             return IntentAdjustment {
                 score: -24.0,
@@ -200,7 +193,7 @@ fn search_intent_adjustment(
     if is_web_search_intent(&query, normalized_query)
         || is_public_platform_search_intent(&query, normalized_query)
     {
-        if is_software_browser_search_tool(path) || path == "/tools/web/search" {
+        if path == "/tools/web/search" {
             return IntentAdjustment {
                 score: 30.0,
                 reason: "web-search intent boost".to_string(),
@@ -221,7 +214,7 @@ fn search_intent_adjustment(
                 reason: "page-search intent boost".to_string(),
             };
         }
-        if is_software_browser_search_tool(path) || path == "/tools/web/search" {
+        if path == "/tools/web/search" {
             return IntentAdjustment {
                 score: -18.0,
                 reason: "page-search intent penalty for web search".to_string(),
@@ -515,14 +508,6 @@ fn is_browser_navigate_tool(path: &str, operation: &str) -> bool {
         || (path.starts_with("/tools/browser/") && operation == "navigate")
 }
 
-fn is_software_open_url_tool(path: &str, title: &str) -> bool {
-    let path = path.to_lowercase();
-    path.ends_with(".openurl")
-        || path.ends_with(".open_url")
-        || path.ends_with("/openurl")
-        || title == "open url"
-}
-
 fn is_browser_act_tool(path: &str, operation: &str) -> bool {
     path == "/tools/browser/act" || (path.starts_with("/tools/browser/") && operation == "act")
 }
@@ -531,11 +516,6 @@ fn is_page_search_tool(path: &str, operation: &str) -> bool {
     path == "/tools/browser/read" || (path.starts_with("/tools/browser/") && operation == "read")
 }
 
-fn is_software_browser_search_tool(path: &str) -> bool {
-    let path = path.to_lowercase();
-    path.ends_with("browser-search.search")
-        || path.ends_with("browser-search/browser-search.search")
-}
 
 #[derive(Clone, Debug)]
 struct SearchableField {

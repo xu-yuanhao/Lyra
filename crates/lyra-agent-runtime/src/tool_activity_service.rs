@@ -305,7 +305,7 @@ impl ToolProvider for BuiltInLyraToolProvider {
             capability(
                 "lyra-workbench",
                 "workbench_list_tabs",
-                "List Lyra workbench tabs, including browser, file, image, terminal, and other app tabs.",
+                "List resources available through the connected host.",
                 "read",
                 "hostCapability",
                 json!({
@@ -320,7 +320,7 @@ impl ToolProvider for BuiltInLyraToolProvider {
             capability(
                 "lyra-workbench",
                 "workbench_read_workspace",
-                "Read the currently visible Lyra workspace state.",
+                "Read the current host context.",
                 "read",
                 "hostCapability",
                 json!({
@@ -334,7 +334,7 @@ impl ToolProvider for BuiltInLyraToolProvider {
             capability(
                 "lyra-workbench",
                 "workbench_read_tab",
-                "Read one Lyra workbench tab by id. Use this for non-browser app tabs or tab summaries.",
+                "Read one host resource by id.",
                 "read",
                 "hostCapability",
                 json!({
@@ -350,7 +350,7 @@ impl ToolProvider for BuiltInLyraToolProvider {
             capability(
                 "lyra-workbench",
                 "workbench_capture_visual_evidence",
-                "Capture visible Lyra workspace visual evidence for model vision. Omit args to capture the active browser page when one is showing. Use workspace_window for the Lyra window including BrowserView webpage pixels; use active_tab when a specific browser tab screenshot is needed.",
+                "Request visual evidence from the connected host.",
                 "read",
                 "hostCapability",
                 json!({
@@ -372,7 +372,7 @@ impl ToolProvider for BuiltInLyraToolProvider {
             capability(
                 "lyra-workbench",
                 "workbench_activate_tab",
-                "Activate a Lyra workbench tab by id. This shows an existing workspace tab, including a live browser tab the agent is already operating; it does not create a tab from the composer preview.",
+                "Request that the host activate an existing resource.",
                 "action",
                 "hostCapability",
                 json!({
@@ -387,7 +387,7 @@ impl ToolProvider for BuiltInLyraToolProvider {
             capability(
                 "lyra-workbench",
                 "workbench_close_tab",
-                "Close one Lyra workbench tab by id.",
+                "Close one connected host tab by id.",
                 "action",
                 "hostCapability",
                 json!({
@@ -398,133 +398,6 @@ impl ToolProvider for BuiltInLyraToolProvider {
                     "required": ["tabId"]
                 }),
                 Some("workbench.closeTab"),
-            ),
-            capability(
-                "lyra-workbench",
-                "workbench_reorder_tab",
-                "Reorder a workbench tab to a new strip index.",
-                "action",
-                "hostCapability",
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "tabId": { "type": "string" },
-                        "targetIndex": { "type": "integer", "minimum": 0 }
-                    },
-                    "required": ["tabId", "targetIndex"]
-                }),
-                Some("workbench.reorderTab"),
-            ),
-            capability(
-                "lyra-workbench",
-                "workbench_split_tabs",
-                "Split two workbench tabs into a visible split layout.",
-                "action",
-                "hostCapability",
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "sourceTabId": { "type": "string" },
-                        "targetTabId": { "type": "string" }
-                    },
-                    "required": ["sourceTabId", "targetTabId"]
-                }),
-                Some("workbench.splitTabs"),
-            ),
-            capability(
-                "lyra-workbench",
-                "workbench_detach_split",
-                "Detach one tab from the current split layout.",
-                "action",
-                "hostCapability",
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "tabId": { "type": "string" }
-                    },
-                    "required": ["tabId"]
-                }),
-                Some("workbench.detachSplit"),
-            ),
-            capability(
-                "lyra-workbench",
-                "workbench_list_terminals",
-                "List terminal panes in the dock and workspace.",
-                "read",
-                "hostCapability",
-                json!({
-                    "type": "object",
-                    "properties": {}
-                }),
-                Some("workbench.listTerminals"),
-            ),
-            capability(
-                "lyra-workbench",
-                "workbench_open_terminal",
-                "Open a terminal pane in the dock or workspace, optionally splitting an existing pane.",
-                "action",
-                "hostCapability",
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "placement": { "type": "string", "enum": ["dock", "workspace"], "default": "dock" },
-                        "title": { "type": "string" },
-                        "cwd": { "type": "string" },
-                        "terminalTabId": { "type": "string" },
-                        "paneId": { "type": "string" },
-                        "splitDirection": { "type": "string", "enum": ["horizontal", "vertical"], "default": "horizontal" }
-                    }
-                }),
-                Some("workbench.openTerminal"),
-            ),
-            capability(
-                "lyra-workbench",
-                "workbench_focus_terminal",
-                "Focus a terminal pane by session, pane, or terminal tab id.",
-                "action",
-                "hostCapability",
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "sessionId": { "type": "string" },
-                        "paneId": { "type": "string" },
-                        "terminalTabId": { "type": "string" }
-                    }
-                }),
-                Some("workbench.focusTerminal"),
-            ),
-            capability(
-                "lyra-workbench",
-                "workbench_close_terminal",
-                "Close a terminal pane by session, pane, or terminal tab id.",
-                "action",
-                "hostCapability",
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "sessionId": { "type": "string" },
-                        "paneId": { "type": "string" },
-                        "terminalTabId": { "type": "string" }
-                    }
-                }),
-                Some("workbench.closeTerminal"),
-            ),
-            capability(
-                "lyra-workbench",
-                "workbench_move_terminal",
-                "Move a terminal tab between the dock and workspace.",
-                "action",
-                "hostCapability",
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "terminalTabId": { "type": "string" },
-                        "placement": { "type": "string", "enum": ["dock", "workspace"] },
-                        "targetIndex": { "type": "integer", "minimum": 0 }
-                    },
-                    "required": ["terminalTabId", "placement"]
-                }),
-                Some("workbench.moveTerminal"),
             ),
             capability(
                 "lyra-workbench",
@@ -544,51 +417,6 @@ impl ToolProvider for BuiltInLyraToolProvider {
                     "required": ["tabId"]
                 }),
                 Some("workbench.extractTabText"),
-            ),
-            capability(
-                "lyra-software",
-                "software_list_capabilities",
-                "List installed Lyra software adapters and their lightweight capabilities.",
-                "read",
-                "hostCapability",
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "includeSchemas": { "type": "boolean", "default": false }
-                    }
-                }),
-                Some("software.listCapabilities"),
-            ),
-            capability(
-                "lyra-software",
-                "software_inspect_capability",
-                "Inspect one Lyra software adapter capability including full schema and readable state hints.",
-                "read",
-                "hostCapability",
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "softwareId": { "type": "string" },
-                        "capabilityId": { "type": "string" }
-                    },
-                    "required": ["softwareId"]
-                }),
-                Some("software.inspectCapability"),
-            ),
-            capability(
-                "lyra-software",
-                "software_read_state",
-                "Read lightweight state from installed Lyra software.",
-                "read",
-                "hostCapability",
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "softwareId": { "type": "string" },
-                        "capabilityId": { "type": "string" }
-                    }
-                }),
-                Some("software.readState"),
             ),
             capability(
                 "lyra-browser",
@@ -717,7 +545,7 @@ impl ToolProvider for BuiltInLyraToolProvider {
             capability(
                 "lyra-browser",
                 "lyra_lumen_navigate",
-                "Navigate a Lyra browser page to a URL. Default live navigation stays in the composer preview until the user clicks it; set newTab true to open it in the workspace immediately, or pass tabId to operate an existing workspace browser tab.",
+                "Navigate to a URL using the connected browser. Use tabId for an existing browser target or newTab for a new one.",
                 "hostCapability",
                 "runtimePolicy",
                 lumen_target_schema(json!({
@@ -845,7 +673,7 @@ impl ToolProvider for BuiltInLyraToolProvider {
             capability(
                 "lyra-files",
                 "file_write",
-                "Write a workspace file through Lyra workspace policy.",
+                "Write a workspace file through workspace policy.",
                 "write",
                 "workspaceWritePolicy",
                 json!({
@@ -1470,8 +1298,6 @@ mod tests {
             .collect::<Vec<_>>();
 
         assert!(names.contains(&"file_read"));
-        assert!(names.contains(&"software_list_capabilities"));
-        assert!(!names.contains(&"software_invoke_capability"));
         assert!(names.contains(&"lyra_lumen_map"));
         assert!(names.contains(&"terminal_write"));
     }

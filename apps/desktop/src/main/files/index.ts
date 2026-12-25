@@ -1,1 +1,0 @@
-export { createFilesIpcBridge } from "./service";

@@ -197,7 +197,7 @@ pub(crate) fn protocol_leak_corrective_prompt() -> &'static str {
     "The previous assistant draft leaked Lyra internal tool placeholders or textual tool syntax into visible prose. Do not echo [Tool result ref:], [Tool call:], or similar internal markers. Emit a structured tool_call when a capability is required, otherwise answer with normal assistant text only."
 }
 
-pub(crate) const BROWSER_BLOCKED_CORRECTIVE_PROMPT: &str = "Browser tools are paused because an OS dialog is in front of the page. Do not keep calling browser tools against that page. Complete or dismiss the dialog through computer capabilities, then continue.";
+pub(crate) const BROWSER_BLOCKED_CORRECTIVE_PROMPT: &str = "Browser tools are paused because an OS dialog is in front of the page. Do not keep calling browser tools against that page. Ask the user to handle it. Do not switch to desktop control or shell automatically.";
 
 pub(crate) const TOOL_OUTPUT_ECHO_CORRECTIVE_PROMPT: &str = "The previous assistant draft pasted raw browser tool output into visible chat text. Do not echo map/see/read tool payloads. Summarize the outcome in a few sentences, or emit a structured tool_call if more browser evidence is required.";
 
@@ -256,6 +256,11 @@ pub(crate) fn is_browser_tool_name(name: &str) -> bool {
     .any(|prefix| name.starts_with(prefix))
 }
 
+pub(crate) fn browser_recovery_tool(name: &str) -> bool {
+    matches!(name, "browser_map" | "browser_read" | "browser_wait"
+        | "workbench_read_tab" | "workbench_list_tabs" | "workbench_read_workspace"
+        | "request_user_input" | "ask_user")
+}
 pub(crate) fn is_browser_tool_blocked_output(output: &Value) -> bool {
     if output.get("browserBlocked").and_then(Value::as_bool) == Some(true) {
         return true;
@@ -265,9 +270,6 @@ pub(crate) fn is_browser_tool_blocked_output(output: &Value) -> bool {
         .and_then(Value::as_bool)
         == Some(true)
     {
-        return true;
-    }
-    if output.pointer("/raw/status").and_then(Value::as_str) == Some("blocked") {
         return true;
     }
     output
@@ -413,6 +415,16 @@ mod tests {
         );
     }
 
+    #[test]
+    fn generic_tool_failures_are_not_os_dialogs() {
+        assert!(!is_browser_tool_blocked_output(&json!({"raw":{"status":"blocked","ok":false}})));
+        assert!(browser_recovery_tool("browser_read"));
+        assert!(!browser_recovery_tool("exec_command"));
+        assert!(!browser_recovery_tool("write_file"));
+        assert!(!browser_recovery_tool("computer_act"));
+        assert!(!browser_recovery_tool("ToolSearch"));
+        assert!(!browser_recovery_tool("browser_navigate"));
+    }
     #[test]
     fn detects_browser_blocked_output_from_map_payload() {
         let output = json!({

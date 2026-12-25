@@ -20,8 +20,7 @@ pub const RUNTIME_DATA_SCHEMA_VERSION: u32 = 1;
 pub const DAEMON_CAPABILITIES: &[&str] = &["agent.import.v2", "lsp.upsert", "files.read_home"];
 pub const PRIMARY_HOST_EXISTS_CODE: &str = "RUNTIME_PRIMARY_HOST_EXISTS";
 // Byte cap for one response frame. The desktop runtime client enforces the
-// hard transport limit at 8 MiB (apps/desktop/src/main/runtime-client.ts
-// MAX_RUNTIME_FRAME_BYTES) and destroys the connection above it, so hosts must
+// hard transport limit at 8 MiB and destroys the connection above it, so hosts must
 // keep responses under this softer limit and fail the single request with
 // RUNTIME_RESPONSE_TOO_LARGE instead of poisoning the bridge.
 pub const RUNTIME_MAX_RESPONSE_FRAME_BYTES: usize = 7 * 1024 * 1024;
@@ -163,7 +162,7 @@ mod tests {
         let request = RuntimeHelloV2Request {
             protocol_min_version: PROTOCOL_MIN_VERSION,
             protocol_max_version: PROTOCOL_MAX_VERSION,
-            client_name: "lyra-desktop".to_string(),
+            client_name: "lyra-client".to_string(),
             component_version: "0.1.0".to_string(),
             build_id: "test-build".to_string(),
             host_api_version: HOST_API_VERSION.to_string(),
