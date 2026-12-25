@@ -67,7 +67,6 @@ const languageDisplayName = (locale: string, displayLocale: string, fallback: st
 export const useLanguagePicker = ({
   value,
   builtins,
-  labels,
   desktopApi,
   onChange
 }: LanguagePickerProps) => {

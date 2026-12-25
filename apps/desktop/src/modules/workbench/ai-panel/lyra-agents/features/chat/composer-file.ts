@@ -1,7 +1,7 @@
-import { formatMessage, t } from "@workbench/i18n";
+import { formatMessage } from "@workbench/i18n";
 import { resolveElectronFilePath } from "@workbench/shell/electron-file-path";
 import { isAttachableImageFile } from "./image-drop";
-import { TRANSCRIPT_CITATION_PREVIEW_CHARS, truncateQuotedText } from "./message-citation";
+import { truncateQuotedText } from "./message-citation";
 
 export type AgentFileEntryKind = "file" | "directory";
 

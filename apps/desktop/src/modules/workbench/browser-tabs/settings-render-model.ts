@@ -214,31 +214,6 @@ const createBooleanChoiceControl = ({
   onChange
 });
 
-const createTextControl = ({
-  kind,
-  label,
-  value,
-  placeholder,
-  onChange
-}: SettingsTextControlDescriptor): SettingsTextControlDescriptor => ({
-  kind,
-  label,
-  value,
-  placeholder,
-  onChange
-});
-
-const createToggleGroupControl = ({
-  label,
-  gridClassName,
-  toggles
-}: Omit<SettingsToggleGroupControlDescriptor, "kind">): SettingsToggleGroupControlDescriptor => ({
-  kind: "toggle-group",
-  label,
-  gridClassName,
-  toggles
-});
-
 const createSettingsSection = ({
   id,
   label,

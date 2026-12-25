@@ -94,7 +94,7 @@ export const createContentSegmenter = (
   const { maxGpuLineColumns } = options;
 
   const segmentLine = (layout: LineLayout, viewport: ViewportRange): readonly GpuCell[] => {
-    const { text, lineNumber, x, y, lineHeight, charWidth } = layout;
+    const { text, lineNumber, x, y, charWidth } = layout;
 
     // 行号不在视口内 → 空数组
     if (lineNumber < viewport.startLine || lineNumber > viewport.endLine) {

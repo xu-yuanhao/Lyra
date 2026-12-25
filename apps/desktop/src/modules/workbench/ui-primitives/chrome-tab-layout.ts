@@ -59,10 +59,8 @@ export const chromeTabStripLayoutsEqual = (
 
 export const computeChromeTabStripLayout = ({
   tabCount,
-  titles,
   stripWidth,
   addButtonWidth,
-  titleFont,
   closeLockedTabWidth = null
 }: {
   // Chrome-like: every tab shares one width regardless of its title, so

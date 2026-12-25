@@ -1,5 +1,4 @@
 import type {
-  AppUpdateStatus,
   LyraDesktopApi,
   UiuxPackTrustState
 } from "../../../shared/desktop-bridge";

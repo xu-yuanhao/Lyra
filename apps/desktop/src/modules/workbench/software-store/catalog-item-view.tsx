@@ -1,6 +1,5 @@
 import {
   AppBadge,
-  AppButton,
   AppObjectRow,
   type AppBadgeTone
 } from "@renderer/ui/components";

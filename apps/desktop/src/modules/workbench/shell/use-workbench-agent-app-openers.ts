@@ -47,6 +47,7 @@ type OpenAgentPlanBoardRequest = {
   readonly sessionId: string;
   readonly plan: AgentPlanSnapshot;
   readonly projectTodo?: AgentProjectTodoSnapshot | null;
+  readonly workingDir?: string;
 };
 
 type OpenAgentProjectPlanManagerRequest = {
@@ -167,7 +168,10 @@ export const useWorkbenchAgentAppOpeners = ({
     if (sessionId.length === 0) {
       return;
     }
-    const nextApp = createAgentPlanBoardAppRequest(sessionId, request.plan.title);
+    const nextApp = createAgentPlanBoardAppRequest(sessionId, request.plan.title, {
+      ...(request.workingDir === undefined ? {} : { workingDir: request.workingDir }),
+      planId: request.plan.activePlanId
+    });
     agentPlanBoardModel.ensureInstance(nextApp.appInstanceId, {
       agentSessionId: sessionId,
       title: nextApp.title,

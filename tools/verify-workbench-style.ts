@@ -25,7 +25,8 @@ import {
   scanUiImportBoundaries,
   scanWorkbenchDesignContracts,
   scanWorkbenchShellEntrypointSize,
-  scanWorkbenchUiComposition
+  scanWorkbenchUiComposition,
+  scanWorkspaceAppRestorationContracts
 } from "./ui-guard/ts-guard";
 import { scanUiServiceLocatorBoundaries } from "./ui-guard/service-locator-guard";
 
@@ -43,6 +44,7 @@ export {
   scanWorkbenchDesignContracts,
   scanWorkbenchShellEntrypointSize,
   scanWorkbenchUiComposition,
+  scanWorkspaceAppRestorationContracts,
   validateDeletedStyleEntrypoints,
   validateGlobalPatterns,
   validateIconOnlyHoverRules,
@@ -76,6 +78,7 @@ export const runUiStyleGuard = (): string[] => {
   const violations: string[] = [];
 
   violations.push(...validateDeletedStyleEntrypoints());
+  violations.push(...scanWorkspaceAppRestorationContracts());
 
   const cssPaths = collectCssPaths();
   const cssByPath = new Map(cssPaths.map((cssPath) => [cssPath, fs.readFileSync(cssPath, "utf8")]));

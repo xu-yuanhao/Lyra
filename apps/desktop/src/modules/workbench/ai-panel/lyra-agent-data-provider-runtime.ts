@@ -65,6 +65,7 @@ export type LyraAgentDataProviderCallbacks = {
     readonly sessionId: string;
     readonly plan: AgentPlanSnapshot;
     readonly projectTodo?: AgentProjectTodoSnapshot | null;
+    readonly workingDir?: string;
   }) => Promise<void> | void) | undefined;
   readonly onOpenProjectPlanManager?: ((request: {
     readonly sessionId: string;

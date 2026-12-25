@@ -1,8 +1,6 @@
 import { isRecord } from "./model";
 import type { createFirstPartyAppModule, FirstPartySurfaceProps } from "@lyra/first-party-app-kit";
 
-type ModuleJsonValue = FirstPartySurfaceProps["opaqueState"];
-
 export const agentCommandHandlers: NonNullable<Parameters<typeof createFirstPartyAppModule>[0]["commandHandlers"]> = {
   "lyra.agent.refresh": (host, input) => host.executeCommand(CORE.readSession, input),
   "lyra.agent.new-session": (host, input) => host.executeCommand(CORE.createSession, input),

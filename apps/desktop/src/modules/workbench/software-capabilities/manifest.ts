@@ -61,6 +61,20 @@ export const createBuiltinSoftware = (
           }
         }),
         createAction({
+          id: "browser-search.openUrl",
+          title: "Open URL",
+          description: "Open an http(s) URL in a new Lyra workbench browser tab the user can see. Use this when the user asks to open a website in the workspace; it opens visibly in one step. Do not pair it with browser navigate or workbench list/activate. Returns the new tabId.",
+          risk: "navigate",
+          inputSchema: {
+            type: "object",
+            required: ["url"],
+            properties: {
+              url: { type: "string", description: "Full http(s) URL to open." },
+              title: { type: "string" }
+            }
+          }
+        }),
+        createAction({
           id: "browser-search.readState",
           title: "Read Browser State",
           description: "Read current Lyra browser and search tab state.",

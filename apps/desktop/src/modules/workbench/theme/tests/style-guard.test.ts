@@ -15,9 +15,14 @@ import {
   validateDeletedStyleEntrypoints,
   validateSelectorRules
 } from "../../../../../../../tools/verify-workbench-style";
+import { resolveMaterialThemeVars, resolveThemeVars } from "../service";
 
 const materialStyles = readFileSync(
   resolve(process.cwd(), "src/renderer/styles/material.scss"),
+  "utf8"
+);
+const agentsStyles = readFileSync(
+  resolve(process.cwd(), "src/renderer/styles/agents.scss"),
   "utf8"
 );
 
@@ -148,15 +153,16 @@ describe("workbench UI guard", () => {
   });
 
   test("keeps AI panels above the composer opaque under native material", () => {
-    expect(materialStyles).toMatch(
-      /\.lyra-agents-composer-wrap \.lyra-agents-user-gate-host > \.lyra-agents-decision-panel,[\s\S]*?\.lyra-agents-composer-toprow \.lyra-agents-composer-rail-chip\s*\{[\s\S]*?--lyra-material-solid-surface-strong-bg/
-    );
-    expect(materialStyles).toMatch(
-      /\.lyra-agents-app\s*\{[\s\S]*?--lyra-agents-composer-shell-bg:[\s\S]*?--lyra-material-solid-surface-strong-bg/
-    );
-    expect(materialStyles).toMatch(
-      /\.lyra-agents-composer\s*\{[\s\S]*?--lyra-agents-composer-shell-bg/
-    );
+    // Opaque comes from the theme itself: the surface tokens cards and buttons
+    // paint with are never made translucent, so no stylesheet needs a patch.
+    for (const tone of ["light", "dark"] as const) {
+      const materialVars = resolveMaterialThemeVars(resolveThemeVars(`lyra-${tone}`, false), true, tone);
+      expect(materialVars["--lyra-app-surface-strong-bg"]).toBe("var(--lyra-material-solid-surface-strong-bg)");
+      expect(materialVars["--lyra-app-popover-bg"]).toBe("var(--lyra-material-solid-popover-bg)");
+    }
+    expect(materialStyles).not.toMatch(/lyra-agents-composer-shell-bg/);
+    expect(agentsStyles).toMatch(/--lyra-agents-composer-shell-bg:\s*var\(--lyra-app-surface-strong-bg\)/);
+    expect(agentsStyles).not.toMatch(/--lyra-material-solid-/);
   });
 
   test("keeps deleted workbench CSS entrypoints physically removed", () => {

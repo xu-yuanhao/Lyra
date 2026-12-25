@@ -7,7 +7,7 @@ import {
   type ResolvedIdentityIcon,
   type TerminalIdentityRequest
 } from "../identity";
-import { useTerminalDockModel, useTerminalSessionRestore, type TerminalDockModel } from "../terminal-dock";
+import { useTerminalDockModel, type TerminalDockModel } from "../terminal-dock";
 import type { WorkspaceTabsModel } from "../workspace-tabs/types";
 import { useOpenTerminalAtDirectory } from "./use-open-terminal-at-directory";
 
@@ -18,7 +18,6 @@ export const useWorkbenchTerminalDock = (
 ) => {
   const terminalModel = useTerminalDockModel();
   const onOpenTerminalAtDirectory = useOpenTerminalAtDirectory(tabsModel, terminalModel);
-  useTerminalSessionRestore({ desktopApi, terminalModel });
   const terminalIdentityByTabId = useTerminalIdentityProjection({ desktopApi, terminalModel, aiSessionTabs });
   return { terminalModel, onOpenTerminalAtDirectory, terminalIdentityByTabId };
 };

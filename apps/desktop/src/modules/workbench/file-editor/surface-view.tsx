@@ -185,15 +185,7 @@ export const FileEditorSurfaceView = ({
   diffHostRef,
   preview,
   previewHost,
-  onToggleDiff,
-  onSave,
-  onRetry,
-  onGoToPreviousEditorWorkItem,
-  onGoToNextEditorWorkItem,
-  onAcceptAllEditorWorkItems,
-  onAcceptEditorWorkItem,
-  onRejectEditorWorkItem,
-  onUndoEditorWorkItem
+  onRetry
 }: FileEditorSurfaceViewProps) => {
   const { body } = renderModel;
   const source = body.kind === "empty"

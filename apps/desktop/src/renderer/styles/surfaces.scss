@@ -192,7 +192,7 @@
   min-width: 0;
   display: inline-flex;
   align-items: center;
-  gap: var(--lyra-space-3);
+  gap: var(--lyra-space-4);
 }
 
 .lyra-settings-nav-jump-icon {
@@ -463,7 +463,7 @@
 
 .lyra-account-panel-header > div:first-child {
   display: grid;
-  gap: var(--lyra-space-3);
+  gap: var(--lyra-space-4);
 }
 
 .lyra-account-panel-header span {
@@ -472,7 +472,7 @@
 
 .lyra-account-chart-tabs {
   display: flex;
-  gap: var(--lyra-space-3);
+  gap: var(--lyra-space-4);
 }
 
 .lyra-account-chart-tab-active.lyra-ui-button {
@@ -524,7 +524,7 @@
   grid-template-rows: repeat(7, var(--lyra-icon-size-12));
   grid-auto-columns: var(--lyra-icon-size-12);
   justify-content: space-between;
-  gap: var(--lyra-space-3);
+  gap: var(--lyra-space-4);
 }
 
 .lyra-account-heatmap-cell {
@@ -580,7 +580,7 @@
   height: var(--lyra-unit-112);
   display: flex;
   align-items: flex-end;
-  gap: var(--lyra-space-3);
+  gap: var(--lyra-space-4);
   overflow: hidden;
 }
 
@@ -694,7 +694,7 @@
   min-width: 0;
   margin: 0 auto;
   display: grid;
-  gap: var(--lyra-space-22);
+  gap: var(--lyra-space-24);
   scroll-margin-top: var(--lyra-space-8);
 }
 
@@ -971,15 +971,6 @@
 
 .lyra-settings-select,
 .lyra-settings-ai-select {
-  --lyra-select-trigger-bg: var(--lyra-app-input-bg);
-  --lyra-select-trigger-hover-bg: var(--lyra-app-input-hover-bg);
-  --lyra-select-trigger-open-bg: var(--lyra-app-input-hover-bg);
-  --lyra-select-border: var(--lyra-app-input-border);
-  --lyra-select-hover-border: var(--lyra-app-input-focus-border);
-  --lyra-select-focus-border: var(--lyra-app-input-focus-border);
-  --lyra-select-focus: transparent;
-  --lyra-select-content-bg: var(--lyra-app-popover-bg);
-  --lyra-select-item-hover-bg: var(--lyra-app-row-hover-bg);
   width: 100%;
 }
 
@@ -1370,7 +1361,7 @@
 .lyra-settings-theme-preview,
 .lyra-settings-split-layout-preview {
   width: 100%;
-  height: var(--lyra-space-52);
+  height: var(--lyra-space-48);
   border-radius: var(--lyra-radius-8);
   border: var(--lyra-stroke-thin) solid color-mix(in srgb, var(--lyra-text-primary) 10%, transparent);
   overflow: hidden;
@@ -1400,7 +1391,7 @@
 }
 
 .lyra-settings-theme-preview-content em {
-  height: var(--lyra-space-3);
+  height: var(--lyra-space-4);
   border-radius: var(--lyra-radius-pill);
   background: currentColor;
   opacity: 0.34;
@@ -2635,7 +2626,7 @@
 .lyra-browser-mode-chip {
   align-self: center;
   justify-self: end;
-  padding: var(--lyra-space-5) var(--lyra-space-10);
+  padding: var(--lyra-space-6) var(--lyra-space-10);
   border-radius: var(--lyra-radius-pill);
   border: var(--lyra-stroke-hairline) solid color-mix(in srgb, var(--lyra-app-border) 48%, transparent);
   background: color-mix(in srgb, var(--lyra-app-surface-bg) 84%, var(--lyra-app-panel-bg) 16%);
@@ -2810,7 +2801,7 @@
 .lyra-results-channel-tab {
   border: var(--lyra-stroke-hairline) solid transparent;
   border-radius: var(--lyra-radius-pill);
-  padding: var(--lyra-space-5) var(--lyra-space-12);
+  padding: var(--lyra-space-6) var(--lyra-space-12);
   font-size: var(--lyra-text-size-12);
   color: var(--lyra-text-secondary);
   background: transparent;
@@ -2921,7 +2912,7 @@
   display: inline-block;
   max-width: 100%;
   min-width: 0;
-  padding: var(--lyra-space-3) var(--lyra-space-8);
+  padding: var(--lyra-space-4) var(--lyra-space-8);
   border-radius: var(--lyra-radius-pill);
   border: var(--lyra-stroke-hairline) solid color-mix(in srgb, var(--lyra-app-border) 48%, transparent);
   background: color-mix(in srgb, var(--lyra-app-surface-bg) 90%, var(--lyra-app-panel-bg) 10%);
@@ -3019,7 +3010,7 @@
 .lyra-results-local-index-panel span {
   max-width: 100%;
   min-width: 0;
-  padding: var(--lyra-space-3) var(--lyra-space-8);
+  padding: var(--lyra-space-4) var(--lyra-space-8);
   border: var(--lyra-stroke-hairline) solid color-mix(in srgb, var(--lyra-app-border) 46%, transparent);
   border-radius: var(--lyra-radius-6);
   background: color-mix(in srgb, var(--lyra-app-surface-bg) 84%, var(--lyra-app-panel-bg) 16%);
@@ -3228,8 +3219,8 @@
 }
 
 .lyra-global-dialog-source-icon {
-  width: var(--lyra-space-30);
-  height: var(--lyra-space-30);
+  width: var(--lyra-space-32);
+  height: var(--lyra-space-32);
   border-radius: var(--lyra-radius-8);
   border: var(--lyra-stroke-hairline) solid color-mix(in srgb, var(--lyra-app-border) 48%, transparent);
   display: grid;
@@ -3407,8 +3398,6 @@
 }
 
 .lyra-file-manager-nav {
-  --lyra-app-sidebar-row-hover-bg: var(--lyra-app-row-hover-bg);
-  --lyra-app-sidebar-row-active-bg: var(--lyra-app-row-active-bg);
 }
 
 .lyra-file-manager-nav .lyra-file-manager-nav-group {
@@ -4497,7 +4486,7 @@
 }
 
 .lyra-file-manager-skeleton-disk-kind {
-  width: var(--lyra-space-56);
+  width: var(--lyra-space-48);
   height: var(--lyra-text-line-16);
   border-radius: var(--lyra-radius-pill);
 }
@@ -6158,8 +6147,6 @@
   --lyra-terminal-stage-bg: var(--lyra-app-panel-bg);
   --lyra-terminal-tabstrip-bg: var(--lyra-app-material-sidebar-bg);
   --lyra-terminal-tabstrip-line: color-mix(in srgb, var(--lyra-app-border) 62%, transparent);
-  --lyra-terminal-tabstrip-hover-bg: var(--lyra-app-row-hover-bg);
-  --lyra-terminal-tabstrip-active-bg: var(--lyra-app-row-active-bg);
 }
 
 .lyra-terminal-dock {
@@ -6231,12 +6218,7 @@
 
 .lyra-terminal-tab {
   min-width: 0;
-  height: var(--lyra-tab-control-h);
-  min-height: var(--lyra-tab-control-h);
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) var(--lyra-tab-close-size);
   border: 0;
-  border-radius: var(--lyra-radius-8);
   background: transparent;
   color: var(--lyra-text-secondary);
   position: relative;
@@ -6244,7 +6226,7 @@
 }
 
 .lyra-terminal-tab:hover {
-  background: var(--lyra-terminal-tabstrip-hover-bg);
+  background: var(--lyra-app-row-hover-bg);
 }
 
 .lyra-terminal-tab-drop-target-before::before {
@@ -6260,12 +6242,8 @@
 }
 
 .lyra-terminal-tab-main.lyra-ui-button {
-  min-width: 0;
-  width: 100%;
-  height: 100%;
-  justify-content: flex-start;
   align-items: center;
-  gap: var(--lyra-space-6);
+  gap: var(--lyra-tab-gap);
   padding: 0 var(--lyra-space-8);
   border: 0;
   border-radius: inherit;
@@ -6311,38 +6289,8 @@
   color: var(--lyra-text-muted);
 }
 
-.lyra-terminal-tab-close.lyra-app-icon-button {
-  align-self: center;
-  justify-self: center;
-  width: var(--lyra-tab-close-size);
-  height: var(--lyra-tab-close-size);
-  padding: 0;
-  border: 0;
-  background: transparent;
-  opacity: 0;
-  display: grid;
-  place-items: center;
-  line-height: var(--lyra-text-line-flat);
-  transition: opacity var(--lyra-transition-fast);
-  color: var(--lyra-text-muted);
-}
-
-.lyra-terminal-tab-close svg {
-  display: block;
-}
-
-.lyra-terminal-tab:hover .lyra-terminal-tab-close,
-.lyra-terminal-tab:has(:focus-visible) .lyra-terminal-tab-close {
-  opacity: 1;
-}
-
-.lyra-terminal-tab-close.lyra-app-icon-button:hover:not(:disabled) {
-  color: var(--lyra-status-error);
-  background: transparent;
-}
-
 .lyra-terminal-tab-active {
-  background: var(--lyra-terminal-tabstrip-active-bg);
+  background: var(--lyra-app-row-active-bg);
   color: var(--lyra-text-primary);
   box-shadow: none;
   z-index: 2;
@@ -6515,6 +6463,10 @@
 .lyra-terminal-host .xterm {
   width: 100% !important;
   height: 100% !important;
+  box-sizing: border-box;
+  /* Padding goes on xterm's own element: its fit addon subtracts this box when
+     it counts rows and columns, so no text is pushed out of view. */
+  padding: var(--lyra-shell-panel-pad-y) var(--lyra-shell-panel-pad-x);
 }
 
 .lyra-terminal-host .xterm,
@@ -6841,7 +6793,7 @@
 }
 
 .lyra-settings-ai-provider-group-row:hover {
-  background: color-mix(in srgb, var(--lyra-app-border) 40%, transparent);
+  background: var(--lyra-app-row-hover-bg);
 }
 
 // ponytail: 删掉整行 hover 隐藏——开关常显，只有 .lyra-settings-ai-row-delete（删除按钮）受全局 hover 规则控制

@@ -36,6 +36,7 @@ describe("software capability manifests", () => {
 
     expect(browser?.actions.map((action) => action.id)).toEqual([
       "browser-search.search",
+      "browser-search.openUrl",
       "browser-search.readState",
       "browser-search.readCurrentPage",
       "browser-search.searchInPage",

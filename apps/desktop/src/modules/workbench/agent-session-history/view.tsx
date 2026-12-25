@@ -52,7 +52,6 @@ import {
   fallbackFaviconUrlFromEntry,
   faviconFallbackLabel,
   formatCompactSessionAge,
-  hostnameFromUrl,
   sessionAgeSource,
   sessionDisplayTitle,
   sessionRawTitle

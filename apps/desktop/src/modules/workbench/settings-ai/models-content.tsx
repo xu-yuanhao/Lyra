@@ -1,7 +1,6 @@
-import { ChevronRight, Pencil, Plus, RefreshCw, Save, Trash2 } from "@lyra/icons";
+import { Plus, RefreshCw, Save, Trash2 } from "@lyra/icons";
 import {
   AppButton,
-  AppEmptyState,
   AppIconButton,
   AppInput,
   AppObjectRow,
@@ -32,7 +31,7 @@ type SettingsAiModelsContentProps = {
 
 export const SettingsAiModelsContent = ({ labels, providerSetup, modelList, isAddingModel, isSaving, errorMessage, onToggleProviderSetup }: SettingsAiModelsContentProps) => {
   const { selectedProviderRouteId, providerQuery, providerRoutes, selectedProviderRoute, providerBaseUrl, setProviderBaseUrl, providerApiKey, setProviderApiKey, selectedRouteNeedsUrl, selectedRouteAllowsAuth, providerRouteMatches, searchProviders, selectProviderRoute, submitProvider, submitCustomModel, isAddingCustomModel, toggleCustomModelForm, customModelId, setCustomModelId, canSubmitCustomModel, discoveredModelEntries, shouldShowDisableAllDiscoveredModels, allDiscoveredModelsDisabled, toggleDiscoveredModel, toggleAllDiscoveredModels, syncConnectedProvider, isDiscoveringModels, discoveryReturnedEmpty, discover, subscriptionLogin } = providerSetup;
-  const { findModelForRoute, query, setQuery, setShowAllModels, setDrilledProviderKey, setDrilledModelId, hasConfiguredModels, visibleModels, canShowAllModels, filteredProviderGroups, drilledProviderGroup, drilledModel, visibleDrilledModels, canShowAllDrilledModels, modelProviderBaseUrl, modelRowDetails, setModelEnabled, setProviderGroupEnabled, updateCapabilities, confirmDeleteModel, confirmDeleteProviderGroup } = modelList;
+  const { findModelForRoute, query, setQuery, setShowAllModels, setDrilledProviderKey, setDrilledModelId, hasConfiguredModels, filteredProviderGroups, drilledProviderGroup, drilledModel, visibleDrilledModels, canShowAllDrilledModels, modelProviderBaseUrl, modelRowDetails, setModelEnabled, setProviderGroupEnabled, updateCapabilities, confirmDeleteModel, confirmDeleteProviderGroup } = modelList;
 
   const isProviderSearchMode = isAddingModel || !hasConfiguredModels;
   const activeSearchValue = isProviderSearchMode ? providerQuery : query;
@@ -264,7 +263,6 @@ export const SettingsAiModelsContent = ({ labels, providerSetup, modelList, isAd
             <div className="lyra-software-store-item-list lyra-settings-ai-model-list-surface lyra-settings-ai-model-list-rows">
               {hasConfiguredModels ? filteredProviderGroups.map((group) => {
                 const allEnabled = group.entries.length > 0 && group.entries.every((entry) => entry.enabled);
-                const someEnabled = group.entries.some((entry) => entry.enabled);
                 const firstEntry = group.entries[0] ?? null;
                 const baseUrl = firstEntry === null ? null : modelProviderBaseUrl(firstEntry);
 

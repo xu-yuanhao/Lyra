@@ -22,7 +22,6 @@ import {
   createAppTab,
   createPageTab,
   createPageTabWithId,
-  createResultsTab,
   createSearchTab,
   createSettingsTab,
   createTerminalTab,

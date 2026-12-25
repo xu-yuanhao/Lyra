@@ -2,7 +2,7 @@
 // 不需要真实 GPU — mock GPUDevice 只需 createTexture + queue.copyExternalImageToTexture。
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { createTextureAtlas, type AtlasEntry } from "../texture-atlas";
+import { createTextureAtlas } from "../texture-atlas";
 import type { RasterizedGlyph } from "../glyph-rasterizer";
 import type { GpuContextState } from "../gpu-context";
 

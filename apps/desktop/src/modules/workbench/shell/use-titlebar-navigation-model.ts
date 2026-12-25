@@ -7,7 +7,6 @@ import { resolveWebSearchTarget } from "../browser-search/service";
 import { AGENT_PROJECT_TREE_APP_ID } from "../agent-project-tree/service";
 import { isProjectTreeFindQuery, resolveWorkbenchNavigationInput } from "./navigation-input";
 import { reportWorkbenchError } from "@renderer/ui/components";
-import { t } from "@workbench/i18n";
 import {
   parseOpenSearchSuggestionPayload,
   useTitlebarSuggestions,

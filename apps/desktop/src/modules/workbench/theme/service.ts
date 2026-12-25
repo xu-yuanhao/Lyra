@@ -10,12 +10,16 @@ import type {
 const FALLBACK_THEME: WorkbenchResolvedThemeId = "lyra-light";
 const SYSTEM_DARK_QUERY = "(prefers-color-scheme: dark)";
 const LEGACY_THEME_PATTERN = /^(?:nova|terra|ocean|eclipse)-(light|dark|system)$/;
+// Material translucency belongs to the large grounds a window shows through
+// (shell, sidebar, panel) and to the row tints layered on them. Cards, buttons
+// and popovers are solid objects: an opaque value keeps them from showing the
+// desktop through their surface.
 const DARK_MATERIAL_SURFACE_OPACITY = {
   "--lyra-app-bg": 24,
   "--lyra-app-sidebar-bg": 32,
   "--lyra-app-panel-bg": 30,
-  "--lyra-app-surface-bg": 40,
-  "--lyra-app-surface-strong-bg": 52,
+  "--lyra-app-surface-bg": 100,
+  "--lyra-app-surface-strong-bg": 100,
   "--lyra-app-muted-bg": 34,
   "--lyra-app-row-hover-bg": 34,
   "--lyra-app-row-active-bg": 48,
@@ -33,8 +37,8 @@ const LIGHT_MATERIAL_SURFACE_OPACITY = {
   "--lyra-app-bg": 0,
   "--lyra-app-sidebar-bg": 10,
   "--lyra-app-panel-bg": 0,
-  "--lyra-app-surface-bg": 18,
-  "--lyra-app-surface-strong-bg": 26,
+  "--lyra-app-surface-bg": 100,
+  "--lyra-app-surface-strong-bg": 100,
   "--lyra-app-muted-bg": 12,
   "--lyra-app-row-hover-bg": 16,
   "--lyra-app-row-active-bg": 26,

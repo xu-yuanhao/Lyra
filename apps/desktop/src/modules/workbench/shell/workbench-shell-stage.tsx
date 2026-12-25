@@ -44,7 +44,6 @@ export const WorkbenchShellStage = ({
   activeFileManagerState,
   activePageRuntimeState,
   activeTab,
-  activeTabPageKind,
   agentHistoryLocateRequest,
   agentHistoryRefreshRequestKey,
   agentHistoryBrowserPreviewTabId,
@@ -206,8 +205,7 @@ export const WorkbenchShellStage = ({
   const {
     onOpenNotificationCenter,
     onOpenNotificationPreview,
-    onOpenNotificationSource,
-    onRequestClearNotifications
+    onOpenNotificationSource
   } = notificationNavigation;
 
   useWorkbenchSystemNotificationActivation({

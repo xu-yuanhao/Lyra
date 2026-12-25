@@ -45,8 +45,7 @@ export const readBrowserPageHostRects = (root: ParentNode = document): Rect[] =>
 
 export const readContextMenuPaneBoundary = (
   anchorX: number,
-  anchorY: number,
-  root: ParentNode = document
+  anchorY: number
 ): Rect => {
   const viewport: Rect = {
     left: 0,

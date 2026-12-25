@@ -78,7 +78,6 @@ export const BrowserResultSurface = ({
   searchEngines,
   onInputChange,
   onSubmit,
-  onSourceFilterChange,
   onSelectSearchEngine,
   onOpenUrl,
   onSharedAnimationDone

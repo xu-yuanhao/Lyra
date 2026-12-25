@@ -525,7 +525,7 @@
   --lyra-app-content-padding-block-start: var(--lyra-page-pad-block-start);
   --lyra-app-content-padding-block-end: var(--lyra-page-pad-block-end);
   --lyra-app-content-padding-inline: var(--lyra-page-pad-inline);
-  --lyra-app-content-gap: var(--lyra-space-22);
+  --lyra-app-content-gap: var(--lyra-space-24);
   /* Edge-gap basis, not a fixed pixel column: a fixed cap left the sides
      emptier and emptier as the window gains CSS pixels at small OS scale
      factors. The --lyra-app-content-max-width floor keeps the reading
@@ -930,8 +930,6 @@ button.lyra-app-object-row {
 }
 
 .lyra-app-sidebar-nav {
-  --lyra-app-sidebar-row-hover-bg: var(--lyra-app-row-hover-bg);
-  --lyra-app-sidebar-row-active-bg: var(--lyra-app-row-active-bg);
   position: relative;
   min-width: 0;
   min-height: 0;
@@ -1017,13 +1015,13 @@ button.lyra-app-object-row {
 
 .lyra-app-sidebar-nav-item.lyra-app-object-row:hover:not(:disabled) {
   color: var(--lyra-text-primary);
-  background: var(--lyra-app-sidebar-row-hover-bg);
+  background: var(--lyra-app-row-hover-bg);
 }
 
 .lyra-app-sidebar-nav-item.lyra-app-object-row[data-active="true"] {
   color: var(--lyra-text-primary);
   font-weight: 500;
-  background: var(--lyra-app-sidebar-row-active-bg);
+  background: var(--lyra-app-row-active-bg);
 }
 
 .lyra-app-sidebar-nav-item.lyra-app-object-row .lyra-app-object-row-icon {
@@ -1327,10 +1325,17 @@ button.lyra-app-object-row {
   height: var(--lyra-tab-control-h);
   min-height: var(--lyra-tab-control-h);
   display: grid;
-  grid-template-columns: minmax(0, 1fr) var(--lyra-tab-close-size);
+  /* The close button takes a cell only while it can be used, so a resting tab
+     keeps equal space on both sides of its label. */
+  grid-template-columns: minmax(0, 1fr);
   align-items: center;
   column-gap: var(--lyra-space-2);
   border-radius: var(--lyra-radius-8);
+}
+
+.lyra-tab-item:hover,
+.lyra-tab-item:has(:focus-visible) {
+  grid-template-columns: minmax(0, 1fr) var(--lyra-tab-close-size);
 }
 
 .lyra-tab-main.lyra-ui-button {
@@ -1365,12 +1370,42 @@ button.lyra-app-object-row {
 }
 
 .lyra-tab-close.lyra-app-icon-button {
-  width: var(--lyra-tab-close-size);
-  height: var(--lyra-tab-close-size);
-  align-self: center;
-  justify-self: center;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: var(--lyra-radius-6);
+  background: transparent;
+  color: var(--lyra-text-muted);
+  opacity: 0;
+  pointer-events: none;
   display: grid;
   place-items: center;
+  line-height: var(--lyra-text-line-flat);
+  position: relative;
+  z-index: 2;
+  transition: opacity var(--lyra-transition-fast);
+}
+
+.lyra-tab-close.lyra-app-icon-button:hover:not(:disabled) {
+  background: transparent;
+  color: var(--lyra-status-error);
+}
+
+.lyra-tab-close.lyra-app-icon-button:active:not(:disabled) {
+  background: transparent;
+  transform: none;
+}
+
+.lyra-tab-close.lyra-app-icon-button svg {
+  display: block;
+}
+
+/* A tab offers its close button only while it is hovered or focused. */
+.lyra-tab-item:hover > .lyra-tab-close,
+.lyra-tab-item:has(:focus-visible) > .lyra-tab-close {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .lyra-app-sidebar-status {
@@ -1633,7 +1668,7 @@ button.lyra-app-object-row {
 .lyra-app-toast-copy {
   min-width: 0;
   display: grid;
-  gap: var(--lyra-space-3);
+  gap: var(--lyra-space-4);
 }
 
 .lyra-ui-toast-title {

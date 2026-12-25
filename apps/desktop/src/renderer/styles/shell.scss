@@ -74,7 +74,7 @@
   border-color: color-mix(in srgb, var(--lyra-app-border) 48%, var(--lyra-text-secondary) 28%);
   box-shadow:
     inset 0 var(--lyra-space-1) 0 color-mix(in srgb, var(--lyra-app-surface-bg) 32%, transparent),
-    0 var(--lyra-unit-7) var(--lyra-space-22) color-mix(in srgb, var(--lyra-app-bg) 12%, transparent);
+    0 var(--lyra-unit-7) var(--lyra-space-24) color-mix(in srgb, var(--lyra-app-bg) 12%, transparent);
 }
 
 .lyra-list-surface-pill {
@@ -248,7 +248,7 @@
   overflow: hidden auto;
   scrollbar-width: thin;
   scrollbar-color: var(--lyra-scrollbar-thumb-idle) transparent;
-  padding: var(--lyra-space-6) 0 var(--lyra-space-3);
+  padding: var(--lyra-space-6) 0 var(--lyra-space-4);
   list-style: none;
   margin: 0;
   text-align: left;
@@ -370,7 +370,7 @@
 }
 
 .lyra-find-truncated {
-  padding: var(--lyra-space-3) var(--lyra-space-12) var(--lyra-space-6);
+  padding: var(--lyra-space-4) var(--lyra-space-12) var(--lyra-space-6);
 }
 
 .lyra-titlebar-navigation-icon {
@@ -547,7 +547,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: var(--lyra-space-5);
+  gap: var(--lyra-space-6);
   padding: 0 var(--lyra-space-4);
   cursor: pointer;
   opacity: var(--lyra-opacity-icon-dim);
@@ -843,7 +843,7 @@
   100% {
     opacity: 0.56;
     box-shadow:
-      inset 0 0 var(--lyra-space-56) var(--lyra-space-20) var(--lyra-agent-browser-glow-soft),
+      inset 0 0 var(--lyra-space-48) var(--lyra-space-20) var(--lyra-agent-browser-glow-soft),
       inset 0 0 var(--lyra-space-32) var(--lyra-space-12) var(--lyra-agent-browser-glow-strong);
   }
 
@@ -1086,7 +1086,7 @@ webview.lyra-pointer-events-disabled {
 .lyra-resizer-vertical::after {
   top: 0;
   bottom: 0;
-  left: calc(var(--lyra-space-3) * -1);
+  left: calc(var(--lyra-space-4) * -1);
   width: var(--lyra-space-6);
   cursor: col-resize;
   background:
@@ -1123,8 +1123,8 @@ webview.lyra-pointer-events-disabled {
     linear-gradient(
       180deg,
       transparent 0,
-      transparent var(--lyra-space-5),
-      var(--lyra-resizer-line) var(--lyra-space-5),
+      transparent var(--lyra-space-6),
+      var(--lyra-resizer-line) var(--lyra-space-6),
       var(--lyra-resizer-line) 100%,
       transparent 100%
     );
@@ -1208,7 +1208,7 @@ webview.lyra-pointer-events-disabled {
     cursor: row-resize;
     left: 0;
     right: 0;
-    top: calc(var(--lyra-space-3) * -1);
+    top: calc(var(--lyra-space-4) * -1);
     bottom: auto;
     width: auto;
     height: var(--lyra-space-6);
@@ -1544,7 +1544,6 @@ webview.lyra-pointer-events-disabled {
     color-mix(in srgb, var(--lyra-app-border-strong) 58%, transparent);
   --lyra-tabstrip-active-bg: var(--lyra-app-row-active-bg);
   --lyra-tabstrip-hover-bg: var(--lyra-app-row-hover-bg);
-  --lyra-tab-shape-active-fill: var(--lyra-tabstrip-active-bg);
   --lyra-tab-content-margin: var(--lyra-unit-9);
   --lyra-browser-tab-control-h: var(--lyra-tab-control-h);
   --lyra-browser-tab-active-control-h: var(--lyra-tab-control-h);
@@ -1641,7 +1640,7 @@ webview.lyra-pointer-events-disabled {
   box-sizing: border-box;
   align-self: center;
   justify-self: center;
-  margin-bottom: var(--lyra-space-3);
+  margin-bottom: var(--lyra-space-4);
   width: var(--lyra-size-icon-button-w);
   height: var(--lyra-size-icon-button-h);
   border: 0;
@@ -1720,7 +1719,7 @@ webview.lyra-pointer-events-disabled {
   display: flex;
   align-items: stretch;
   grid-column: 4;
-  padding-left: var(--lyra-space-3);
+  padding-left: var(--lyra-space-4);
   overflow: hidden;
   -ms-overflow-style: none;
   scrollbar-width: none;
@@ -1824,7 +1823,7 @@ webview.lyra-pointer-events-disabled {
 }
 
 .lyra-browser-tabs-navigation .lyra-titlebar-navigation-shell:hover {
-  background: color-mix(in srgb, var(--lyra-app-row-hover-bg) 80%, transparent);
+  background: var(--lyra-app-row-hover-bg);
   border-color: transparent;
   box-shadow: none;
 }
@@ -1848,7 +1847,6 @@ webview.lyra-pointer-events-disabled {
 }
 
 .lyra-browser-tab-item {
-  box-sizing: border-box;
   flex: 1 1 9.75rem;
   width: auto;
   min-width: 3.75rem;
@@ -1858,10 +1856,7 @@ webview.lyra-pointer-events-disabled {
   margin-bottom: 0;
   margin-left: 0;
   padding-inline: var(--lyra-space-2);
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) var(--lyra-tab-close-size);
   border: 0;
-  border-radius: var(--lyra-radius-8);
   background: transparent;
   position: relative;
   z-index: 2;
@@ -1879,7 +1874,7 @@ webview.lyra-pointer-events-disabled {
 .lyra-tab-strip .lyra-tab-item-active,
 .lyra-tab-strip .lyra-browser-tab-item-active,
 .lyra-tab-strip .lyra-browser-tab-item-split-group-active {
-  background: var(--lyra-tab-shape-active-fill);
+  background: var(--lyra-tabstrip-active-bg);
   z-index: 5;
 }
 
@@ -2018,86 +2013,6 @@ webview.lyra-pointer-events-disabled {
   color: var(--lyra-text-muted);
 }
 
-.lyra-browser-tab-close {
-  border: 0;
-  background: transparent;
-  color: var(--lyra-text-muted);
-  opacity: 0;
-  pointer-events: none;
-  width: 100%;
-  height: 100%;
-  padding: 0;
-  display: grid;
-  place-items: center;
-  line-height: var(--lyra-text-line-flat);
-  position: relative;
-  z-index: 2;
-  transition: opacity var(--lyra-motion-fast);
-}
-
-.lyra-browser-tab-item:hover .lyra-browser-tab-close,
-.lyra-browser-tab-item:has(:focus-visible) .lyra-browser-tab-close {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.lyra-browser-tab-close:hover,
-.lyra-browser-tab-close.lyra-app-icon-button:hover:not(:disabled) {
-  background: transparent;
-  color: var(--lyra-status-error);
-}
-
-.lyra-browser-tab-close.lyra-app-icon-button:active:not(:disabled) {
-  transform: none;
-}
-
-/* Chrome-like narrow tab: hide the title and reuse the icon slot for close.
-   Only the active tab swaps the icon to the close affordance on hover;
-   inactive tabs keep the icon so a click selects instead of closing. */
-.lyra-browser-tab-item-narrow {
-  grid-template-columns: minmax(0, 1fr);
-  justify-items: center;
-  padding-inline: 0;
-}
-
-.lyra-browser-tab-item-narrow .lyra-browser-tab-main {
-  justify-content: center;
-  padding: 0 var(--lyra-space-4);
-}
-
-.lyra-browser-tab-item-narrow .lyra-browser-tab-title {
-  display: none;
-}
-
-.lyra-browser-tab-item-narrow .lyra-browser-tab-icon {
-  transition: opacity var(--lyra-motion-fast);
-}
-
-.lyra-browser-tab-item-narrow .lyra-browser-tab-close {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: var(--lyra-space-20);
-  height: var(--lyra-space-20);
-  transform: translate(-50%, -50%);
-}
-
-.lyra-browser-tab-item-narrow .lyra-browser-tab-close.lyra-app-icon-button:active:not(:disabled) {
-  transform: translate(-50%, -50%);
-}
-
-.lyra-browser-tab-item-narrow:not(.lyra-tab-item-active):hover .lyra-browser-tab-close,
-.lyra-browser-tab-item-narrow:not(.lyra-tab-item-active):has(:focus-visible) .lyra-browser-tab-close {
-  opacity: 0;
-  pointer-events: none;
-}
-
-.lyra-browser-tab-item-narrow.lyra-tab-item-active:hover .lyra-browser-tab-icon,
-.lyra-browser-tab-item-narrow.lyra-tab-item-active:has(:focus-visible) .lyra-browser-tab-icon,
-.lyra-browser-tab-item-narrow.lyra-tab-item-active:has(.lyra-browser-tab-close:hover) .lyra-browser-tab-icon {
-  opacity: 0;
-}
-
 .lyra-browser-tab-item.lyra-ui-button-ghost:hover:not(:disabled):not(.lyra-tab-item-active):not(.lyra-browser-tab-item-split-group-active) {
   background: transparent;
 }
@@ -2184,7 +2099,7 @@ webview.lyra-pointer-events-disabled {
   width: var(--lyra-size-browser-nav-slot);
   min-width: var(--lyra-size-browser-nav-slot);
   height: var(--lyra-browser-tab-control-h);
-  margin-top: var(--lyra-space-3);
+  margin-top: var(--lyra-space-4);
   padding: 0;
   border: 0;
   border-radius: var(--lyra-radius-pill);

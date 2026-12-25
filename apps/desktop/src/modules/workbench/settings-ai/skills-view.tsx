@@ -152,7 +152,7 @@ const SettingsAiSkillsContent = ({ labels, query, setQuery, actions, search, err
   const skillDropDepthRef = useRef(0);
   const { pendingSkillIds, installSkillValue, installDroppedSkill, toggleInstalledSkill, uninstallInstalledSkill, installStoreSkill } = actions;
 
-  const { loadMoreRef, store, filteredSkills, visibleStoreSkills, hasVisibleSkills, hasMoreLocalStoreSkills, hasMoreRemoteStoreSkills, isSearchingSkills, isLoadingMoreSkills } = search;
+  const { loadMoreRef, store, filteredSkills, visibleStoreSkills, hasVisibleSkills, isSearchingSkills, isLoadingMoreSkills } = search;
 
   const installSkillInput = (): void => {
     void installSkillValue(query);

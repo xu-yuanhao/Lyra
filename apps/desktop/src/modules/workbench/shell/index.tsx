@@ -1,7 +1,6 @@
 import {
   useCallback,
   useRef,
-  useState,
   type CSSProperties,
   type DragEvent as ReactDragEvent
 } from "react";
@@ -496,7 +495,8 @@ resolvedThemeId,
     fileEditorModel,
     imageViewerModel,
     agentProjectTreeModel,
-    agentSubagentModel
+    agentSubagentModel,
+    agentPlanBoardModel
   });
 
   const rootClassName = cx(

@@ -36,7 +36,6 @@ import { useEditorChromeVisible } from "../file-preview/use-region-active";
 import { OfficeViewerSurface } from "../office-viewer/surface";
 import { SqliteViewerSurface } from "../sqlite-viewer/surface";
 import { officeTitleFromPath } from "../../../shared/office-documents";
-import type { LyraDesktopApi } from "../../../shared/desktop-bridge";
 import { useWorkbenchTitlebarContribution } from "../shell/titlebar-context";
 import { useProjectTreeDirectories } from "./use-project-tree-directories";
 import { useProjectTreeFileActions } from "./use-project-tree-file-actions";

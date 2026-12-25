@@ -433,27 +433,6 @@ const mergeActivityGroups = (left: ToolGroup, right: ToolGroup): ToolGroup => {
   };
 };
 
-const blocksToMediaTokens = (blocks: readonly MessageBlock[]): MediaToken[] => {
-  const tokens: MediaToken[] = [];
-  for (const block of blocks) {
-    if (block.type === "text") {
-      tokens.push({
-        type: "text",
-        id: block.id,
-        text: block.body,
-        ...(block.sourceBlockId === undefined ? {} : { sourceBlockId: block.sourceBlockId })
-      });
-    } else if (block.type === "image") {
-      tokens.push({
-        type: "image",
-        id: block.id,
-        image: mediaImageFromAttachment(block.image)
-      });
-    }
-  }
-  return tokens;
-};
-
 const messageBlockEqual = (left: MessageBlock, right: MessageBlock): boolean => {
   if (left === right) return true;
   if (left.type !== right.type || left.id !== right.id) return false;

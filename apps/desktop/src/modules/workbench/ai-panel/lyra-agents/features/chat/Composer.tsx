@@ -488,11 +488,6 @@ export function Composer({
                 title={t("lyra-agents-composer.attach")}
                 active={attachmentMenuOpen}
                 disabled={disabledReason !== undefined || attachmentBusy}
-                onClick={() => {
-                  if (!attachmentMenuOpen) {
-                    setAttachmentMenuOpen(true);
-                  }
-                }}
               >
                 <Plus size={TOOLBAR_ICON_SIZE} strokeWidth={TOOLBAR_ICON_STROKE_WIDTH} />
               </AppIconButton>

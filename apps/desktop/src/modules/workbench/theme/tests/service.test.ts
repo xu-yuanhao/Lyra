@@ -190,7 +190,11 @@ describe("workbench theme service", () => {
     expect(materialVars["--lyra-app-panel-bg"]).toBe(
       "color-mix(in srgb, var(--lyra-material-solid-panel-bg) 0%, transparent)"
     );
-    expect(materialVars["--lyra-app-surface-bg"]).toContain("18%");
+    // Cards, buttons and popovers are solid objects; only grounds show the desktop.
+    expect(materialVars["--lyra-app-surface-bg"]).toBe("var(--lyra-material-solid-surface-bg)");
+    expect(materialVars["--lyra-app-surface-strong-bg"]).toBe(
+      "var(--lyra-material-solid-surface-strong-bg)"
+    );
     expect(materialVars["--lyra-app-input-bg"]).toBe(
       "var(--lyra-material-solid-input-bg)"
     );
@@ -209,7 +213,10 @@ describe("workbench theme service", () => {
     );
 
     expect(darkVars["--lyra-app-panel-bg"]).toContain("30%");
-    expect(darkVars["--lyra-app-surface-bg"]).toContain("40%");
+    expect(darkVars["--lyra-app-surface-bg"]).toBe("var(--lyra-material-solid-surface-bg)");
+    expect(darkVars["--lyra-app-surface-strong-bg"]).toBe(
+      "var(--lyra-material-solid-surface-strong-bg)"
+    );
   });
 
   test("leaves the solid theme untouched when material is disabled", () => {

@@ -208,11 +208,7 @@ const selectorRules: readonly SelectorRule[] = [
     // Current design: borderless neutral tab. The Chrome-style curved tab shape
     // (chrome-tab-background geometry) was removed in c5355aa5; do not restore it.
     selector: ".lyra-browser-tab-item",
-    required: [
-      /border:\s*0\s*;/,
-      /border-radius:\s*var\(--lyra-radius-8\)\s*;/,
-      /background:\s*transparent\s*;/
-    ],
+    required: [/border:\s*0\s*;/, /background:\s*transparent\s*;/],
     forbidden: [/lyra-chrome-tab-background/]
   },
   {
@@ -224,12 +220,44 @@ const selectorRules: readonly SelectorRule[] = [
   },
   {
     selector: ".lyra-tab-strip .lyra-tab-item-active",
-    required: [/background:\s*var\(--lyra-tab-shape-active-fill\)\s*;/]
+    required: [/background:\s*var\(--lyra-tabstrip-active-bg\)\s*;/]
   },
   {
     // Every tab model carries both hooks; the active fill must cover both.
     selector: ".lyra-tab-strip .lyra-browser-tab-item-active",
-    required: [/background:\s*var\(--lyra-tab-shape-active-fill\)\s*;/]
+    required: [/background:\s*var\(--lyra-tabstrip-active-bg\)\s*;/]
+  },
+  // Tab layout is declared once on the shared tab item. A per-surface copy
+  // silently drops whatever the shared rule adds next (the close cell gap was
+  // lost that way, which made terminal labels sit left of centre).
+  {
+    selector: ".lyra-tab-item",
+    required: [/grid-template-columns:\s*minmax\(0,\s*1fr\)\s*;/]
+  },
+  {
+    selector: ".lyra-tab-item:hover",
+    required: [/grid-template-columns:\s*minmax\(0,\s*1fr\)\s*var\(--lyra-tab-close-size\)\s*;/]
+  },
+  {
+    selector: ".lyra-browser-tab-item",
+    required: [],
+    forbidden: [/grid-template-columns/]
+  },
+  {
+    selector: ".lyra-agents-session-tab-item",
+    required: [],
+    forbidden: [/grid-template-columns/]
+  },
+  {
+    selector: ".lyra-terminal-tab",
+    required: [],
+    forbidden: [/grid-template-columns/]
+  },
+  // xterm's own box carries the padding so its fit addon subtracts it from the
+  // row and column count; text must never start flush against the pane edge.
+  {
+    selector: ".lyra-terminal-host .xterm",
+    required: [/box-sizing:\s*border-box\s*;/, /padding:\s*var\(--lyra-shell-panel-pad-y\)\s+var\(--lyra-shell-panel-pad-x\)\s*;/]
   },
   {
     selector: ".lyra-browser-tab-item:hover .lyra-browser-tab-title",
@@ -250,8 +278,8 @@ const iconOnlyHoverRules: readonly IconOnlyHoverRule[] = [
   { selector: ".lyra-app-window-button:hover:not(:disabled)" },
   { selector: ".lyra-app-window-button[data-window-action=\"close\"]:hover:not(:disabled)" },
   { selector: ".lyra-browser-nav-button:hover" },
-  { selector: ".lyra-browser-tab-close:hover" },
   { selector: ".lyra-browser-tab-add:hover" },
+  { selector: ".lyra-tab-close.lyra-app-icon-button:hover:not(:disabled)" },
   { selector: ".lyra-ai-panel-shell-icon-button:hover", optional: true }
 ];
 

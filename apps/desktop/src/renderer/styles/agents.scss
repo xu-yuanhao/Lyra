@@ -56,6 +56,8 @@
   /* Panel ground, not the lifted card. Mixing surface-bg in paints the whole column a different slab from the workspace. */
   --lyra-agents-content-bg: var(--lyra-app-panel-bg);
   --lyra-agents-composer-shell-bg: var(--lyra-app-surface-strong-bg);
+  --lyra-agents-composer-shell-hover-bg: color-mix(in srgb, var(--lyra-app-row-hover-bg) 100%, var(--lyra-agents-composer-shell-bg));
+  --lyra-agents-primary-button-hover-bg: color-mix(in srgb, var(--lyra-app-primary-button) 88%, var(--lyra-app-input-focus-bg));
   --lyra-agents-image-slot-max: var(--lyra-unit-280);
   --lyra-agents-image-natural-max: 32rem;
   --lyra-agents-image-natural-height: 36vh;
@@ -206,10 +208,7 @@
 
 .lyra-agents-session-tabs-header {
   --lyra-agents-session-tabstrip-bg: var(--lyra-app-material-toolbar-bg);
-  --lyra-agents-session-tab-hover-bg: var(--lyra-app-row-hover-bg);
-  --lyra-agents-session-tab-active-bg: var(--lyra-app-row-active-bg);
-  --lyra-tabstrip-active-bg: var(--lyra-agents-session-tab-active-bg);
-  --lyra-tab-shape-active-fill: var(--lyra-tabstrip-active-bg);
+  --lyra-tabstrip-active-bg: var(--lyra-app-row-active-bg);
   --lyra-agents-session-header-h: var(--lyra-control-h-34);
   --lyra-agents-session-tab-h: var(--lyra-tab-control-h);
   --lyra-agents-session-tab-y:
@@ -321,7 +320,6 @@
 }
 
 .lyra-agents-session-tab-item {
-  box-sizing: border-box;
   flex: 1 1 9.75rem;
   width: auto;
   min-width: 3.75rem;
@@ -331,9 +329,6 @@
   margin-bottom: 0;
   margin-left: 0;
   padding: var(--lyra-space-2);
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) var(--lyra-tab-close-size);
-  gap: var(--lyra-space-2);
   border: 0;
   border-radius: var(--lyra-agents-session-tab-radius);
   background: transparent;
@@ -347,7 +342,7 @@
 }
 
 .lyra-agents-session-tab-item:hover {
-  background: var(--lyra-agents-session-tab-hover-bg);
+  background: var(--lyra-app-row-hover-bg);
 }
 
 .lyra-agents-session-tab-item:focus-within {
@@ -361,12 +356,12 @@
 }
 
 .lyra-agents-session-tab-item-active {
-  background: var(--lyra-agents-session-tab-active-bg);
+  background: var(--lyra-app-row-active-bg);
   z-index: 5;
 }
 
 .lyra-agents-session-tab-item-active:hover {
-  background: var(--lyra-agents-session-tab-active-bg);
+  background: var(--lyra-app-row-active-bg);
 }
 
 .lyra-tab-strip .lyra-agents-session-tab-item.lyra-agents-session-tab-item-dragging {
@@ -459,86 +454,6 @@
 .lyra-agents-session-tab-item:hover .lyra-agents-session-tab-main,
 .lyra-agents-session-tab-item:focus-within .lyra-agents-session-tab-main {
   color: var(--lyra-text-primary);
-}
-
-.lyra-agents-session-tabs-header .lyra-agents-session-tab-close {
-  width: var(--lyra-tab-close-size);
-  height: var(--lyra-tab-close-size);
-  align-self: center;
-  justify-self: center;
-  border: 0;
-  border-radius: var(--lyra-radius-6);
-  color: var(--lyra-text-muted);
-  opacity: 0;
-  pointer-events: none;
-  padding: 0;
-  display: grid;
-  place-items: center;
-  line-height: var(--lyra-text-line-flat);
-  position: relative;
-  z-index: 2;
-  transition: opacity var(--lyra-transition-fast);
-}
-
-.lyra-agents-session-tabs-header .lyra-agents-session-tab-close:hover:not(:disabled) {
-  color: var(--lyra-status-error);
-  background: transparent;
-}
-
-.lyra-agents-session-tabs-header .lyra-agents-session-tab-close.lyra-app-icon-button:active:not(:disabled) {
-  transform: none;
-}
-
-.lyra-agents-session-tabs-header .lyra-agents-session-tab-item:hover .lyra-agents-session-tab-close,
-.lyra-agents-session-tabs-header .lyra-agents-session-tab-item:has(:focus-visible) .lyra-agents-session-tab-close {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-/* Chrome-like narrow tab: hide the title and reuse the icon slot for close.
-   Only the active tab swaps the icon to the close affordance on hover. */
-.lyra-agents-session-tabs-header .lyra-agents-session-tab-item-narrow {
-  grid-template-columns: minmax(0, 1fr);
-  justify-items: center;
-  padding-left: 0;
-  padding-right: 0;
-}
-
-.lyra-agents-session-tabs-header .lyra-agents-session-tab-item-narrow .lyra-agents-session-tab-main {
-  justify-content: center;
-  padding-left: var(--lyra-space-4);
-  padding-right: var(--lyra-space-4);
-}
-
-.lyra-agents-session-tabs-header .lyra-agents-session-tab-item-narrow .lyra-agents-session-tab-title {
-  display: none;
-}
-
-.lyra-agents-session-tabs-header .lyra-agents-session-tab-item-narrow .lyra-agents-session-tab-icon {
-  transition: opacity var(--lyra-motion-fast);
-}
-
-.lyra-agents-session-tabs-header .lyra-agents-session-tab-item-narrow .lyra-agents-session-tab-close {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-}
-
-.lyra-agents-session-tabs-header .lyra-agents-session-tab-item-narrow .lyra-agents-session-tab-close.lyra-app-icon-button:active:not(:disabled) {
-  transform: translate(-50%, -50%);
-}
-
-.lyra-agents-session-tabs-header .lyra-agents-session-tab-item-narrow:not(.lyra-agents-session-tab-item-active):hover .lyra-agents-session-tab-close,
-.lyra-agents-session-tabs-header .lyra-agents-session-tab-item-narrow:not(.lyra-agents-session-tab-item-active):has(:focus-visible) .lyra-agents-session-tab-close {
-  opacity: 0;
-  pointer-events: none;
-}
-
-.lyra-agents-session-tabs-header .lyra-agents-session-tab-item-narrow.lyra-agents-session-tab-item-active:hover .lyra-agents-session-tab-icon,
-.lyra-agents-session-tabs-header .lyra-agents-session-tab-item-narrow.lyra-agents-session-tab-item-active:has(:focus-visible) .lyra-agents-session-tab-icon,
-.lyra-agents-session-tabs-header .lyra-agents-session-tab-item-narrow.lyra-agents-session-tab-item-active:has(.lyra-agents-session-tab-close:hover) .lyra-agents-session-tab-icon {
-  opacity: 0;
 }
 
 .lyra-agents-session-tabs-header .lyra-agents-header-right {
@@ -864,7 +779,7 @@
   height: var(--lyra-control-h-28);
   border: var(--lyra-stroke-thin) solid var(--lyra-app-border);
   border-radius: var(--lyra-radius-8);
-  background: var(--lyra-app-popover-bg);
+  background: var(--lyra-agents-composer-shell-bg);
   color: var(--lyra-text-primary);
   box-shadow: var(--lyra-shadow-elevated-sm);
   padding: 0 var(--lyra-space-8);
@@ -882,7 +797,7 @@
 .lyra-agents-chat-thread-anchor-button.lyra-ui-button:hover:not(:disabled),
 .lyra-agents-chat-thread-anchor-button.lyra-ui-button:active:not(:disabled) {
   border-color: var(--lyra-app-border-strong);
-  background: var(--lyra-app-surface-strong-bg);
+  background: var(--lyra-agents-composer-shell-hover-bg);
   color: var(--lyra-text-primary);
 }
 
@@ -1224,7 +1139,7 @@
   max-width: 100%;
   display: flex;
   flex-direction: column;
-  gap: var(--lyra-space-5);
+  gap: var(--lyra-space-6);
 }
 
 .lyra-agents-message-image img {
@@ -1711,7 +1626,7 @@
   color: var(--lyra-text-muted);
   display: inline-flex;
   align-items: center;
-  gap: var(--lyra-space-3);
+  gap: var(--lyra-space-4);
   white-space: nowrap;
   transition:
     opacity var(--lyra-motion-fast-duration) var(--lyra-ease-fast) 
@@ -1802,7 +1717,7 @@
 .lyra-agents-message-rollback-files {
   display: flex;
   flex-direction: column;
-  gap: var(--lyra-space-3);
+  gap: var(--lyra-space-4);
   max-height: var(--lyra-unit-88);
   overflow: hidden;
   margin-top: var(--lyra-space-8);
@@ -1828,14 +1743,14 @@
 .lyra-agents-service-status-dots {
   display: inline-flex;
   align-items: center;
-  gap: var(--lyra-space-3);
+  gap: var(--lyra-space-4);
   height: var(--lyra-space-16);
   color: var(--lyra-text-muted);
 }
 
 .lyra-agents-service-status-dots span {
-  width: var(--lyra-space-3);
-  height: var(--lyra-space-3);
+  width: var(--lyra-space-4);
+  height: var(--lyra-space-4);
   border-radius: var(--lyra-radius-pill);
   background: currentColor;
   opacity: 0.38;
@@ -2092,7 +2007,7 @@
 }
 
 .lyra-agents-thinking-body {
-  padding: var(--lyra-space-3) 0;
+  padding: var(--lyra-space-4) 0;
 }
 
 /* Shared inline diff-stats cluster (used in level-1 head, level-2 row,
@@ -2242,8 +2157,8 @@
 .lyra-agents-tool-group-body {
   display: flex;
   flex-direction: column;
-  /* Level-2 icons align with level-1 text start: icon-slot(16) + gap(6) = var(--lyra-space-22) */
-  padding-left: var(--lyra-space-22);
+  /* Level-2 icons align with level-1 text start: icon-slot(16) + gap(6) = var(--lyra-space-24) */
+  padding-left: var(--lyra-space-24);
   margin-top: var(--lyra-space-2);
 }
 
@@ -2259,7 +2174,7 @@
   display: inline-flex;
   align-items: center;
   gap: var(--lyra-space-8);
-  padding: var(--lyra-space-3) 0;
+  padding: var(--lyra-space-4) 0;
   max-width: 100%;
   align-self: flex-start;
 }
@@ -2673,7 +2588,7 @@
 .lyra-agents-tool-evidence code {
   display: inline-block;
   max-width: 100%;
-  padding: var(--lyra-space-1) var(--lyra-space-5);
+  padding: var(--lyra-space-1) var(--lyra-space-6);
   border-radius: var(--lyra-radius-4);
   background: color-mix(in srgb, var(--lyra-app-surface-strong-bg) 92%, var(--lyra-app-surface-bg) 8%);
   color: var(--lyra-text-secondary);
@@ -3155,8 +3070,8 @@
 }
 
 .lyra-agents-diff-viewport::-webkit-scrollbar {
-  width: var(--lyra-space-5);
-  height: var(--lyra-space-5);
+  width: var(--lyra-space-6);
+  height: var(--lyra-space-6);
 }
 
 .lyra-agents-diff-viewport::-webkit-scrollbar-thumb {
@@ -3249,7 +3164,7 @@
   background: var(--lyra-effect-glass-subtle);
   border: var(--lyra-stroke-thin) solid color-mix(in srgb, var(--lyra-app-border) 46%, transparent);
   border-top: none;
-  border-radius: 0 0 var(--lyra-radius-14) var(--lyra-radius-14);
+  border-radius: 0 0 var(--lyra-radius-16) var(--lyra-radius-16);
   box-shadow: none;
   transition:
     background var(--lyra-motion-fast-duration) var(--lyra-ease-fast) 
@@ -3348,7 +3263,7 @@
 }
 
 .lyra-agents-diff-stats-body::-webkit-scrollbar {
-  width: var(--lyra-space-5);
+  width: var(--lyra-space-6);
 }
 
 .lyra-agents-diff-stats-body::-webkit-scrollbar-thumb {
@@ -3366,7 +3281,7 @@
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--lyra-space-3);
+  gap: var(--lyra-space-4);
   min-width: var(--lyra-unit-240);
 }
 
@@ -3374,7 +3289,7 @@
   display: flex;
   align-items: center;
   gap: var(--lyra-space-8);
-  padding: var(--lyra-space-3) 0;
+  padding: var(--lyra-space-4) 0;
   font-size: var(--lyra-text-size-body);
   color: var(--lyra-text-secondary);
 }
@@ -3399,7 +3314,7 @@
   font-family: var(--lyra-font-mono);
   font-size: var(--lyra-text-size-12);
   display: flex;
-  gap: var(--lyra-space-5);
+  gap: var(--lyra-space-6);
   flex-shrink: 0;
 }
 
@@ -3421,7 +3336,7 @@
   background: var(--lyra-effect-glass-subtle);
   border: var(--lyra-stroke-thin) solid color-mix(in srgb, var(--lyra-app-border) 46%, transparent);
   border-top: none;
-  border-radius: 0 0 var(--lyra-radius-14) var(--lyra-radius-14);
+  border-radius: 0 0 var(--lyra-radius-16) var(--lyra-radius-16);
   box-shadow: none;
   transition:
     background var(--lyra-motion-fast-duration) var(--lyra-ease-fast) 
@@ -3577,7 +3492,7 @@
 }
 
 .lyra-agents-todo-pill-body::-webkit-scrollbar {
-  width: var(--lyra-space-5);
+  width: var(--lyra-space-6);
 }
 
 .lyra-agents-todo-pill-body::-webkit-scrollbar-thumb {
@@ -3596,7 +3511,7 @@
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--lyra-space-3);
+  gap: var(--lyra-space-4);
   min-width: var(--lyra-unit-280);
 }
 
@@ -3604,7 +3519,7 @@
   display: flex;
   align-items: center;
   gap: var(--lyra-space-10);
-  padding: var(--lyra-space-3) 0;
+  padding: var(--lyra-space-4) 0;
   font-size: var(--lyra-text-size-body);
   color: var(--lyra-text-secondary);
 }
@@ -3880,7 +3795,7 @@
 
 .lyra-agent-plan-board-line:hover,
 .lyra-agent-plan-board-line:focus-within {
-  background: color-mix(in srgb, var(--lyra-app-row-hover-bg) 52%, transparent);
+  background: var(--lyra-app-row-hover-bg);
 }
 
 .lyra-agent-plan-board-line-content {
@@ -3943,7 +3858,7 @@
 .lyra-agent-plan-board-line-input {
   min-width: 0;
   flex: 1;
-  height: var(--lyra-space-30);
+  height: var(--lyra-space-32);
   padding: 0 var(--lyra-space-10);
   border: var(--lyra-stroke-thin) solid color-mix(in srgb, var(--lyra-text-accent) 42%, var(--lyra-app-border));
   border-radius: var(--lyra-radius-8);
@@ -3978,14 +3893,14 @@
 .lyra-agent-plan-board-line-notes {
   display: flex;
   flex-direction: column;
-  gap: var(--lyra-space-5);
-  margin: var(--lyra-space-5) 0 var(--lyra-space-2);
+  gap: var(--lyra-space-6);
+  margin: var(--lyra-space-6) 0 var(--lyra-space-2);
 }
 
 .lyra-agent-plan-board-line-note {
   width: fit-content;
   max-width: 100%;
-  padding: var(--lyra-space-5) var(--lyra-space-8);
+  padding: var(--lyra-space-6) var(--lyra-space-8);
   border-radius: var(--lyra-radius-8);
   color: var(--lyra-text-secondary);
   font-size: var(--lyra-text-size-12);
@@ -4227,6 +4142,7 @@
   right: 0;
   bottom: 0;
   left: 0;
+  transform: none;
   width: 100%;
   max-width: none;
   padding: var(--lyra-space-16) var(--lyra-space-12) var(--lyra-space-12);
@@ -4324,7 +4240,7 @@
 .lyra-agents-rich-text blockquote {
   margin: var(--lyra-space-8) 0;
   padding: var(--lyra-space-4) var(--lyra-space-12);
-  border-left: var(--lyra-space-3) solid color-mix(in srgb, var(--lyra-app-border) 46%, transparent);
+  border-left: var(--lyra-space-4) solid color-mix(in srgb, var(--lyra-app-border) 46%, transparent);
   color: var(--lyra-text-secondary);
 }
 
@@ -4351,7 +4267,7 @@
   font-family: var(--lyra-font-mono);
   font-size: var(--lyra-text-size-caption);
   background: var(--lyra-effect-glass-medium);
-  padding: var(--lyra-space-2) var(--lyra-space-5);
+  padding: var(--lyra-space-2) var(--lyra-space-6);
   border-radius: var(--lyra-radius-4);
   color: var(--lyra-text-primary);
 }
@@ -4521,7 +4437,7 @@
   padding: 0 var(--lyra-space-4);
   border: var(--lyra-stroke-thin) solid color-mix(in srgb, color-mix(in srgb, var(--lyra-app-border) 64%, transparent) 72%, transparent);
   border-radius: var(--lyra-radius-6);
-  background: color-mix(in srgb, var(--lyra-app-row-hover-bg) 72%, transparent);
+  background: var(--lyra-app-row-hover-bg);
   color: var(--lyra-text-secondary);
   font-size: var(--lyra-text-size-12);
   font-weight: 600;
@@ -4568,7 +4484,7 @@
 .lyra-agents-terminal-timeline-toggle {
   display: inline-flex;
   align-items: center;
-  gap: var(--lyra-space-5);
+  gap: var(--lyra-space-6);
   padding: 0;
   font-weight: 600;
 }
@@ -4872,9 +4788,9 @@
 .lyra-agents-decision-panel {
   pointer-events: auto;
   align-self: center;
-  background: color-mix(in srgb, var(--lyra-app-surface-strong-bg) 92%, var(--lyra-app-surface-bg) 8%);
+  background: var(--lyra-agents-composer-shell-bg);
   border: var(--lyra-stroke-thin) solid color-mix(in srgb, var(--lyra-app-border) 46%, transparent);
-  border-radius: var(--lyra-radius-14) var(--lyra-radius-14) 0 0;
+  border-radius: var(--lyra-radius-16) var(--lyra-radius-16) 0 0;
   border-bottom: none;
   padding: 0 var(--lyra-space-14);
   box-shadow: none;
@@ -4895,13 +4811,13 @@
   }
 }
 
-/* Header: fixed var(--lyra-space-34), never changes regardless of open/close state */
+/* Header: fixed var(--lyra-space-36), never changes regardless of open/close state */
 .lyra-agents-decision-header {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: var(--lyra-space-8);
-  min-height: var(--lyra-space-34);
+  min-height: var(--lyra-space-36);
   flex-shrink: 0;
 }
 
@@ -4910,13 +4826,13 @@
   align-items: center;
   color: var(--lyra-text-secondary);
   flex-shrink: 0;
-  height: var(--lyra-space-34);
+  height: var(--lyra-space-36);
 }
 
 .lyra-agents-decision-title-block {
   flex: 1;
   min-width: 0;
-  padding: var(--lyra-unit-7) 0 var(--lyra-space-5);
+  padding: var(--lyra-unit-7) 0 var(--lyra-space-6);
 }
 
 .lyra-agents-decision-header .lyra-agents-decision-question {
@@ -4954,7 +4870,7 @@
   min-height: var(--lyra-space-28);
   display: inline-flex;
   align-items: center;
-  gap: var(--lyra-space-5);
+  gap: var(--lyra-space-6);
   color: var(--lyra-text-secondary);
   background: color-mix(in srgb, var(--lyra-app-row-hover-bg) 52%, transparent);
   border: var(--lyra-stroke-thin) solid color-mix(in srgb, var(--lyra-app-border) 36%, transparent);
@@ -4963,7 +4879,7 @@
 
 .lyra-agents-plan-review-btn:hover:not(:disabled) {
   color: var(--lyra-text-primary);
-  background: color-mix(in srgb, var(--lyra-app-row-hover-bg) 82%, transparent);
+  background: var(--lyra-app-row-hover-bg);
 }
 
 .lyra-agents-plan-review-btn-approve {
@@ -4988,7 +4904,7 @@
   align-items: center;
   gap: var(--lyra-space-2);
   flex-shrink: 0;
-  height: var(--lyra-space-34);
+  height: var(--lyra-space-36);
 }
 
 .lyra-agents-decision-counter {
@@ -5019,11 +4935,11 @@
 .lyra-agents-decision-options {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--lyra-space-5);
+  gap: var(--lyra-space-6);
 }
 
 .lyra-agents-decision-option {
-  min-height: var(--lyra-space-30);
+  min-height: var(--lyra-space-32);
   padding: var(--lyra-space-4) var(--lyra-space-10);
   font: inherit;
   font-size: var(--lyra-text-size-12);
@@ -5086,13 +5002,13 @@
 }
 
 .lyra-agents-decision-option:hover {
-  background: color-mix(in srgb, var(--lyra-app-row-hover-bg) 82%, transparent);
+  background: var(--lyra-app-row-hover-bg);
   border-color: color-mix(in srgb, var(--lyra-app-border) 52%, transparent);
   color: var(--lyra-text-primary);
 }
 
 .lyra-agents-decision-option.active {
-  background: color-mix(in srgb, var(--lyra-app-row-active-bg) 76%, transparent);
+  background: var(--lyra-app-row-active-bg);
   border-color: color-mix(in srgb, var(--lyra-app-focus) 46%, transparent);
   color: var(--lyra-text-primary);
 }
@@ -5183,7 +5099,7 @@
 }
 
 .lyra-agents-decision-submit:not(:disabled):hover {
-  background: color-mix(in srgb, var(--lyra-app-primary-button) 88%, var(--lyra-app-input-focus-bg));
+  background: var(--lyra-agents-primary-button-hover-bg);
 }
 
 .lyra-agents-decision-submit:not(:disabled):active {
@@ -5295,8 +5211,8 @@
 }
 
 .lyra-agents-debug-toggle {
-  width: var(--lyra-space-30);
-  height: var(--lyra-space-30);
+  width: var(--lyra-space-32);
+  height: var(--lyra-space-32);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -5405,7 +5321,7 @@
   padding: 0 var(--lyra-space-8);
   border: var(--lyra-stroke-thin) solid var(--lyra-app-input-border);
   border-radius: var(--lyra-radius-pill);
-  background: var(--lyra-app-surface-strong-bg);
+  background: var(--lyra-agents-composer-shell-bg);
   color: var(--lyra-text-secondary);
   font: inherit;
   font-size: var(--lyra-text-size-12);
@@ -5416,11 +5332,7 @@
 
 .lyra-agents-composer-rail-chip:hover,
 .lyra-agents-todo-capsule:hover {
-  /* The chips float over the transcript. `--lyra-app-row-hover-bg` is a
-     translucent wash meant to be composited over a surface, so using it here
-     made the pill see-through on hover; composite the tint onto the chip's
-     own opaque surface instead. */
-  background: color-mix(in srgb, var(--lyra-app-surface-strong-bg) 94%, var(--lyra-text-primary) 6%);
+  background: var(--lyra-agents-composer-shell-hover-bg);
   color: var(--lyra-text-primary);
 }
 
@@ -6611,7 +6523,7 @@ span.lyra-agents-resource-chip {
 }
 
 .lyra-agents-composer-send:not(:disabled):hover {
-  background: color-mix(in srgb, var(--lyra-app-primary-button) 88%, var(--lyra-app-input-focus-bg));
+  background: var(--lyra-agents-primary-button-hover-bg);
   color: var(--lyra-app-primary-button-fg);
 }
 
@@ -6718,8 +6630,8 @@ span.lyra-agents-resource-chip {
 
   .lyra-agents-composer > .lyra-ui-textarea.lyra-agents-composer-input {
     font-size: var(--lyra-text-size-16); /* Prevent iOS zoom on focus */
-    height: var(--lyra-space-52);
-    min-height: var(--lyra-space-52);
+    height: var(--lyra-space-48);
+    min-height: var(--lyra-space-48);
   }
 
   .lyra-agents-composer-model-controls {
@@ -7678,7 +7590,7 @@ span.lyra-agents-resource-chip {
      container; the chat scroll area provides one below. */
   margin: 0;
   font-family: var(--lyra-font-mono);
-  font-size: clamp(var(--lyra-space-1), 0.6cqw, var(--lyra-space-5));
+  font-size: clamp(var(--lyra-space-1), 0.6cqw, var(--lyra-space-6));
   line-height: var(--lyra-text-line-flat);
   white-space: pre;
   max-width: 100%;

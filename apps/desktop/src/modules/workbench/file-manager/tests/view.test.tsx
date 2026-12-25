@@ -8,9 +8,6 @@ import {
   WorkbenchTitlebarScopeProvider
 } from "../../shell/titlebar-context";
 import type { FileManagerAppState, FileManagerModel, FileManagerSurfaceLabels } from "../types";
-import type {
-  LyraDesktopApi
-} from "../../../../shared/desktop-bridge";
 import { FileManagerSurface } from "../view";
 
 const labels: FileManagerSurfaceLabels = {

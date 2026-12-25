@@ -111,7 +111,6 @@ export const useFileEditorRuntime = ({
   const diffEditorRef = useRef<Monaco.editor.IStandaloneDiffEditor | null>(null);
   const textModelRef = useRef<Monaco.editor.ITextModel | null>(null);
   const diffOriginalModelRef = useRef<Monaco.editor.ITextModel | null>(null);
-  const contentChangeDisposableRef = useRef<{ dispose: () => void } | null>(null);
   const gpuOverlayRef = useRef<{ detach: () => void } | null>(null);
   const applyingStateRef = useRef(false);
   const latestStateRef = useRef<FileEditorAppState | null>(state);

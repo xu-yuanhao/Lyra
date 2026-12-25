@@ -4,8 +4,7 @@ import {
   getWorkbenchLocale,
   isWorkbenchLocale,
   setWorkbenchLocale,
-  useWorkbenchLocale,
-  type WorkbenchLocale
+  useWorkbenchLocale
 } from "../i18n";
 import type {
   SystemNotificationClickBehavior,

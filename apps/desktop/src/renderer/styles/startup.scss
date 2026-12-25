@@ -8,7 +8,7 @@
   display: grid;
   place-items: center;
   padding:
-    clamp(var(--lyra-space-20), 3vh, var(--lyra-space-56))
+    clamp(var(--lyra-space-20), 3vh, var(--lyra-space-48))
     clamp(var(--lyra-space-28), 8vw, var(--lyra-unit-96));
   color: var(--lyra-text-primary);
   background: var(--lyra-app-material-shell-bg);
@@ -211,7 +211,7 @@
 
 .lyra-startup-tagline-track {
   position: absolute;
-  inset-block: var(--lyra-space-5);
+  inset-block: var(--lyra-space-6);
   left: 50%;
   display: inline-flex;
   align-items: center;
@@ -271,7 +271,7 @@
   width: 100%;
   display: grid;
   gap: var(--lyra-space-8);
-  margin-top: var(--lyra-space-34);
+  margin-top: var(--lyra-space-36);
 }
 
 .lyra-startup-actions .lyra-ui-button {
@@ -338,7 +338,7 @@
 
 .lyra-startup-legal-consent {
   max-width: var(--lyra-unit-640);
-  gap: var(--lyra-space-22);
+  gap: var(--lyra-space-24);
 }
 
 .lyra-startup-legal-description {
@@ -650,7 +650,7 @@
   align-items: center;
   justify-content: space-between;
   min-height: var(--lyra-control-h-28);
-  padding: 0 var(--lyra-space-3);
+  padding: 0 var(--lyra-space-4);
   font-size: var(--lyra-text-size-caption);
 }
 
@@ -897,7 +897,7 @@
 }
 
 .lyra-installer-actions .lyra-ui-button {
-  min-width: var(--lyra-space-56);
+  min-width: var(--lyra-space-48);
 }
 
 .lyra-installer-install-slot {

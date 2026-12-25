@@ -303,26 +303,6 @@ body {
     background-color: transparent !important;
   }
 
-  .lyra-agents-app {
-    --lyra-agents-composer-shell-bg: var(
-      --lyra-material-solid-surface-strong-bg,
-      var(--lyra-app-surface-strong-bg)
-    );
-  }
-
-  .lyra-agents-composer-wrap .lyra-agents-user-gate-host > .lyra-agents-decision-panel,
-  .lyra-agents-composer-toprow .lyra-agents-composer-rail-chip {
-    background: color-mix(
-      in srgb,
-      var(--lyra-material-solid-surface-strong-bg, var(--lyra-app-surface-strong-bg)) 92%,
-      var(--lyra-material-solid-surface-bg, var(--lyra-app-surface-bg)) 8%
-    );
-  }
-
-  .lyra-agents-composer {
-    background: var(--lyra-agents-composer-shell-bg);
-  }
-
   .lyra-agents-composer > .lyra-ui-textarea.lyra-agents-composer-input,
   .lyra-agents-composer > .lyra-agents-citation-composer-input.lyra-agents-composer-input,
   .lyra-agents-composer > .lyra-ui-textarea.lyra-agents-composer-input:hover:not(:disabled),

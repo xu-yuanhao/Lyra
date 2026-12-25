@@ -9,7 +9,7 @@ const noop = (): void => undefined;
 export const InstallerGate = (props: Parameters<typeof useInstaller>[0]) => <InstallerView model={useInstaller(props)} />;
 
 const InstallerView = ({ model }: { readonly model: ReturnType<typeof useInstaller> }) => {
-  const { videoReady, videoUrl, videoRef, videoMuted, playPromoVideo, toggleVideoMute, statusText, indeterminate, finished, fraction, cancelling, rateText, percentText, installPath, revealInstallPath, busy, error, failed, startInstall, cancelInstall, unlockPromoSound, close, onVideoError } = model;
+  const { videoReady, videoUrl, videoRef, videoMuted, playPromoVideo, toggleVideoMute, statusText, indeterminate, finished, fraction, cancelling, rateText, percentText, installPath, revealInstallPath, busy, error, failed, startInstall, cancelInstall, close, onVideoError } = model;
   return (
     <StartupFrame mode="installer">
       <div className="lyra-startup-hero lyra-installer-hero">

@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import ts from "typescript";
 
@@ -7,8 +8,12 @@ import {
   RENDERER_UI_DIR,
   RENDERER_UI_PRIMITIVES_DIR,
   ROOT,
+  WORKBENCH_APP_RESTORATION_PATH,
+  WORKBENCH_APP_RESTORATION_RELATIVE,
   WORKBENCH_SHELL_ENTRYPOINT,
   WORKBENCH_SHELL_ENTRYPOINT_RELATIVE,
+  WORKSPACE_APP_SURFACE_MODELS_PATH,
+  WORKSPACE_APP_SURFACE_MODELS_RELATIVE,
   escapeRegex,
   isWithinDir,
   isWorkbenchTestPath,
@@ -627,4 +632,110 @@ export const scanWorkbenchShellEntrypointSize = (filePath: string, text: string)
   return [
     `${reportPath(filePath)}:${WORKBENCH_SHELL_ENTRYPOINT_MAX_LINES + 1} shell/index.tsx is ${String(lineCount)} lines; keep WorkbenchShell as a composition layer and extract new UI/runtime logic into shell hooks, render models, or surface adapters.`
   ];
+};
+
+/**
+ * Workspace apps whose surface renders `{ kind: "empty" }` when the model
+ * lookup misses. Each of these needs a restoration branch in
+ * use-workbench-app-restoration.ts, otherwise a persisted tab reopens blank
+ * after a restart.
+ */
+const STATE_BACKED_SURFACE_APP_IDS: ReadonlySet<string> = new Set([
+  "file-manager",
+  "file-editor",
+  "image-viewer",
+  "agent-project-tree",
+  "agent-plan-board",
+  "agent-subagent"
+]);
+
+/**
+ * Workspace apps that may render an empty fallback but do not need a
+ * restoration branch: their surface props come entirely from the persisted
+ * tab fields or global context, so they self-heal after a restart.
+ */
+const SELF_HEALING_SURFACE_APP_IDS: ReadonlySet<string> = new Set([
+  "agent-git",
+  "agent-session-history",
+  "software-store"
+]);
+
+/**
+ * Fails when a workspace app surface renders an empty fallback for missing
+ * in-memory state but use-workbench-app-restoration.ts has no branch for
+ * that app id. Every new workspace app must register in one of the sets
+ * above, so a persisted tab can never reopen blank by omission.
+ */
+export const scanWorkspaceAppRestorationContracts = (): string[] => {
+  const surfaceText = fs.existsSync(WORKSPACE_APP_SURFACE_MODELS_PATH)
+    ? fs.readFileSync(WORKSPACE_APP_SURFACE_MODELS_PATH, "utf8")
+    : "";
+  const restorationText = fs.existsSync(WORKBENCH_APP_RESTORATION_PATH)
+    ? fs.readFileSync(WORKBENCH_APP_RESTORATION_PATH, "utf8")
+    : "";
+  if (surfaceText.length === 0 || restorationText.length === 0) {
+    return [];
+  }
+
+  // Map predicate name to app id: isAgentPlanBoardAppId -> agent-plan-board.
+  const predicateAppId = (predicateName: string): string =>
+    predicateName
+      .replace(/^is/u, "")
+      .replace(/AppId$/u, "")
+      .replace(/([a-z0-9])([A-Z])/gu, "$1-$2")
+      .toLowerCase();
+
+  const surfaceFile = ts.createSourceFile(
+    WORKSPACE_APP_SURFACE_MODELS_PATH,
+    surfaceText,
+    ts.ScriptTarget.Latest,
+    true
+  );
+  const appIdsWithEmptyStateFallback = new Set<string>();
+  const visitSurface = (node: ts.Node): void => {
+    if (ts.isIfStatement(node)) {
+      const conditionText = node.expression.getText(surfaceFile);
+      const predicateMatch = /is(\w+)AppId\(tab\.appId\)/u.exec(conditionText);
+      if (predicateMatch !== null) {
+        const appId = predicateAppId(predicateMatch[1] ?? "");
+        const isRegistered =
+          STATE_BACKED_SURFACE_APP_IDS.has(appId)
+          || SELF_HEALING_SURFACE_APP_IDS.has(appId);
+        if (isRegistered === false) {
+          appIdsWithEmptyStateFallback.add(`!!unregistered:${appId}`);
+        } else if (
+          STATE_BACKED_SURFACE_APP_IDS.has(appId)
+          && node.thenStatement.getText(surfaceFile).includes('kind: "empty"')
+        ) {
+          appIdsWithEmptyStateFallback.add(appId);
+        }
+      }
+    }
+    ts.forEachChild(node, visitSurface);
+  };
+  visitSurface(surfaceFile);
+
+  const violations: string[] = [];
+  for (const appId of appIdsWithEmptyStateFallback) {
+    if (appId.startsWith("!!unregistered:")) {
+      const realAppId = appId.slice("!!unregistered:".length);
+      violations.push(
+        `${WORKSPACE_APP_SURFACE_MODELS_RELATIVE}:1 workspace app "${realAppId}" renders an empty fallback but is not registered in tools/ui-guard STATE_BACKED_SURFACE_APP_IDS or SELF_HEALING_SURFACE_APP_IDS. Register it (or stop rendering empty on missing state) so the restoration contract cannot be skipped.`
+      );
+      continue;
+    }
+    const constantName = `${appId.replace(/-/gu, "_").toUpperCase()}_APP_ID`;
+    const literalPattern = new RegExp(`tab\\.appId === "${appId}"`, "u");
+    const constantPattern = new RegExp(`tab\\.appId === ${constantName}`, "u");
+    if (
+      literalPattern.test(restorationText) === false
+      && constantPattern.test(restorationText) === false
+    ) {
+      violations.push(
+        `${WORKBENCH_APP_RESTORATION_RELATIVE}:1 workspace app "${appId}" renders an empty fallback in workspace-app-surface-models.ts but has no restoration branch in use-workbench-app-restoration.ts. Add a restore branch (or stop rendering empty on missing state) so persisted tabs do not reopen blank after a restart.`
+      );
+    }
+  }
+
+  return violations;
 };

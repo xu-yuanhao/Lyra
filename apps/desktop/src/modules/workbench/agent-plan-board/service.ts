@@ -17,6 +17,63 @@ import type {
 export const AGENT_PLAN_BOARD_APP_ID = "agent-plan-board" as const;
 export const AGENT_PLAN_BOARD_ICON_KEY = "agent-plan-board-default" as const;
 
+export type AgentPlanBoardOpaqueState = {
+  readonly kind: "detail" | "manager";
+  readonly sessionId: string;
+  readonly workingDir?: string;
+  readonly planId?: string;
+  readonly view?: AgentPlanBoardView;
+};
+
+const toPlanBoardOpaqueJson = (
+  state: AgentPlanBoardOpaqueState
+): Record<string, string> => ({
+  kind: state.kind,
+  sessionId: state.sessionId,
+  ...(state.workingDir === undefined ? {} : { workingDir: state.workingDir }),
+  ...(state.planId === undefined ? {} : { planId: state.planId }),
+  ...(state.view === undefined ? {} : { view: state.view })
+});
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && Array.isArray(value) === false;
+
+const nonEmpty = (value: unknown): string | null => {
+  if (typeof value !== "string") {
+    return null;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+};
+
+/**
+ * Restores the reopen contract a plan board tab persisted at open time.
+ * Unknown or incomplete payloads return null so callers can ignore tabs
+ * from older sessions instead of guessing what they pointed at.
+ */
+export const parsePlanBoardOpaqueState = (
+  value: unknown
+): AgentPlanBoardOpaqueState | null => {
+  if (isRecord(value) === false) {
+    return null;
+  }
+  const sessionId = nonEmpty(value.sessionId);
+  if (sessionId === null) {
+    return null;
+  }
+  const workingDir = nonEmpty(value.workingDir);
+  const planId = nonEmpty(value.planId);
+  const view = nonEmpty(value.view);
+  const kind = value.kind === "manager" ? "manager" : "detail";
+  return {
+    kind,
+    sessionId,
+    ...(workingDir === null ? {} : { workingDir }),
+    ...(planId === null ? {} : { planId }),
+    ...(view === null ? {} : { view: view as AgentPlanBoardView })
+  };
+};
+
 const normalizeInstanceToken = (value: string): string => {
   const token = value
     .trim()
@@ -38,13 +95,23 @@ export const createAgentPlanBoardManagerInstanceId = (
 
 export const createAgentPlanBoardAppRequest = (
   agentSessionId: string,
-  title: string
+  title: string,
+  opaque?: {
+    readonly workingDir?: string;
+    readonly planId?: string;
+  }
 ): WorkspaceAppTabOpenRequest => ({
   appId: AGENT_PLAN_BOARD_APP_ID,
   appInstanceId: createAgentPlanBoardInstanceId(agentSessionId),
   title,
   iconKey: AGENT_PLAN_BOARD_ICON_KEY,
-  fileSessionId: agentSessionId
+  fileSessionId: agentSessionId,
+  opaqueState: toPlanBoardOpaqueJson({
+    kind: "detail",
+    sessionId: agentSessionId,
+    ...(opaque?.workingDir === undefined ? {} : { workingDir: opaque.workingDir }),
+    ...(opaque?.planId === undefined ? {} : { planId: opaque.planId })
+  })
 });
 
 export const createAgentPlanBoardManagerAppRequest = (
@@ -57,7 +124,13 @@ export const createAgentPlanBoardManagerAppRequest = (
   appInstanceId: createAgentPlanBoardManagerInstanceId(agentSessionId, workingDir, view),
   title,
   iconKey: AGENT_PLAN_BOARD_ICON_KEY,
-  fileSessionId: agentSessionId
+  fileSessionId: agentSessionId,
+  opaqueState: toPlanBoardOpaqueJson({
+    kind: "manager",
+    sessionId: agentSessionId,
+    workingDir,
+    view
+  })
 });
 
 type UseAgentPlanBoardModelOptions = {
@@ -244,8 +317,57 @@ export const useAgentPlanBoardModel = ({
     void refreshManager(instanceId);
   }, [publishMeta, refreshManager, replaceStates]);
 
-  const openManagedPlan = useCallback<AgentPlanBoardModel["openManagedPlan"]>(async (instanceId, planId) => {
-    const current = statesRef.current[instanceId];
+  const restoreDetailInstance = useCallback<AgentPlanBoardModel["restoreDetailInstance"]>(async (instanceId, options) => {
+    if (desktopApi?.agent === undefined) {
+      return;
+    }
+    const title = options.title?.trim() || "Plan";
+    const next: AgentPlanBoardAppState = {
+      mode: "detail",
+      instanceId,
+      agentSessionId: options.agentSessionId,
+      title,
+      plan: {
+        activePlanId: options.planId ?? "",
+        activeVersionId: options.planId ?? "",
+        projectKey: null,
+        title,
+        phase: "none",
+        markdown: "",
+        annotations: [],
+        review: { status: "none", summary: null },
+        reason: null,
+        scope: options.workingDir ?? null
+      },
+      projectTodo: null
+    };
+    replaceStates({
+      ...statesRef.current,
+      [instanceId]: next
+    });
+    publishMeta(next);
+    try {
+      const session = await desktopApi.agent.readSession({ sessionId: options.agentSessionId });
+      const plan = session.plan ?? null;
+      if (plan === null) {
+        return;
+      }
+      updateInstance(instanceId, (state) =>
+        state.mode === "detail"
+          ? {
+              ...state,
+              title: plan.title,
+              plan,
+              projectTodo: session.projectTodo ?? null
+            }
+          : state
+      );
+    } catch {
+      // The placeholder stays in place; the tab keeps its title rather than blanking.
+    }
+  }, [desktopApi, publishMeta, replaceStates, updateInstance]);
+
+  const openManagedPlan = useCallback<AgentPlanBoardModel["openManagedPlan"]>(async (instanceId, planId) => {    const current = statesRef.current[instanceId];
     if (current?.mode !== "manager" || desktopApi?.agent === undefined) {
       return;
     }
@@ -387,6 +509,7 @@ export const useAgentPlanBoardModel = ({
     ensureInstance,
     ensureManagerInstance,
     refreshManager,
+    restoreDetailInstance,
     openManagedPlan,
     deleteManagedPlan,
     revisePlan,

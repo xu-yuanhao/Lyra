@@ -33,7 +33,6 @@ import {
 
 export const createBuiltinHandlers = ({
   desktopApi,
-  labels,
   tabsModel,
   fileManagerModel,
   imageViewerModel,
@@ -86,6 +85,28 @@ export const createBuiltinHandlers = ({
           { target: "new-tab" }
         )[0] ?? "";
     return { opened: true, tabId, query };
+  });
+  handlers.set("browser-search.openUrl", async (input) => {
+    const url = requiredString(input, "url");
+    if (/^https?:\/\//iu.test(url) === false) {
+      throw new Error("url must be an http(s) URL.");
+    }
+    const navigate = desktopApi?.browser?.navigate;
+    if (navigate === undefined) {
+      throw new Error("Workbench browser bridge is unavailable.");
+    }
+    const title = optionalString(input, "title");
+    const result = await navigate({
+      address: url,
+      newTab: true,
+      ...(title === undefined ? {} : { title })
+    });
+    return {
+      opened: true,
+      tabId: result.tabId,
+      url: result.address,
+      ...(result.title === null ? {} : { title: result.title })
+    };
   });
   handlers.set("browser-search.readState", () =>
     readSoftwareState({ softwareId: "browser-search" }));

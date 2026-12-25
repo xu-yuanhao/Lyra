@@ -35,6 +35,7 @@ const createPlanBoardModel = (): AgentPlanBoardModel => ({
   ensureInstance: vi.fn(),
   ensureManagerInstance: vi.fn(),
   refreshManager: vi.fn().mockResolvedValue(undefined),
+  restoreDetailInstance: vi.fn().mockResolvedValue(undefined),
   openManagedPlan: vi.fn().mockResolvedValue(undefined),
   deleteManagedPlan: vi.fn().mockResolvedValue(undefined),
   revisePlan: vi.fn().mockResolvedValue(undefined),

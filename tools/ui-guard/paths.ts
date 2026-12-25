@@ -13,6 +13,16 @@ export const RENDERER_STYLES_DIR = path.join(DESKTOP_SRC_DIR, "renderer/styles")
 export const DELETED_RENDERER_WORKBENCH_STYLES_DIR = path.join(RENDERER_STYLES_DIR, "workbench");
 export const RENDERER_STYLES_ENTRYPOINT = path.join(RENDERER_STYLES_DIR, "index.scss");
 export const MODULES_WORKBENCH_DIR = path.join(ROOT, "apps/desktop/src/modules/workbench");
+export const WORKSPACE_APP_SURFACE_MODELS_PATH = path.join(
+  MODULES_WORKBENCH_DIR,
+  "shell/workspace-app-surface-models.ts"
+);
+export const WORKSPACE_APP_SURFACE_MODELS_RELATIVE = "apps/desktop/src/modules/workbench/shell/workspace-app-surface-models.ts";
+export const WORKBENCH_APP_RESTORATION_PATH = path.join(
+  MODULES_WORKBENCH_DIR,
+  "shell/use-workbench-app-restoration.ts"
+);
+export const WORKBENCH_APP_RESTORATION_RELATIVE = "apps/desktop/src/modules/workbench/shell/use-workbench-app-restoration.ts";
 export const WORKBENCH_SHELL_ENTRYPOINT = path.join(MODULES_WORKBENCH_DIR, "shell/index.tsx");
 export const WORKBENCH_SHELL_ENTRYPOINT_RELATIVE = "apps/desktop/src/modules/workbench/shell/index.tsx";
 export const DELETED_LEGACY_CSS_PATH = path.join(RENDERER_STYLES_DIR, "workbench.css");

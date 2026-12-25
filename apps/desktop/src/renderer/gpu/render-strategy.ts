@@ -5,7 +5,6 @@
 
 import type { GpuCell } from "./content-segmenter";
 import type { ViewportRange } from "./content-segmenter";
-import type { BufferDirtyTracker } from "./buffer-dirty-tracker";
 
 export type RenderStrategyUpdateInput = {
   readonly cells: readonly GpuCell[];

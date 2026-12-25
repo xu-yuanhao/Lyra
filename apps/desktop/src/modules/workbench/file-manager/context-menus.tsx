@@ -29,7 +29,6 @@ import type {
   FileManagerSelectionMode,
   FileManagerSurfaceLabels
 } from "./types";
-import { isSameLocationPath } from "./location-utils";
 import {
   canFavoriteLocation,
   isDirectoryLocation,
@@ -79,7 +78,6 @@ export const useFileManagerContextMenusController = ({
   restoreTrashEntry,
   contextMenuModel,
   labels,
-  platform,
   store,
   loadDirectory,
   openLocation,

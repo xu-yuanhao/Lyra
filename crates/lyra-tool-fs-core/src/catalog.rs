@@ -447,7 +447,12 @@ fn browser_tab_id_schema() -> Value {
 }
 
 fn browser_target_mode_schema() -> Value {
-    json!({ "type": "string", "enum": ["live", "isolated"], "default": "live" })
+    json!({
+        "type": "string",
+        "enum": ["live", "isolated"],
+        "default": "live",
+        "description": "live: the shared browser profile. isolated: a private background browser instance the user does not see. To open a site the user should see in the Lyra workbench, prefer the browser-search.openUrl capability over browser navigate."
+    })
 }
 
 fn browser_timeout_ms_schema() -> Value {
@@ -1197,14 +1202,14 @@ fn input_schema_for(path: &str, domain: &str, operation: &str) -> Value {
                 (
                     "tabId",
                     string(
-                        "Explicitly replace this tab. Omit to open another task tab and preserve the current page.",
+                        "Explicitly replace this browser tab. Omit to open a new tab and preserve the current page.",
                     ),
                 ),
                 ("targetMode", browser_target_mode_schema()),
                 ("url", string("URL to open.")),
                 (
                     "newTab",
-                    json!({"type":"boolean","description":"true always opens a new tab; false deliberately replaces the current task tab. Omit to preserve the current page."}),
+                    json!({"type":"boolean","description":"true opens a new tab; false replaces the current tab. Omit to preserve the current page."}),
                 ),
                 ("effect", browser_action_effect_schema()),
                 ("timeoutMs", browser_timeout_ms_schema()),
@@ -2016,7 +2021,7 @@ Web / external content
 Lyra browser / Lumen (interactive pages)
 - Discover what the user can operate → /tools/browser/map (one cleaned surface), then act/type/press those targetRefs
 - Page text, in-page search, or structured extract → /tools/browser/read
-- Open a URL → /tools/browser/navigate; wait for SPA → /tools/browser/wait
+- Open a URL → /tools/browser/navigate (targetMode=live for a tab the user sees, isolated for private background lookups; newTab=true opens a fresh tab in one step); wait for SPA → /tools/browser/wait
 - Infinite scroll with no targetRef → /tools/browser/scroll
 - Canvas or cross-origin region with no cursor meaning → /tools/browser/see then /tools/browser/vact
 - Isolated login → /tools/browser/elevate

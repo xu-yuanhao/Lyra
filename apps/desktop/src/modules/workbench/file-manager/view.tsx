@@ -63,7 +63,6 @@ const FileManagerTitlebarBridge = ({
 };
 
 export const FileManagerSurface = ({
-  desktopApi,
   state,
   labels,
   model,

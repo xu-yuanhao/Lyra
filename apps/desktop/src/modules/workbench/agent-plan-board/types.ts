@@ -115,6 +115,15 @@ export type AgentPlanBoardModel = {
     }
   ) => void;
   readonly refreshManager: (instanceId: string) => Promise<void>;
+  readonly restoreDetailInstance: (
+    instanceId: string,
+    options: {
+      readonly agentSessionId: string;
+      readonly workingDir?: string;
+      readonly planId?: string;
+      readonly title?: string;
+    }
+  ) => Promise<void>;
   readonly openManagedPlan: (instanceId: string, planId: string) => Promise<void>;
   readonly deleteManagedPlan: (instanceId: string, planId: string) => Promise<void>;
   readonly revisePlan: (

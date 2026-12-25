@@ -3,8 +3,7 @@ import { describe, expect, test } from "vitest";
 import {
   RING_CIRCUMFERENCE,
   ringColorClass,
-  ringDashOffset,
-  type RingStatus,
+  ringDashOffset
 } from "../context-ring-logic";
 
 describe("ringColorClass", () => {

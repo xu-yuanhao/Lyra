@@ -6,6 +6,11 @@ import type { ImageViewerModel } from "../image-viewer/types";
 import type { AgentProjectTreeModel } from "../agent-project-tree/types";
 import type { AgentSubagentModel } from "../agent-subagent/types";
 import { AGENT_SUBAGENT_APP_ID, parseSubagentOpaqueState } from "../agent-subagent/group";
+import {
+  AGENT_PLAN_BOARD_APP_ID,
+  parsePlanBoardOpaqueState
+} from "../agent-plan-board/service";
+import type { AgentPlanBoardModel } from "../agent-plan-board/types";
 import type { WorkspaceTab, WorkspaceTabsModel } from "../workspace-tabs/types";
 
 type UseWorkbenchAppRestorationParams = {
@@ -16,6 +21,7 @@ type UseWorkbenchAppRestorationParams = {
   readonly imageViewerModel: ImageViewerModel;
   readonly agentProjectTreeModel: AgentProjectTreeModel;
   readonly agentSubagentModel: AgentSubagentModel;
+  readonly agentPlanBoardModel: AgentPlanBoardModel;
 };
 
 export const useWorkbenchAppRestoration = ({
@@ -25,13 +31,15 @@ export const useWorkbenchAppRestoration = ({
   fileEditorModel,
   imageViewerModel,
   agentProjectTreeModel,
-  agentSubagentModel
+  agentSubagentModel,
+  agentPlanBoardModel
 }: UseWorkbenchAppRestorationParams): void => {
   const restoredFileManagerInstanceIdsRef = useRef<Set<string>>(new Set());
   const restoredFileEditorInstanceIdsRef = useRef<Set<string>>(new Set());
   const restoredImageViewerInstanceIdsRef = useRef<Set<string>>(new Set());
   const restoredAgentProjectTreeInstanceIdsRef = useRef<Set<string>>(new Set());
   const restoredAgentSubagentInstanceIdsRef = useRef<Set<string>>(new Set());
+  const restoredAgentPlanBoardInstanceIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     const fileManagerTabs = tabsModel.tabs
@@ -165,6 +173,66 @@ export const useWorkbenchAppRestoration = ({
   }, [
     agentSubagentModel.syncTabInstances,
     agentSubagentModel.ensureInstance,
+    tabsModel.tabs
+  ]);
+
+  useEffect(() => {
+    const planBoardTabs = tabsModel.tabs.filter(
+      (tab) =>
+        tab.pageKind === "app" &&
+        tab.appId === AGENT_PLAN_BOARD_APP_ID &&
+        tab.appInstanceId !== undefined
+    );
+    const planBoardInstanceIds = planBoardTabs.map((tab) => tab.appInstanceId as string);
+    agentPlanBoardModel.syncTabInstances(planBoardInstanceIds);
+
+    for (const tab of planBoardTabs) {
+      const instanceId = tab.appInstanceId;
+      if (
+        instanceId === undefined ||
+        restoredAgentPlanBoardInstanceIdsRef.current.has(instanceId)
+      ) {
+        continue;
+      }
+      const opaque = parsePlanBoardOpaqueState(tab.appOpaqueState);
+      if (opaque === null) {
+        continue;
+      }
+
+      restoredAgentPlanBoardInstanceIdsRef.current.add(instanceId);
+      if (agentPlanBoardModel.getState(instanceId) !== null) {
+        continue;
+      }
+      if (opaque.kind === "manager" && opaque.workingDir !== undefined) {
+        agentPlanBoardModel.ensureManagerInstance(instanceId, {
+          agentSessionId: opaque.sessionId,
+          workingDir: opaque.workingDir,
+          title: tab.title,
+          ...(opaque.view === undefined ? {} : { view: opaque.view })
+        });
+        continue;
+      }
+      if (opaque.kind === "detail") {
+        void agentPlanBoardModel.restoreDetailInstance(instanceId, {
+          agentSessionId: opaque.sessionId,
+          ...(opaque.workingDir === undefined ? {} : { workingDir: opaque.workingDir }),
+          ...(opaque.planId === undefined ? {} : { planId: opaque.planId }),
+          title: tab.title
+        });
+      }
+    }
+
+    const activeIds = new Set(planBoardInstanceIds);
+    for (const instanceId of [...restoredAgentPlanBoardInstanceIdsRef.current]) {
+      if (activeIds.has(instanceId) === false) {
+        restoredAgentPlanBoardInstanceIdsRef.current.delete(instanceId);
+      }
+    }
+  }, [
+    agentPlanBoardModel.syncTabInstances,
+    agentPlanBoardModel.getState,
+    agentPlanBoardModel.ensureManagerInstance,
+    agentPlanBoardModel.restoreDetailInstance,
     tabsModel.tabs
   ]);
 

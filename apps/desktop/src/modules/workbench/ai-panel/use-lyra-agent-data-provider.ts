@@ -514,7 +514,6 @@ export const useLyraAgentDataProvider = (
       return;
     }
     const agent = desktopApi.agent;
-    const sensitiveValues = desktopApi.sensitiveValues;
     let disposed = false;
     void agent.readPermissionPolicy()
       .then(async (snapshot) => {
@@ -1266,7 +1265,10 @@ export const useLyraAgentDataProvider = (
     await onOpenPlanBoard?.({
       sessionId,
       plan,
-      projectTodo: state.session?.projectTodo ?? null
+      projectTodo: state.session?.projectTodo ?? null,
+      ...(state.session?.workingDirIsHome === true || typeof state.session?.workingDir !== "string"
+        ? {}
+        : { workingDir: state.session?.workingDir })
     });
   }, [onOpenPlanBoard, state.session]);
 
@@ -1275,7 +1277,10 @@ export const useLyraAgentDataProvider = (
     await onOpenPlanBoard?.({
       sessionId: state.session.id,
       plan: state.session.plan,
-      projectTodo: state.session.projectTodo ?? null
+      projectTodo: state.session.projectTodo ?? null,
+      ...(state.session.workingDirIsHome === true || typeof state.session.workingDir !== "string"
+        ? {}
+        : { workingDir: state.session.workingDir })
     });
   }, [onOpenPlanBoard, state.session]);
 
