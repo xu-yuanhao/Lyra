@@ -1,8 +1,4 @@
 use super::*;
-use crate::persona::ComputedPersona;
-
-mod persona;
-pub(crate) use persona::computed_persona_for_turn;
 
 fn browser_snapshot_active_tab(snapshot: &Value) -> Option<&Value> {
     let active_tab_id = snapshot.get("activeTabId").and_then(Value::as_str)?;
@@ -390,8 +386,6 @@ pub(crate) fn build_system_prompt_report(
     consecutive_tool_failure_count: usize,
     user_correction_detected: bool,
     delivery_mode: Option<prompt_policy::PromptDeliveryMode>,
-    computed_persona: Option<ComputedPersona>,
-    first_used_at: Option<&str>,
 ) -> prompt_policy::PromptBuildReport {
     prompt_policy::build_system_prompt_report(&PromptPolicyInput {
         runtime_context: runtime_context.clone(),
@@ -414,8 +408,6 @@ pub(crate) fn build_system_prompt_report(
         recent_tool_mismatch_count,
         consecutive_tool_failure_count,
         user_correction_detected,
-        computed_persona,
-        first_used_at: first_used_at.map(str::to_string),
     })
 }
 
@@ -448,7 +440,7 @@ pub(crate) fn plan_model_tools() -> Vec<Value> {
     vec![
         function_tool(
             tools::PLAN_BEGIN_MODEL_TOOL,
-            "Start Plan Mode before any mutation when success is not a single closed action. Inspect first, then write the complete product Plan. Skip this call for a closed short task such as deleting a named file, searching a known error, or editing a known location. Inventing an artifact, drawing, or feature is not a closed short task even when the result is one file.",
+            "Enter planning for an explicit plan request or substantial implementation requiring design choices. Investigations and direct fixes need no plan.",
             json!({
                 "type": "object",
                 "properties": {
@@ -461,11 +453,12 @@ pub(crate) fn plan_model_tools() -> Vec<Value> {
         ),
         function_tool(
             tools::PLAN_WRITE_MODEL_TOOL,
-            "Append to or replace the active Plan Markdown draft. For long-horizon or partitionable work, pass the complete todos array in this same call so approval can execute it. Omit todos when remaining work is one sequential sitting.",
+            "Quote the current request in scope. For UI, identify the design source when relevant. Include todos for multi-stage work.",
             json!({
                 "type": "object",
                 "properties": {
                     "planId": { "type": "string", "description": "Optional active plan id. Defaults to the current draft." },
+                    "uiSource": { "type": "string", "description": "Existing project view or component composition to reuse." },
                     "markdownDelta": { "type": "string", "description": "Markdown to append, or the full replacement when replace=true." },
                     "replace": { "type": "boolean", "description": "Replace the current draft instead of appending. Default false." },
                     "todos": {
@@ -479,7 +472,7 @@ pub(crate) fn plan_model_tools() -> Vec<Value> {
         ),
         function_tool(
             tools::PLAN_FINALIZE_MODEL_TOOL,
-            "Finalize the non-empty active Plan for user review. May include todos if they were not already written with plan_write.",
+            "Submit a draft or summary with todos for review. Call alone.",
             json!({
                 "type": "object",
                 "properties": {
@@ -591,7 +584,7 @@ pub(crate) fn codex_code_model_tools() -> Vec<Value> {
     vec![
         function_tool(
             tools::READ_FILE_MODEL_TOOL,
-            "Read a local text file or image directly. PNG/JPEG/WebP/GIF images become model vision input without opening a browser or Image Viewer; images are bounded to 2048 pixels and animations show their first frame. For text, invalid or truncated UTF-8 bytes are replaced. This tool rejects directories and other binary formats; use glob for directories and grep for text search.",
+            "Read a known file path. Discover unknown paths with glob first. PNG/JPEG/WebP/GIF go directly to vision; images are bounded to 2048 pixels and animations show their first frame. For text, invalid or truncated UTF-8 bytes are replaced. This tool rejects directories and other binary formats; use glob for directories and grep for text search.",
             json!({
                 "type": "object",
                 "properties": {
@@ -599,16 +592,8 @@ pub(crate) fn codex_code_model_tools() -> Vec<Value> {
                         "type": "string",
                         "description": "Workspace-relative or absolute path to a text file or image, including downloaded/generated images. Do not pass a directory such as ."
                     },
-                    "startLine": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "description": "Optional 1-based first line in the original file. Beyond EOF returns an explicit error; use the reported nextLine to continue a truncated read."
-                    },
-                    "endLine": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "description": "Optional 1-based last line, inclusive. Must be greater than or equal to startLine when both are supplied."
-                    },
+                    "offset": {"type":"integer","minimum":1,"description":"First line (1-based)."},
+                    "limit": {"type":"integer","minimum":1,"description":"Number of lines to read."},
                     "maxBytes": {
                         "type": "integer",
                         "minimum": 1,
@@ -625,7 +610,7 @@ pub(crate) fn codex_code_model_tools() -> Vec<Value> {
         ),
         function_tool(
             tools::GLOB_MODEL_TOOL,
-            "Find existing files recursively by name/path pattern. Use the narrowest relevant root and pattern. This is not needed to create a new file at a known path; do not scan the home directory just to prepare a test file.",
+            "Find files relative to root. * lists one level; **/* recurses. Read returned paths exactly. Use narrow roots.",
             json!({
                 "type": "object",
                 "properties": {
@@ -691,7 +676,9 @@ pub(crate) fn codex_code_model_tools() -> Vec<Value> {
         ),
         function_tool(
             tools::EXEC_COMMAND_MODEL_TOOL,
-            "Execute a command that exits on its own — repository inspection, tests, builds, git, and validation. timeout_ms is required: your prediction of how long this should take, not a kill timer. This call occupies the turn up to two minutes; a prediction over ten minutes parks after a start check. The process keeps running within this turn and Lyra notifies you when it exits; unfinished foreground commands are stopped when this turn ends — do not poll. Do not use this for dev servers or watchers — start those with write_stdin. File mutations should use edit_file or write_file.",
+            &format!("{} on {}. {} Omit workdir unless changing directories. Use glob to verify paths, read_file for files. Separate checks; preserve stderr. Stop only your own job by ID. Finite commands yield after at most 10s and report exit in this turn. Continue independent work, never poll or repeat. Use write_stdin for servers, edit_file/write_file for edits.",
+                shell_context_block()["shell"].as_str().unwrap_or("sh"), std::env::consts::OS,
+                shell_context_block()["syntaxHint"].as_str().unwrap_or("")),
             json!({
                 "type": "object",
                 "properties": {
@@ -701,12 +688,12 @@ pub(crate) fn codex_code_model_tools() -> Vec<Value> {
                     },
                     "workdir": {
                         "type": "string",
-                        "description": "Optional working directory. Defaults to the bound workspace root."
+                        "description": "Existing local path relative to the workspace or absolute on the host OS. Never use a remote sandbox path."
                     },
                     "timeout_ms": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "Required. Your prediction of how long this command should take, in milliseconds. Not a kill timer. Occupies this turn up to two minutes, or parks immediately when the prediction is over ten minutes. You are notified when it later exits."
+                        "description": "Expected duration in ms, not a kill timer."
                     },
                     "sensitiveEnv": {
                         "type": "object",
@@ -716,10 +703,11 @@ pub(crate) fn codex_code_model_tools() -> Vec<Value> {
                     "max_output_tokens": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "Optional approximate stdout/stderr token budget."
+                        "maximum": 250000,
+                        "description": "Output token budget."
                     }
                 },
-                "required": ["command", "timeout_ms"]
+                "required": ["command"]
             }),
         ),
         function_tool(
@@ -754,7 +742,7 @@ pub(crate) fn codex_code_model_tools() -> Vec<Value> {
                     "splitDirection": {"type":"string","enum":["horizontal","vertical"],"description":"horizontal for side by side, vertical for stacked."},
                     "backgroundCommand": {
                         "type":"boolean",
-                        "description":"Start chars as a standalone background command in a new private PTY. No sessionId. On exit Lyra notifies this chat. For interactive shells omit this and use appendNewline=true to submit."
+                        "description":"Start chars as a standalone background command in a new private PTY. No sessionId. Exit updates only the active owning turn. For interactive shells omit this and use appendNewline=true to submit."
                     },
                     "close": {
                         "type":"boolean",
@@ -805,7 +793,7 @@ pub(crate) fn codex_code_model_tools() -> Vec<Value> {
         ),
         function_tool(
             tools::WRITE_FILE_MODEL_TOOL,
-            "Create a new file, or overwrite a file in full, with its complete contents. Use this for brand-new files and for large generated artifacts (HTML, CSS, bundles) — there is no size limit, so send the whole file in one call rather than a patch. To change part of an existing file, prefer edit_file. An existing file is replaced. Pass overwrite=false to fail instead of replacing it.",
+            "Create or replace a complete file. Use overwrite=false to protect existing files. Prefer edit_file for partial changes.",
             json!({
                 "type": "object",
                 "properties": {
@@ -911,6 +899,17 @@ pub(crate) fn session_read_message_model_tool() -> Value {
 }
 
 pub(crate) fn function_tool(name: &str, description: &str, parameters: Value) -> Value {
+    #[cfg(windows)]
+    let parameters = if name == tools::EXEC_COMMAND_MODEL_TOOL {
+        let mut schema = parameters;
+        schema["properties"]["shell"] = json!({
+            "type":"string", "enum":if matches!(tools::detect_windows_shell(), tools::ShellKind::GitBash) { json!(["default","bash","powershell"]) } else { json!(["default","powershell"]) },
+            "description":"Windows: raw PowerShell 5.1 scripts. Check optional tools and paths before use."
+        });
+        schema
+    } else {
+        parameters
+    };
     json!({
         "type": "function",
         "function": {

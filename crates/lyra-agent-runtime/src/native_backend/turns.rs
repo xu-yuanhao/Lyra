@@ -183,6 +183,14 @@ pub(crate) fn send_turn(payload: Value) -> AgentRuntimeResult<Value> {
         {
             return Err(AgentRuntimeError::Core("无效的编辑请求".into()));
         }
+        if payload["terminalExit"] == true
+            && state.sessions.get(&session_id).is_some_and(|s| {
+                s.snapshot.pointer("/plan/phase").and_then(Value::as_str)
+                    == Some(PLAN_PHASE_REVIEWING)
+            })
+        {
+            return Ok(json!({"sent":false,"reason":"awaiting_plan_review"}));
+        }
         if only_if_idle || retry.is_some() {
             let turn_status = state
                 .sessions
@@ -1019,7 +1027,7 @@ pub(crate) fn finish_turn_with_metadata_for_message(
         let _ = record_turn_finished(&root, &session, &turn_id, &status, failure.as_deref());
     }
     if let Some((root, session_id, turn_id)) = compress_check_job {
-        super::memory_compress::spawn_extract_and_compress(root, session_id, turn_id);
+        super::memory_compress::spawn_history_compaction(root, session_id, turn_id);
     }
     // Final-response race: steers drained from the inbox here arrived too
     // late for the model loop. A finished turn hands them to a continuation
@@ -1032,6 +1040,7 @@ pub(crate) fn finish_turn_with_metadata_for_message(
         let _ = resume_idle_turn(session_id);
     }
     super::poke::flush_pending_terminal_pokes(session_id);
+    super::subagent::finish_foreground_child(session_id, turn_id);
     notify_session_idle(session_id);
 }
 

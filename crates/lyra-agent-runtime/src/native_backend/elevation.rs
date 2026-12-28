@@ -319,6 +319,7 @@ mod elevation_context_tests {
     }
 
     #[test]
+    #[cfg(not(windows))]
     fn elevated_mode_names_pending_unlock_when_secret_is_missing() {
         // Regression: with elevation mode enabled but the secret not yet
         // injected, the block used to vanish entirely, so the model improvised
@@ -332,6 +333,7 @@ mod elevation_context_tests {
     }
 
     #[test]
+    #[cfg(not(windows))]
     fn elevated_mode_reports_available_secret_without_exposing_it() {
         let block = elevation_context_block_for(true, true);
         assert_eq!(block["available"], true);
@@ -347,4 +349,14 @@ mod elevation_context_tests {
         assert!(!text.contains("password is available. When") || block["description"].is_string());
         assert!(!text.contains("hunter2"));
     }
+}
+
+
+#[cfg(all(test,windows))]
+#[test]
+fn windows_elevation_uses_helper_without_password() {
+    let available = elevation_context_block_for(true,true);
+    let pending = elevation_context_block_for(true,false);
+    assert!(available["rule"].as_str().unwrap().contains("No elevation password is stored on Windows"));
+    assert!(pending["rule"].as_str().unwrap().contains("elevated helper"));
 }

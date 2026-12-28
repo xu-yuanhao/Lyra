@@ -147,7 +147,7 @@ fn expected_provider_tool_names() -> Vec<String> {
     ]
 }
 
-fn start_test_runtime_turn(session_id: &str) -> String {
+pub(super) fn start_test_runtime_turn(session_id: &str) -> String {
     let turn_id = format!("turn-test-{}", Uuid::new_v4());
     let cancellation = CancellationToken::new();
     let mut state = state().lock().expect("state lock");

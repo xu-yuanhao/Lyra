@@ -113,11 +113,11 @@ fn provider_context_inlines_image_file_citations_as_vision() {
         vec![json!({
             "id": "message-1",
             "role": "user",
-            "text": "⟦file:file-1⟧这张图片是什么",
+            "text": "before⟦file:file-1⟧after",
             "blocks": [{
                 "type": "text",
                 "id": "text-0",
-                "text": "⟦file:file-1⟧这张图片是什么"
+                "text": "before⟦file:file-1⟧after"
             }],
             "metadata": {
                 "fileAttachments": [{
@@ -134,6 +134,9 @@ fn provider_context_inlines_image_file_citations_as_vision() {
     );
     let payload = serde_json::to_string(&context.messages).unwrap();
     assert!(payload.contains("image_url"), "{payload}");
+    assert!(payload.find("before").unwrap()<payload.find("image_url").unwrap());
+    assert!(payload.find("image_url").unwrap()<payload.rfind("after").unwrap());
+    assert!(!payload.contains("⟦file:file-1⟧"));
     assert!(
         !payload.contains("<lyra-file-cite"),
         "image file citations should not be sent as path-only XML: {payload}"
@@ -1519,6 +1522,7 @@ fn provider_context_page_citations_are_lookup_pointers() {
     );
     assert!(content.contains("compact pointer"), "{content}");
     assert!(content.contains("terminal_read"), "{content}");
+    assert!(content.contains("[page:page-cite-1]"), "{content}");
     assert!(!content.contains("⟦page-cite:"), "{content}");
 }
 

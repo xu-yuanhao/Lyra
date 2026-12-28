@@ -279,80 +279,6 @@ pub(crate) fn is_completion_gate_failure(code: &str) -> bool {
     code.starts_with("completion_") || code == "todo_items_incomplete"
 }
 
-pub(crate) fn annotate_mutation_verification_requirement(raw: &mut Value) {
-    let ui = raw
-        .get("changedFiles")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|change| change.get("path").and_then(Value::as_str))
-        .any(is_ui_path);
-    if ui {
-        raw["verificationRequired"] = Value::String("ui".to_string());
-    }
-}
-
-pub(crate) fn record_design_quality_audit(
-    session_id: &str,
-    turn_id: &str,
-    mode: &str,
-    report: &Value,
-) {
-    let Ok(mut state) = state().lock() else {
-        return;
-    };
-    let Some(session) = state.sessions.get_mut(session_id) else {
-        return;
-    };
-    let blockers = report
-        .get("findings")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter(|finding| {
-            finding.get("severity").and_then(Value::as_str) == Some("high")
-                && finding.get("confidence").and_then(Value::as_str) == Some("high")
-        })
-        .map(|finding| {
-            json!({
-                "id": finding.get("id").cloned().unwrap_or(Value::Null),
-                "ruleId": finding.get("ruleId").cloned().unwrap_or(Value::Null),
-            })
-        })
-        .collect::<Vec<_>>();
-    let mutation_tool_id = latest_completed_mutation_id(session);
-    let entry = json!({
-        "id": format!("design-audit-{}", Uuid::new_v4()),
-        "mode": mode,
-        "status": report.get("status").cloned().unwrap_or(Value::String("degraded".to_string())),
-        "summary": report.get("summary").cloned().unwrap_or(Value::Null),
-        "scope": report.get("scope").cloned().unwrap_or(Value::Null),
-        "blockingFindings": blockers,
-        "mutationToolId": mutation_tool_id,
-        "screenshotArtifactRef": report.pointer("/details/screenshotArtifactRef").cloned().unwrap_or(Value::Null),
-        "turnId": turn_id,
-        "auditedAt": now(),
-    });
-    if !session
-        .snapshot
-        .pointer("/designQualityGate/audits")
-        .is_some_and(Value::is_array)
-    {
-        session.snapshot["designQualityGate"] = json!({ "audits": [] });
-    }
-    if let Some(audits) = session
-        .snapshot
-        .pointer_mut("/designQualityGate/audits")
-        .and_then(Value::as_array_mut)
-    {
-        audits.push(entry);
-        if audits.len() > 12 {
-            audits.drain(..audits.len() - 12);
-        }
-    }
-    touch_session(session);
-}
-
 fn session_tools(session: &NativeSession) -> &[Value] {
     session
         .snapshot
@@ -459,40 +385,6 @@ fn tool_changed_paths(tool: &Value) -> impl Iterator<Item = &str> {
                 .or_else(|| change.get("target"))
                 .and_then(Value::as_str)
         })
-}
-
-fn is_ui_path(path: &str) -> bool {
-    let normalized = path.replace('\\', "/").to_ascii_lowercase();
-    let extension = Path::new(&normalized)
-        .extension()
-        .and_then(|value| value.to_str())
-        .unwrap_or_default();
-    if matches!(
-        extension,
-        "html"
-            | "css"
-            | "scss"
-            | "sass"
-            | "less"
-            | "tsx"
-            | "jsx"
-            | "vue"
-            | "svelte"
-            | "astro"
-            | "mdx"
-    ) {
-        return true;
-    }
-    matches!(extension, "ts" | "js")
-        && [
-            "/frontend/",
-            "/renderer/",
-            "/components/",
-            "/views/",
-            "/pages/",
-        ]
-        .iter()
-        .any(|segment| normalized.contains(segment))
 }
 
 fn current_task_start_index(session: &NativeSession, turn_id: &str) -> usize {

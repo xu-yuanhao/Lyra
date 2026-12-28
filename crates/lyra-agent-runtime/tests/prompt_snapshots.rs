@@ -1,9 +1,9 @@
 use lyra_agent_runtime::prompt_contract::current_prompt_runtime_contract;
 use lyra_agent_runtime::prompt_policy::{
-    PersonaContext, PromptAccounting, PromptBuildReport, PromptDeliveryMode, PromptPolicyInput,
-    build_system_prompt_report,
+    build_system_prompt_report, PersonaContext, PromptAccounting, PromptBuildReport,
+    PromptDeliveryMode, PromptPolicyInput,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 fn persona() -> PersonaContext {
     PersonaContext {
@@ -34,6 +34,7 @@ fn accounting() -> PromptAccounting {
 fn runtime_context(scene: &str) -> Value {
     json!({
         "identity": "Lyra",
+        "planPhase": "none",
         "scene": scene,
         "memoryLayers": {
             "workingMemory": {
@@ -64,7 +65,7 @@ fn runtime_context(scene: &str) -> Value {
                 "windowHeight": 900,
                 "layoutMode": "single",
                 "paneCount": 1,
-                "activeTabTitle": "Lyra · workbench",
+                "activeTab": {"title":"Lyra · workbench","kind":"page","tabId":"sample"},
                 "activeTabKind": "page"
             }
         }
@@ -134,4 +135,51 @@ fn lean_prompt_report_snapshot() {
     let full = full_report();
     let report = lean_report(full.stable_base_hash);
     insta::assert_snapshot!("lean_prompt_report", pretty(&prompt_projection(&report)));
+}
+
+#[test]
+fn product_guidance_preserves_project_and_user_context() {
+    for (project, intent) in [
+        (
+            "Windows desktop, existing component kit",
+            "Add a settings page",
+        ),
+        ("Android Kotlin", "Use native views"),
+        ("Marketing site", "Create a bespoke landing page"),
+        ("Teaching project", "Show a deliberately broken layout"),
+    ] {
+        let report = build_system_prompt_report(&PromptPolicyInput {
+            project_instructions: project.to_string(),
+            runtime_context: json!({"memoryLayers":{"workingMemory":{"latestUserIntent":intent}}}),
+            ..PromptPolicyInput::default()
+        });
+        assert!(report.prompt.contains(project));
+        assert_eq!(
+            report
+                .prompt
+                .matches("select a mature styled component library")
+                .count(),
+            1
+        );
+        assert!(!report.prompt.contains("design_quality"));
+        let craft = report.sections.iter().find(|s| s.id == "P0.craft").unwrap();
+        assert!(craft.estimated_tokens < 404);
+    }
+}
+
+
+#[test]
+fn both_modes_use_one_ai_role_and_keep_device_facts_separate_from_identity() {
+    let full = full_report();
+    let lean = lean_report(full.stable_base_hash.clone());
+    for report in [full, lean] {
+        assert_eq!(report.prompt.matches("You are Lyra, a general-purpose AI agent").count(), 1);
+        assert!(report.prompt.contains("Use docs as leads only"));
+        assert!(report.prompt.contains("including custom kits"));
+        assert!(report.prompt.contains("Services own business rules"));
+        assert!(report.turn_tail_prompt.contains("macOS arm64"));
+        assert!(!report.prompt.contains("petehsu"));
+        assert!(!report.prompt.contains("hired by"));
+        assert!(!report.prompt.contains("You work at Lyra"));
+    }
 }

@@ -533,13 +533,21 @@ pub(crate) async fn execute_host_tool_adapter(
         } else {
             None
         };
-        invoke_host_capability_with_timeout_async(
+        if host_method == "terminal.write"
+            && let Some(result) = interrupt_exec(session_id, turn_id, &input) {
+            return Ok(result);
+        }
+        let mut result = invoke_host_capability_with_timeout_async(
             dispatcher.clone(),
             host_method.to_string(),
             input.clone(),
             timeout_ms,
-        )
-        .await
+        ).await?;
+        if host_method == "terminal.list"
+            && let Some(items) = result["terminals"].as_array_mut() {
+            items.extend(exec_handles(session_id, turn_id));
+        }
+        Ok(result)
     }
     .await;
     if cancellation.is_cancelled() {

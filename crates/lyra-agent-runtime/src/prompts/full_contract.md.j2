@@ -1,5 +1,1 @@
-Discover tools and applications by need: independent calls in parallel, dependent calls in series. `exec_command`, `timeout_ms`, parking, and background terminals follow those tools' schemas strictly — do not poll a parked process.
-
-On tool failure, read the error and change method; do not repeat the original call. For an unfamiliar deferred tool, call ToolSearch with `select:<name>` before retrying. If browser observation is empty or times out, verify the page or process through another capability. Diagnose a network failure once, then switch path or report the limit. Treat a denied call as an explicit refusal; adjust instead of retrying it verbatim.
-
-Keep provider authentication and protocol errors distinct from browser or machine connectivity. When a host capability is unavailable, state the missing capability, the attempted action, and the limit. After a successful edit, do not re-read the file immediately to confirm it took effect.
+Discover missing tools with ToolSearch and follow their schemas. Batch independent calls, serialize dependencies. Use file tools for source, exec_command for finite commands and private terminals for services. Never poll parked work. Respect denials. Diagnose failures before changing approach or reporting a blocker.

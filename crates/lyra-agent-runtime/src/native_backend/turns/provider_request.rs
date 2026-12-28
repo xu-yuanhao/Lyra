@@ -21,8 +21,6 @@ struct SessionContextData {
     configured_prompt_delivery_mode: Option<String>,
     configured_stateful_prompt_contract: bool,
     protocol_log: Vec<Value>,
-    session_created_at: String,
-    turn_count: u64,
 }
 
 fn assemble_session_context(session_id: &str) -> AgentRuntimeResult<SessionContextData> {
@@ -57,8 +55,6 @@ fn assemble_session_context(session_id: &str) -> AgentRuntimeResult<SessionConte
         previous_prompt_hash,
         previous_context_trimmed,
         protocol_log,
-        session_created_at,
-        turn_count,
     ) = {
         let session = state
             .sessions
@@ -122,8 +118,6 @@ fn assemble_session_context(session_id: &str) -> AgentRuntimeResult<SessionConte
             previous_prompt_hash,
             previous_context_trimmed,
             session.provider_protocol_log.clone(),
-            session.created_at.clone(),
-            session.runtime_turns.len() as u64,
         )
     };
     let active_turn_id = state
@@ -174,8 +168,6 @@ fn assemble_session_context(session_id: &str) -> AgentRuntimeResult<SessionConte
         configured_prompt_delivery_mode: state.config.prompt_delivery_mode.clone(),
         configured_stateful_prompt_contract: state.config.openai_responses_stateful_prompt_contract,
         protocol_log,
-        session_created_at,
-        turn_count,
     })
 }
 
@@ -341,8 +333,6 @@ pub(crate) fn build_model_request(session_id: &str) -> AgentRuntimeResult<ModelR
         configured_prompt_delivery_mode,
         configured_stateful_prompt_contract,
         protocol_log,
-        session_created_at,
-        turn_count,
     } = assemble_session_context(session_id)?;
     let active_skills =
         skill_catalog::effective_skills(projects::snapshot_root(&session_snapshot))?
@@ -461,6 +451,14 @@ pub(crate) fn build_model_request(session_id: &str) -> AgentRuntimeResult<ModelR
         &memory_record_summaries,
         &capabilities,
     );
+    if capabilities.supports_tool_calling && !is_subagent_snapshot(&session_snapshot) {
+        runtime_context["planPhase"] = json!(
+            session_snapshot
+                .pointer("/plan/phase")
+                .and_then(Value::as_str)
+                .unwrap_or("none")
+        );
+    }
     let capability_record = state().lock().ok().and_then(|state| {
         state
             .model_capabilities
@@ -523,6 +521,10 @@ pub(crate) fn build_model_request(session_id: &str) -> AgentRuntimeResult<ModelR
         .filter(|value| !value.is_empty())
     {
         runtime_context["workingDir"] = json!(working_dir);
+        #[cfg(windows)]
+        if let Some((distro,linux)) = crate::native_backend::windows_command::wsl_location(std::path::Path::new(working_dir)) {
+            runtime_context["shell"] = json!({"shell":"bash","syntaxHint":format!("WSL ({distro}) at {linux}. Run Linux commands directly.")});
+        }
         runtime_context["gitRepo"] = json!(working_dir_is_git_repo(Some(working_dir)));
     }
     let latest_user_message = session_messages
@@ -539,14 +541,7 @@ pub(crate) fn build_model_request(session_id: &str) -> AgentRuntimeResult<ModelR
                         || metadata.get("fileCitations").is_some()
                 })
         }),
-        "hasImage": latest_user_message.is_some_and(|message| {
-            message
-                .get("blocks")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .any(|block| block.get("type").and_then(Value::as_str) == Some("image"))
-        }),
+        "hasImage": latest_user_message.is_some_and(has_image_input),
     });
     runtime_context["promptRecoverySignals"] = json!({
         "recentToolFailureCount": recent_tool_failure_count,
@@ -600,46 +595,10 @@ pub(crate) fn build_model_request(session_id: &str) -> AgentRuntimeResult<ModelR
     } else {
         Vec::new()
     });
-    // Spatiotemporal awareness: inject session time + workspace layout so the
-    // agent has a coherent sense of "how long I've been here" and "what's on
-    // screen right now". Session age is derived from the session's created_at
-    // timestamp; workspace layout comes from the host capability.
-    {
-        let now_ms = chrono::Utc::now().timestamp_millis();
-        let session_age_seconds =
-            (now_ms - super::helpers::iso_ms(&session_created_at)).max(0) as u64 / 1000;
-        let seconds_since_last_interaction = session_messages
-            .iter()
-            .rev()
-            .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
-            .and_then(|m| m.get("createdAt").and_then(Value::as_str))
-            .map(|t| (now_ms - super::helpers::iso_ms(t)).max(0) as u64 / 1000)
-            .unwrap_or(0);
-        let workspace = host_context
-            .get("workspace")
-            .cloned()
-            .unwrap_or_else(|| json!({}));
-        runtime_context["spatiotemporal"] = json!({
-            "session": {
-                "startedAt": session_created_at,
-                "ageSeconds": session_age_seconds,
-                "turnCount": turn_count,
-                "secondsSinceLastInteraction": seconds_since_last_interaction,
-            },
-            "workspace": workspace,
-        });
+    if let Some(workspace) = host_context.get("workspace") {
+        runtime_context["spatiotemporal"] = json!({"workspace": workspace});
     }
     let persona_context = prompt_policy::persona_context_from_value(&host_context["persona"]);
-    // Identity inference reads OS/Git/SSH/package-manager/editor signals and can
-    // reach the selected model through the prompt. Fail closed unless the
-    // Desktop host confirms the user's current explicit consent.
-    let computed_persona = computed_persona_for_turn(
-        host_context
-            .get("personaSignalsAllowed")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-    );
-    let first_used_at = state().lock().ok().and_then(|s| s.first_used_at.clone());
     let project_root = projects::snapshot_root(&session_snapshot);
     let prompt_report = build_system_prompt_report(
         &runtime_context,
@@ -659,8 +618,6 @@ pub(crate) fn build_model_request(session_id: &str) -> AgentRuntimeResult<ModelR
         previous_tool_telemetry.consecutive_failure_count,
         false,
         Some(prompt_delivery_mode),
-        computed_persona,
-        first_used_at.as_deref(),
     );
     let mut stable_system_prompt = prompt_report.stable_prefix_prompt.clone();
     if let Some(prefix) = subagent_system_prefix(&session_snapshot) {
@@ -845,6 +802,27 @@ pub(crate) fn build_model_request(session_id: &str) -> AgentRuntimeResult<ModelR
     })
 }
 
+fn has_image_input(message: &Value) -> bool {
+    message
+        .pointer("/metadata/inlineImages")
+        .and_then(Value::as_array)
+        .is_some_and(|items| !items.is_empty())
+        || message
+            .pointer("/metadata/fileAttachments")
+            .and_then(Value::as_array)
+            .is_some_and(|items| {
+                items.iter().any(|item| {
+                    item.get("path")
+                        .and_then(Value::as_str)
+                        .is_some_and(crate::native_backend::file_citations::path_is_raster_image)
+                })
+            })
+        || message
+            .get("blocks")
+            .and_then(Value::as_array)
+            .is_some_and(|items| items.iter().any(|item| item["type"] == "image"))
+}
+
 fn capability_operating_contract(
     supports_tools: bool,
     supports_images: bool,
@@ -852,46 +830,25 @@ fn capability_operating_contract(
     supports_video: bool,
     supports_pdf: bool,
 ) -> String {
-    let mut contract = vec![
-        "Capability operating contract (follow this as an operational reality; never claim unavailable perception or action):".to_string(),
-    ];
+    let mut contract = Vec::new();
     if !supports_tools {
-        contract.push(
-            "- You cannot call tools or perform external actions in this turn. Work only with supplied text and supported attachments; never claim that an external action was executed."
-                .to_string(),
-        );
+        contract.push("You cannot call tools or perform external actions.");
     }
     if !supports_images {
         contract.push(if supports_tools {
-            "- You cannot directly inspect pixels. Work as someone operating without direct sight: prefer semantic page maps, accessibility trees, OCR, document extraction, and textual evidence; do not choose screenshot-only paths. You may use an exposed image-generation tool, but cannot visually verify its result yourself."
-                .to_string()
+            "No vision. Use semantic maps or OCR."
         } else {
-            "- You cannot directly inspect pixels and have no tools to derive visual evidence. Ask for a textual description when it is necessary and never claim to have seen an image."
-                .to_string()
+            "No vision. Request descriptions if needed."
         });
-    } else if !supports_tools {
-        contract.push(
-            "- You may inspect attached images, but you cannot act on external software or call tools."
-                .to_string(),
-        );
     }
     if !supports_audio {
-        contract.push(
-            "- You cannot directly hear audio. Use an available transcription tool when one is explicitly exposed; otherwise request a transcript or description."
-                .to_string(),
-        );
+        contract.push("Audio requires transcripts.");
     }
     if !supports_video {
-        contract.push(
-            "- You cannot directly inspect video. Use exposed frame extraction or transcription paths; otherwise request a textual account of the relevant moments."
-                .to_string(),
-        );
+        contract.push("Video requires frames or transcripts.");
     }
     if !supports_pdf {
-        contract.push(
-            "- You cannot directly read PDF bytes. Use exposed document extraction and cite the extracted text; otherwise ask for the relevant text."
-                .to_string(),
-        );
+        contract.push("PDF requires extracted text.");
     }
     contract.join("\n")
 }
@@ -947,6 +904,20 @@ mod tests {
     }
 
     #[test]
+    fn desktop_image_signals_match_attachment_storage() {
+        assert!(has_image_input(
+            &json!({"metadata":{"fileAttachments":[{"path":"a.PNG"}]}})
+        ));
+        assert!(has_image_input(
+            &json!({"metadata":{"inlineImages":[{"id":"i"}]}})
+        ));
+        assert!(has_image_input(&json!({"blocks":[{"type":"image"}]})));
+        assert!(!has_image_input(
+            &json!({"metadata":{"inlineImages":[],"fileAttachments":[{"path":"a.md"}]}})
+        ));
+    }
+
+    #[test]
     fn every_tool_and_input_modality_combination_has_a_consistent_contract() {
         let mut observed = 0;
         for mask in 0_u8..32 {
@@ -957,15 +928,15 @@ mod tests {
             let pdf = mask & 16 != 0;
             let contract = capability_operating_contract(tools, images, audio, video, pdf);
             observed += 1;
-            assert!(contract.starts_with("Capability operating contract"));
+            assert_eq!(contract.is_empty(), tools && images && audio && video && pdf);
             assert_eq!(contract.contains("cannot call tools"), !tools);
-            assert_eq!(contract.contains("cannot directly hear audio"), !audio);
-            assert_eq!(contract.contains("cannot directly inspect video"), !video);
-            assert_eq!(contract.contains("cannot directly read PDF bytes"), !pdf);
+            assert_eq!(contract.contains("Audio requires"), !audio);
+            assert_eq!(contract.contains("Video requires"), !video);
+            assert_eq!(contract.contains("PDF requires"), !pdf);
             if images {
-                assert!(!contract.contains("cannot directly inspect pixels"));
+                assert!(!contract.contains("No vision"));
             } else {
-                assert!(contract.contains("cannot directly inspect pixels"));
+                assert!(contract.contains("No vision"));
             }
             assert!(!contract.contains("You are blind"));
             assert!(!contract.contains("You are deaf"));

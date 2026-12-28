@@ -374,7 +374,10 @@ mod tests {
 
     #[test]
     fn lsp_query_reads_the_shared_diagnostic_store() {
-        let path = "/tmp/lyra-agent-lsp-query.rs";
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("lyra-agent-lsp-query.rs");
+        std::fs::write(&file, "").unwrap();
+        let path = file.to_str().unwrap();
         lyra_lsp_core::upsert_diagnostics(
             path,
             vec![LspDiagnostic {

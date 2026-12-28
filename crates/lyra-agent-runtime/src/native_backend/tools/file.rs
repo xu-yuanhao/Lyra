@@ -177,54 +177,44 @@ pub(crate) fn tool_file_glob(session_id: &str, input: &Value) -> NativeToolResul
     let pattern = required_value_string(input, "pattern")?;
     let root = value_string(input, "root").unwrap_or_else(|| ".".to_string());
     let workspace_path = resolve_workspace_path(session_id, &root, false)?;
-    let compiled = Pattern::new(&pattern).map_err(|error| {
-        NativeToolFailure::new(
-            "bad_glob",
-            format!("invalid glob pattern: {error}"),
-            "Retry with a valid glob pattern such as **/*.rs.",
-        )
-    })?;
+    let compiled = globset::GlobBuilder::new(&pattern)
+        .literal_separator(true)
+        .build()
+        .map_err(|error| NativeToolFailure::new("bad_glob", error.to_string(), "Check the glob pattern."))?
+        .compile_matcher();
     let include_hidden = value_bool(input, "includeHidden", false);
     let limit = value_usize(input, "limit", DEFAULT_LIST_LIMIT, 2000);
-    // glob-0.3 quirk: `**/` cannot match zero directories in Pattern::matches
-    // (the empty match still has to consume the literal `/`), so `**/*.rs`
-    // silently misses root-level files. Retry with the `**/` prefix stripped;
-    // this also fixes `**/dir/**`-style patterns against their own subtree.
-    let bare_glob = pattern.strip_prefix("**/").and_then(|bare| {
-        if bare == pattern {
-            None
-        } else {
-            Pattern::new(bare).ok()
-        }
-    });
-    let mut files = Vec::new();
-    collect_workspace_files(
-        &workspace_path.root,
-        &workspace_path.absolute,
-        include_hidden,
-        MAX_SEARCH_FILES,
-        &mut files,
-    )?;
     let mut matches = Vec::new();
-    for path in files {
-        if matches.len() >= limit {
-            break;
-        }
-        let relative = path
-            .strip_prefix(&workspace_path.root)
-            .map(|path| path.to_string_lossy().replace('\\', "/"))
-            .unwrap_or_else(|_| path.display().to_string());
-        let file_name = path
-            .file_name()
-            .and_then(|value| value.to_str())
-            .unwrap_or("");
-        if compiled.matches(&relative)
-            || bare_glob
-                .as_ref()
-                .is_some_and(|bare| bare.matches(&relative))
-            || (!pattern.contains('/') && compiled.matches(file_name))
-        {
-            matches.push(json!({ "path": relative }));
+    // globset decides matches. Traverse explicit directory components even
+    // when broad discovery would skip them. Keep ignore files and link checks.
+    let base = &workspace_path.absolute;
+    let explicit: PathBuf = pattern.split('/')
+        .take_while(|part| !part.contains(['*', '?', '[', '{']))
+        .collect();
+    let prefix = base.join(explicit);
+    let walker = ignore::WalkBuilder::new(base)
+        .hidden(false)
+        .max_depth((!pattern.contains('/') && !pattern.contains("**")).then_some(1))
+        .follow_links(false)
+        .sort_by_file_name(|a, b| a.cmp(b))
+        .filter_entry(move |e| {
+            if e.depth() == 0 || prefix.starts_with(e.path()) {
+                return true;
+            }
+            let name = e.file_name().to_string_lossy();
+            (include_hidden || !name.starts_with('.'))
+                && !(e.file_type().is_some_and(|ty| ty.is_dir())
+                    && matches!(name.as_ref(), "target" | "node_modules" | ".git"))
+        })
+        .build();
+    for entry in walker {
+        let entry = entry.map_err(|e| NativeToolFailure::new("read_failed",e.to_string(),"Choose a readable directory."))?;
+        if !entry.file_type().is_some_and(|t| t.is_file()) { continue; }
+        let Ok(relative) = entry.path().strip_prefix(&workspace_path.root) else { continue };
+        let relative = relative.to_string_lossy().replace('\\', "/");
+        if entry.path().strip_prefix(&workspace_path.absolute).is_ok_and(|p| compiled.is_match(p)) {
+            matches.push(json!({"path":relative}));
+            if matches.len() >= limit { break; }
         }
     }
     Ok(NativeToolSuccess {
@@ -247,7 +237,7 @@ pub(crate) fn tool_file_grep(session_id: &str, input: &Value) -> NativeToolResul
     let pattern = required_value_string(input, "pattern")?;
     let root = value_string(input, "path").unwrap_or_else(|| ".".to_string());
     let workspace_path = resolve_workspace_path(session_id, &root, false)?;
-    let glob = value_string(input, "glob");
+    let glob = value_string(input, "glob").filter(|g| !matches!(g.as_str(), "*" | "**/*" | "**"));
     let case_insensitive = value_bool(input, "caseInsensitive", false);
     let context_lines = value_usize(input, "contextLines", 0, 10);
     let max_results = value_usize(input, "maxResults", 200, 2000);
@@ -399,6 +389,14 @@ pub(crate) fn collect_workspace_files(
     Ok(())
 }
 
+fn write_conflict(path: &str) -> NativeToolFailure {
+    NativeToolFailure::new(
+        "file_exists",
+        format!("{path} already exists. Nothing changed. Use a fresh path for new files or read the existing file before editing."),
+        "Do not overwrite an existing file to resolve a create-only conflict.",
+    ).with_detail(json!({"path":path,"changed":false,"reason":"already_exists"}))
+}
+
 pub(crate) fn tool_file_write(
     session_id: &str,
     turn_id: &str,
@@ -420,15 +418,8 @@ pub(crate) fn tool_file_write(
     let overwrite = value_bool(input, "overwrite", true);
     let workspace_path = resolve_workspace_path(session_id, &path, true)?;
     reject_if_running_worker_owns_path(session_id, &workspace_path.relative)?;
-    if workspace_path.absolute.exists() && !overwrite {
-        return Err(NativeToolFailure::new(
-            "file_exists",
-            format!(
-                "file already exists and overwrite=false: {}",
-                workspace_path.relative
-            ),
-            "Set overwrite=true on write_file, or use edit_file. write_file is a provider tool, not /tools/filesystem/write_file.",
-        ));
+    if !overwrite && workspace_path.absolute.try_exists().unwrap_or(false) {
+        return Err(write_conflict(&workspace_path.relative));
     }
     let before_exists = workspace_path.absolute.exists();
     let old = fs::read_to_string(&workspace_path.absolute).unwrap_or_default();
@@ -453,7 +444,23 @@ pub(crate) fn tool_file_write(
         &preview_diff,
     );
     capture_before_write(session_id, turn_id, &[&workspace_path.absolute]);
-    fs::write(&workspace_path.absolute, &content).map_err(|error| {
+    let target = &workspace_path.absolute;
+    let write = if overwrite {
+        fs::write(target, &content)
+    } else {
+        // Publish a complete new file without a check-then-overwrite race.
+        (|| -> std::io::Result<()> {
+            use std::io::Write;
+            let mut tmp = tempfile::NamedTempFile::new_in(target.parent().unwrap_or(Path::new(".")))?;
+            tmp.write_all(content.as_bytes())?;
+            tmp.persist_noclobber(target).map_err(|e| e.error)?;
+            Ok(())
+        })()
+    };
+    write.map_err(|error| {
+        if !overwrite && error.kind() == std::io::ErrorKind::AlreadyExists {
+            return write_conflict(&workspace_path.relative);
+        }
         NativeToolFailure::new(
             "write_failed",
             format!("failed to write file: {error}"),
@@ -956,7 +963,7 @@ pub(crate) fn tool_file_multiedit(
         })?;
     let default_path = value_string(input, "path");
     let mut staged: HashMap<PathBuf, (String, String, String)> = HashMap::new();
-    for edit in edits {
+    for (index, edit) in edits.iter().enumerate() {
         let path = value_string(edit, "path")
             .or_else(|| default_path.clone())
             .ok_or_else(|| {
@@ -981,13 +988,22 @@ pub(crate) fn tool_file_multiedit(
         let replace_all = value_bool(edit, "replaceAll", false);
         let workspace_path = resolve_workspace_path(session_id, &path, false)?;
         reject_if_running_worker_owns_path(session_id, &workspace_path.relative)?;
-        let entry = staged
-            .entry(workspace_path.absolute.clone())
-            .or_insert_with(|| {
-                let old = fs::read_to_string(&workspace_path.absolute).unwrap_or_default();
-                (workspace_path.relative.clone(), old.clone(), old)
-            });
-        entry.2 = apply_fuzzy_replacement(&entry.2, &old_string, &new_string, replace_all)?;
+        let entry = match staged.entry(workspace_path.absolute.clone()) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let old = fs::read_to_string(&workspace_path.absolute).map_err(|err| {
+                    NativeToolFailure::new("read_failed", format!("{}: {err}", workspace_path.relative),
+                        "Check the source path and encoding before editing.")
+                })?;
+                entry.insert((workspace_path.relative.clone(), old.clone(), old))
+            }
+        };
+        entry.2 = apply_fuzzy_replacement(&entry.2, &old_string, &new_string, replace_all)
+            .map_err(|mut failure| {
+                failure.message = format!("{} edit {}/{}: {}. No edits committed.",
+                    entry.0, index + 1, edits.len(), failure.message);
+                failure
+            })?;
     }
     let mut diffs = Vec::new();
     let mut changed_files = Vec::new();

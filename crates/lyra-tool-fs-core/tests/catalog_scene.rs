@@ -152,57 +152,11 @@ fn tool_directory_listing_rejects_local_filesystem_paths() {
 }
 
 #[test]
-fn design_quality_tool_has_native_schema_and_bilingual_search_intent() {
+fn design_references_are_optional_and_audit_is_absent() {
     let registry = ToolFsRegistry::default();
-    let manifest = registry
-        .inspect_path("/tools/design/quality")
-        .expect("design quality manifest");
-    assert_eq!(manifest.handle.as_deref(), Some("design_quality"));
-    assert_eq!(
-        manifest.input_schema["properties"]["action"]["enum"],
-        serde_json::json!(["list_rules", "read_rule", "audit_source", "audit_rendered"])
-    );
-    for property in [
-        "ruleId",
-        "path",
-        "includeGlobs",
-        "excludeGlobs",
-        "categories",
-        "ruleIds",
-        "surfaceKind",
-        "url",
-        "targetSelector",
-        "viewport",
-        "maxFiles",
-        "maxElements",
-        "maxFindings",
-        "includeScreenshot",
-    ] {
-        assert!(
-            manifest.input_schema["properties"].get(property).is_some(),
-            "missing design quality schema field {property}"
-        );
-    }
-
-    for query in [
-        "UI quality audit remove template AI slop",
-        "design quality audit frontend",
-    ] {
-        let results = registry
-            .search(query, None, 0, 8, ToolScene::General)
-            .expect("design quality search");
-        assert!(
-            results
-                .results
-                .iter()
-                .any(|result| result.path == "/tools/design/quality"),
-            "{query} -> {:?}",
-            results
-                .results
-                .iter()
-                .map(|result| result.path.as_str())
-                .collect::<Vec<_>>()
-        );
+    assert!(registry.inspect_path("/tools/design/quality").is_err());
+    for path in ["/tools/design/reference", "/tools/design/extract_reference"] {
+        assert!(registry.inspect_path(path).is_ok());
     }
 }
 

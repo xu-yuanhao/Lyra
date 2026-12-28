@@ -879,9 +879,9 @@ fn model_loop_progress_guard_synthesizes_repeated_identical_tool_rounds() {
                 .get("content")
                 .and_then(Value::as_str)
                 .is_some_and(|content| {
-                    content.contains("dynamic progress guard")
+                    content.contains("Repeated calls yielded no new evidence")
                         && content.contains("lyra_clarification_ask")
-                        && content.contains("Plain assistant questions r non-blocking")
+                        && content.contains("Stop task tools and answer from evidence")
                         && !content.contains("ask one precise clarification question")
                 })
     }));

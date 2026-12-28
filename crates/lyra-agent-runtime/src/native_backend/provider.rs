@@ -10,7 +10,6 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use lyra_tool_fs_core::PROVIDER_VISIBLE_TOOL_NAMES;
 use std::collections::{HashSet, VecDeque};
 use std::future::Future;
-use std::pin::Pin;
 use std::sync::Mutex as StdMutex;
 
 mod cache_state;
@@ -46,10 +45,10 @@ const MAX_CONTINUATION_RETRIES: u8 = 4;
 /// mid-stream failure after a committed delta is never replayed.
 const MAX_STREAM_TRANSPORT_RETRIES: u8 = 2;
 const MAX_PROVIDER_IMAGE_TOOL_BYTES: u64 = 8 * 1024 * 1024;
-const MAX_TOKENS_CONTINUATION_PROMPT: &str = "Previous response was cut off by output token limit, not finished. Continue the same response exactly where it stopped. Do not repeat, restart, apologize, or re-introduce. Output only continuation.";
+const MAX_TOKENS_CONTINUATION_PROMPT: &str = "Output limit reached. Resume exactly at the cutoff. Output only continuation.";
 const MAX_TOKENS_EXHAUSTED_VISIBLE_NOTE: &str =
     "[Auto continuation limit reached. Reply \"continue\" for remaining output.]";
-const PROGRESS_GUARD_FINAL_SYNTHESIS_PROMPT: &str = "Lyra's dynamic progress guard detected repeated identical tool calls with no new provider-visible evidence. Do not call more task tools in this response. Produce the best possible final answer from gathered evidence. If task is incomplete, state attempted work, exact blocker, and one next action. Do not ask member to restate the same request. Only exception: if completion truly needs missing member decision, call lyra_clarification_ask. Plain assistant questions r non-blocking and must not be used to wait.";
+const PROGRESS_GUARD_FINAL_SYNTHESIS_PROMPT: &str = "Repeated calls yielded no new evidence. Stop task tools and answer from evidence. If incomplete, state attempts, blocker and next action. Only call lyra_clarification_ask for a required decision.";
 
 const PROVIDER_MIN_CONCURRENCY: usize = 1;
 const PROVIDER_INITIAL_CONCURRENCY: usize = 2;

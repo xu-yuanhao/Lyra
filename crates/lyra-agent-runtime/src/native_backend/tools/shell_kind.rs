@@ -16,6 +16,112 @@
 
 use std::sync::OnceLock;
 
+// Git Bash interprets /s as drive S:. Preserve native CLI switches without
+// disabling POSIX path translation for unrelated programs and pipelines.
+fn native_switches(command: &str) -> Option<String> {
+    if command.contains([';', '|', '&', '\n', '\r', '\x60', '$']) {
+        return None;
+    }
+    let mut words = command.split_ascii_whitespace();
+    let exe = words
+        .next()?
+        .rsplit(['/', '\\'])
+        .next()?
+        .trim_matches('"')
+        .to_ascii_lowercase();
+    if !matches!(
+        exe.trim_end_matches(".exe"),
+        "diskpart"
+            | "pnputil"
+            | "dism"
+            | "bcdedit"
+            | "reg"
+            | "sc"
+            | "schtasks"
+            | "tasklist"
+            | "taskkill"
+            | "robocopy"
+            | "xcopy"
+            | "icacls"
+            | "cmd"
+            | "netsh"
+            | "ipconfig"
+            | "systeminfo"
+            | "fsutil"
+            | "chkdsk"
+            | "sfc"
+    ) {
+        return None;
+    }
+    let args: Vec<_> = words.map(|word| word.trim_matches(['\'', '"'])).collect();
+    let mut switches = Vec::new();
+    for arg in &args {
+        let Some(flag) = arg.strip_prefix('/') else {
+            continue;
+        };
+        let name = flag.split(':').next()?;
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'?' || c == b'-')
+        {
+            continue;
+        }
+        if !args
+            .iter()
+            .any(|v| v != arg && v.starts_with(*arg) && v[1..].contains('/'))
+        {
+            if !flag.contains(['/', '\\']) {
+                switches.push(*arg);
+            }
+        }
+    }
+    (!switches.is_empty()).then(|| switches.join(";"))
+}
+
+#[cfg(windows)]
+#[test]
+fn git_bash_forwards_native_switches_without_touching_a_disk() {
+    let Some(shell) = find_git_bash() else { return };
+    let cmd = build_shell_command(
+        ShellKind::GitBash,
+        &shell,
+        "diskpart /s usb_make_diskpart.txt",
+        None,
+    );
+    // Reuse only the environment rule on a harmless argument dumper.
+    let switches = cmd
+        .as_std()
+        .get_envs()
+        .find(|(k, _)| *k == "MSYS2_ARG_CONV_EXCL")
+        .and_then(|(_, v)| v)
+        .expect("switch rule")
+        .to_owned();
+    let probe = std::process::Command::new(shell)
+        .env("MSYS2_ARG_CONV_EXCL", switches)
+        .args([
+            "-lc",
+            r#"powershell.exe -NoProfile -Command 'Write-Output' /s usb_make_diskpart.txt"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&probe.stdout).contains("/s"));
+}
+
+#[test]
+fn windows_switches_are_scoped() {
+    assert_eq!(
+        native_switches("diskpart /s usb_make_diskpart.txt").as_deref(),
+        Some("/s")
+    );
+    assert_eq!(
+        native_switches("PNPUTIL.EXE /enum-devices /connected").as_deref(),
+        Some("/enum-devices;/connected")
+    );
+    assert_eq!(native_switches("cat /s/file"), None);
+    assert_eq!(native_switches("diskpart /s file && cat /src"), None);
+}
+
 use serde_json::{Value, json};
 use tokio::process::Command;
 
@@ -53,7 +159,7 @@ impl ShellKind {
     pub fn syntax_hint(&self) -> &'static str {
         match self {
             Self::GitBash => {
-                "Use POSIX/bash syntax. Quote paths with spaces using double quotes. Redirect to /dev/null, not nul. Use rm, ls, cat, grep — not del, dir, type, findstr."
+                "Use Bash syntax and /dev/null."
             }
             Self::PowerShell => {
                 "Use Windows PowerShell syntax. Use Remove-Item instead of rm, Get-ChildItem instead of ls. Variables: $env:VAR. Quote paths with spaces using single or double quotes."
@@ -366,7 +472,7 @@ pub fn posix_to_windows(posix_path: &str) -> String {
     // /cygdrive/c/... format
     if let Some(rest) = posix_path.strip_prefix("/cygdrive/") {
         if let Some(drive) = rest.chars().next() {
-            if drive.is_ascii_alphabetic() {
+            if drive.is_ascii_alphabetic() && (rest.len() == 1 || rest.as_bytes()[1] == b'/') {
                 let remainder = &rest[1..];
                 let drive_upper = drive.to_ascii_uppercase();
                 let rest = if remainder.is_empty() {
@@ -382,7 +488,7 @@ pub fn posix_to_windows(posix_path: &str) -> String {
     if posix_path.starts_with('/') {
         let rest = &posix_path[1..];
         if let Some(drive) = rest.chars().next() {
-            if drive.is_ascii_alphabetic() {
+            if drive.is_ascii_alphabetic() && (rest.len() == 1 || rest.as_bytes()[1] == b'/') {
                 let remainder = &rest[1..];
                 let drive_upper = drive.to_ascii_uppercase();
                 let rest = if remainder.is_empty() {
@@ -432,6 +538,21 @@ pub fn build_shell_command(
                 format!("eval {quoted}")
             };
             let mut cmd = Command::new(shell_path);
+            if let Some(flags) = native_switches(command) {
+                let old = std::env::var("MSYS2_ARG_CONV_EXCL").unwrap_or_default();
+                if old != "*" {
+                    cmd.env(
+                        "MSYS2_ARG_CONV_EXCL",
+                        if old.is_empty() {
+                            flags
+                        } else {
+                            format!("{old};{flags}")
+                        },
+                    );
+                }
+            }
+            // Respect Git Bash pipeline semantics, including an explicit
+            // "set -o pipefail" in scripts that require every stage to succeed.
             cmd.args(["-lc", &script]);
             cmd
         }
@@ -460,6 +581,19 @@ pub fn build_shell_command(
             let quoted = single_quote_for_eval(&normalized);
             let script = format!("eval {quoted}");
             let mut cmd = Command::new(shell_path);
+            if let Some(flags) = native_switches(command) {
+                let old = std::env::var("MSYS2_ARG_CONV_EXCL").unwrap_or_default();
+                if old != "*" {
+                    cmd.env(
+                        "MSYS2_ARG_CONV_EXCL",
+                        if old.is_empty() {
+                            flags
+                        } else {
+                            format!("{old};{flags}")
+                        },
+                    );
+                }
+            }
             cmd.args(["-lc", &script]);
             cmd
         }
@@ -487,7 +621,7 @@ pub fn shell_context_block() -> Value {
     #[cfg(not(windows))]
     {
         json!({
-            "shell": "sh",
+            "shell": if std::path::Path::new("/bin/bash").is_file() { "bash" } else { "sh" },
             "syntaxHint": ShellKind::Posix.syntax_hint(),
             "rule": "The working directory is set automatically. Pass another directory with the workdir parameter. Do not change directory inside the command."
         })

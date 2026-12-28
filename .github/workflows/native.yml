@@ -1,0 +1,38 @@
+name: Native release
+on:
+  push:
+    branches: [release/desktop-0.1.0]
+    paths: ['crates/**','Cargo.*','.github/workflows/native.yml','desktop/vendor/genoffice/native/**']
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-15, macos-15-intel, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 70
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: "2"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxdo-dev libxtst-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libdbus-1-dev
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked --release -p lyrad --bins
+      - run: cargo build --locked --release --manifest-path desktop/vendor/genoffice/native/xlsx-engine/Cargo.toml --target-dir target
+      - shell: bash
+        run: |
+          mkdir native
+          for bin in lyrad lyra-agent-host lyra-terminal-host lyra-scheduler-host lyra-files-host xlsx-sidecar; do
+            suffix=""
+            if [ "$RUNNER_OS" = Windows ]; then suffix=.exe; fi
+            cp "target/release/$bin$suffix" native/
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.os }}
+          path: native

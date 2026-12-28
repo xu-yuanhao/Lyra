@@ -6,7 +6,6 @@ type Key = (String, String);
 #[derive(Default)]
 struct Registry {
     active: std::collections::HashMap<Key, Slot>,
-    idle: Option<Index>,
 }
 fn registry() -> &'static Mutex<Registry> {
     static REG: OnceLock<Mutex<Registry>> = OnceLock::new();
@@ -66,13 +65,7 @@ pub(crate) async fn begin_shell_capture(session_id: &str, turn_id: &str) -> Opti
             .or_default()
             .clone();
         slot.get_or_init(|| {
-            let cached = registry().lock().unwrap().idle.take_if(|i| i.root == root);
-            let index = if let Some(mut i) = cached {
-                i.sync(true);
-                i
-            } else {
-                Index::start(root)
-            };
+            let index = Index::start(root);
             Mutex::new(index)
         });
         ShellCapture { key, slot }
@@ -95,13 +88,6 @@ pub(crate) fn seal_shell_turn(session: &str, turn: &str) {
     if let Some(slot) = slot {
         let c = ShellCapture { key, slot };
         c.flush(true);
-        if let Ok(cell) = Arc::try_unwrap(c.slot)
-            && let Some(m) = cell.into_inner()
-            && let Ok(i) = m.into_inner()
-        {
-            let previous = registry().lock().unwrap().idle.replace(i);
-            drop(previous);
-        }
     }
 }
 impl ShellCapture {

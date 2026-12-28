@@ -121,7 +121,7 @@ pub(super) fn provider_messages_from_agent_message(
     } else {
         content_from_blocks(message, &blocks, text, options, output)
     };
-    let content = if role == "user" {
+    let content = if role == "user" && !text.contains('⟦') {
         content.map(repeat_user_query_in_provider_content)
     } else {
         content
@@ -155,7 +155,38 @@ pub(super) fn provider_messages_from_agent_message(
         let provider_inline_images = enrich_inline_images_for_provider(&effective_inline_images);
         let merged = merge_user_content_with_inline_images(role, merged, &provider_inline_images);
         let merged = if role == "user" && !provider_inline_images.is_empty() {
-            if text_has_inline_image_markers(text) {
+            // Resolve file markers only against this message's validated image attachments.
+            let mut merged = merged;
+            let mut inline = text_has_inline_image_markers(text);
+            if !file_images.is_empty()
+                && file_images.iter().all(|image| {
+                    image["id"]
+                        .as_str()
+                        .is_some_and(|id| text.contains(&format!("⟦file:{id}⟧")))
+                })
+            {
+                let expand = |part: &mut Value| {
+                    if let Value::String(value) = part {
+                        for image in &file_images {
+                            if let Some(id) = image["id"].as_str() {
+                                *value = value
+                                    .replace(&format!("⟦file:{id}⟧"), &format!("⟦image:{id}⟧"));
+                            }
+                        }
+                    }
+                };
+                if let Some(parts) = merged.as_array_mut() {
+                    for part in parts {
+                        if let Some(t) = part.get_mut("text") {
+                            expand(t)
+                        }
+                    }
+                } else {
+                    expand(&mut merged)
+                }
+                inline = true;
+            }
+            if inline {
                 expand_inline_image_markers_in_content(
                     merged,
                     &provider_inline_images,

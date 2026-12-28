@@ -183,6 +183,54 @@ pub(crate) fn tool_activity(
     })
 }
 
+pub(crate) fn settle_shell(session_id: &str, turn_id: &str, id: &str, mut output: Value) {
+    let updated = {
+        let Ok(mut state) = state().lock() else {
+            return;
+        };
+        let Some(session) = state.sessions.get_mut(session_id) else {
+            return;
+        };
+        let Some(tool) = session.snapshot["tools"].as_array_mut().and_then(|ts| {
+            ts.iter_mut()
+                .find(|t| t["id"] == id && t["input"]["turnId"] == turn_id && t["name"] == "shell")
+        }) else {
+            return;
+        };
+        if tool["status"] != "running" && tool["output"]["raw"]["stillRunning"] != true {
+            return;
+        }
+        if tool["output"]["raw"]["pid"].is_number()
+            && tool["output"]["raw"]["pid"] != output["raw"]["pid"]
+        {
+            return;
+        }
+        if let Some(old) = tool["output"]["raw"].as_object() {
+            for (key, value) in old {
+                if output["raw"].get(key).is_none() {
+                    output["raw"][key] = value.clone();
+                }
+            }
+        }
+        tool["status"] = json!(if output["raw"]["cancelledByTurn"] == true {
+            "cancelled"
+        } else if output["raw"]["success"] == true {
+            "completed"
+        } else {
+            "failed"
+        });
+        tool["finishedAt"] = json!(now());
+        tool["output"] = output;
+        let updated = tool.clone();
+        let _ = state.save_state();
+        updated
+    };
+    emit_with_callback(
+        &event_callback(),
+        json!({"kind":"toolUpdated","sessionId":session_id,"turnId":turn_id,"tool":updated}),
+    );
+}
+
 pub(crate) fn record_tool_activity(
     session_id: &str,
     turn_id: &str,
@@ -198,6 +246,7 @@ pub(crate) fn record_tool_activity(
             .or_insert_with(|| Value::String(turn_id.to_string()));
     }
     if event_kind == "toolFinished" {
+        super::command_log::record(session_id, turn_id, &tool);
         if let Some(tool_call_id) = tool.get("id").and_then(Value::as_str) {
             crate::native_backend::streaming_preview_state::clear_streaming_diff_preview_state(
                 session_id,
@@ -206,6 +255,7 @@ pub(crate) fn record_tool_activity(
             );
         }
     }
+    let mut parent = None;
     let ui_message_id = tool_ui_message_id(session_id, turn_id, &tool);
     let (callback, committed_message) = match state().lock() {
         Ok(mut state) => {
@@ -216,6 +266,7 @@ pub(crate) fn record_tool_activity(
                 if session.snapshot.get("activeTurnId").and_then(Value::as_str) != Some(turn_id) {
                     return;
                 }
+                parent = parent_session_id_of(&session.snapshot);
                 if event_kind == "toolStarted"
                     && let (Some(message_id), Some(tool_id)) = (
                         ui_message_id.as_deref(),
@@ -223,6 +274,17 @@ pub(crate) fn record_tool_activity(
                     )
                 {
                     committed_message = append_tool_block_to_message(session, message_id, tool_id);
+                }
+                if tool["output"]["raw"]["stillRunning"] == true
+                    && session.snapshot["tools"].as_array().is_some_and(|ts| {
+                        ts.iter().any(|t| {
+                            t["id"] == tool["id"]
+                                && t["output"]["raw"]["pid"] == tool["output"]["raw"]["pid"]
+                                && t["output"]["raw"]["stillRunning"] == false
+                        })
+                    })
+                {
+                    return;
                 }
                 upsert_tool(&mut session.snapshot, tool.clone());
                 if event_kind == "toolFinished" {
@@ -268,6 +330,9 @@ pub(crate) fn record_tool_activity(
         "turnId": turn_id,
         "tool": tool,
     });
+    if let Some(parent) = parent {
+        event["tool"]["parentSessionId"] = Value::String(parent);
+    }
     if let Some(message_id) = ui_message_id.filter(|message_id| !message_id.is_empty()) {
         event["messageId"] = Value::String(message_id);
     }
@@ -404,9 +469,6 @@ pub(crate) fn record_tool_progress(session_id: &str, turn_id: &str, tool: Value)
 }
 
 fn tool_ui_message_id(session_id: &str, turn_id: &str, tool: &Value) -> Option<String> {
-    if tool.get("name").and_then(Value::as_str) == Some("clarification") {
-        return None;
-    }
     crate::native_backend::turns::active_ui_message_id(session_id, turn_id).or_else(|| {
         (tool.get("status").and_then(Value::as_str) == Some("running"))
             .then(|| {
@@ -442,7 +504,24 @@ pub(crate) fn record_context_compression_tool(
     token_before: Option<usize>,
     token_after: Option<usize>,
 ) {
-    let tool_id = format!("context-compress-{turn_id}");
+    record_compression_step(
+        session_id,
+        turn_id,
+        &format!("context-compress-{turn_id}"),
+        status,
+        token_before,
+        token_after,
+    );
+}
+
+pub(crate) fn record_compression_step(
+    session_id: &str,
+    turn_id: &str,
+    tool_id: &str,
+    status: &str,
+    token_before: Option<usize>,
+    token_after: Option<usize>,
+) {
     let tool_status = match status {
         "running" => "running",
         "failed" => "failed",
@@ -461,7 +540,7 @@ pub(crate) fn record_context_compression_tool(
     let mut tool = json!({
         "id": tool_id,
         "name": "context_compress",
-        "label": "",
+        "label": "Context compression",
         "status": tool_status,
         "input": { "turnId": turn_id },
         "output": output,
@@ -675,13 +754,22 @@ pub(crate) fn settle_tool_join_timeout(
         .or_else(|| call.arguments.get("operation"))
         .and_then(Value::as_str)
         .unwrap_or("");
+    let (name, action) = if call.name == "exec_command" {
+        ("shell", "run")
+    } else if call.name == "grep" {
+        ("file", "grep")
+    } else if call.name == "read_file" {
+        ("file", "read")
+    } else {
+        (call.name.as_str(), action)
+    };
     record_tool_activity(
         session_id,
         turn_id,
         tool_activity(
             &call.id,
-            &call.name,
-            &tool_label(&call.name, action),
+            name,
+            &tool_label(name, action),
             "failed",
             call.arguments.clone(),
             Some(output.clone()),
@@ -767,6 +855,7 @@ pub(crate) fn tool_label(name: &str, action: &str) -> String {
         ("file", "read") => "Read file",
         ("file", "list") => "Listed files",
         ("file", "glob") => "Matched files",
+        ("file", "grep") => "Searched code text",
         ("file", "write") => "Wrote file",
         ("file", "edit") => "Edited file",
         ("file", "multiedit") => "Edited files",
@@ -811,6 +900,14 @@ pub(crate) fn tool_label(name: &str, action: &str) -> String {
 }
 
 pub(crate) fn format_terminal_output(action: &str, value: &Value) -> String {
+    if value["ok"] == false || matches!(value["status"].as_str(), Some("blocked" | "failed")) {
+        let reason = value["message"]
+            .as_str()
+            .or_else(|| value.pointer("/error/message").and_then(Value::as_str))
+            .or_else(|| value["content"].as_str())
+            .unwrap_or("Terminal request failed");
+        return format!("terminal.{action}: {reason}");
+    }
     if action == "list" {
         let terminals = value
             .get("terminals")
@@ -818,7 +915,10 @@ pub(crate) fn format_terminal_output(action: &str, value: &Value) -> String {
             .cloned()
             .unwrap_or_default();
         if terminals.is_empty() {
-            return format!("No terminal sessions are available. Shell profiles: {}", value["profiles"]);
+            return format!(
+                "No terminal sessions are available. Shell profiles: {}",
+                value["profiles"]
+            );
         }
         let rows = terminals
             .iter()
@@ -836,7 +936,11 @@ pub(crate) fn format_terminal_output(action: &str, value: &Value) -> String {
                     .get("title")
                     .and_then(Value::as_str)
                     .unwrap_or("Terminal");
-                let access = if terminal["readOnly"] == true { "read-only" } else { "owned" };
+                let access = if terminal["readOnly"] == true {
+                    "read-only"
+                } else {
+                    "owned"
+                };
                 format!("- {target_type} {title} ({session_id}) {access}")
             })
             .collect::<Vec<_>>()

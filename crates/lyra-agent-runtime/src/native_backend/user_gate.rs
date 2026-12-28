@@ -1211,6 +1211,8 @@ mod tests {
             )
             .expect("create session");
         let session_id = created["id"].as_str().expect("session id").to_string();
+        let turn_id = crate::native_backend::tests::start_test_runtime_turn(&session_id);
+        let permission_turn = turn_id.clone();
         let clarification_id = format!("clar-hold-{session_id}");
         let sibling_id = format!("clar-sibling-{session_id}");
         let permission_id = format!("perm-sibling-{session_id}");
@@ -1230,7 +1232,7 @@ mod tests {
                 ClarificationRequest {
                     id: clarification_id.clone(),
                     session_id: session_id.clone(),
-                    turn_id: "turn-hold".to_string(),
+                    turn_id: turn_id.clone(),
                     tool_call_id: "tool-hold".to_string(),
                     question: "Which style?".to_string(),
                     i18n_key: None,
@@ -1253,7 +1255,7 @@ mod tests {
             UserGateKind::Clarification,
             &clarification_id,
             &session_id,
-            "turn-hold",
+            &turn_id,
             json!({ "question": "Which style?" }),
         );
         let release = arm_test_auto_resolve_hold();
@@ -1266,7 +1268,7 @@ mod tests {
         .await;
         assert!(!auto.is_finished(), "auto-resolve finished before the hold");
 
-        tool_plan_finalize(&session_id, "turn-hold", &json!({}))
+        tool_plan_finalize(&session_id, &turn_id, &json!({}))
             .expect("plan review must open while auto-resolve is thinking");
 
         // Parallel waits belong to the same active turn. Different turn IDs
@@ -1275,7 +1277,7 @@ mod tests {
         let sibling_task = tokio::spawn(wait_for_clarification_async(ClarificationRequest {
             id: sibling_id.clone(),
             session_id: sibling_session,
-            turn_id: "turn-hold".to_string(),
+            turn_id: turn_id.clone(),
             tool_call_id: "tool-sibling".to_string(),
             question: "Keep going?".to_string(),
             i18n_key: None,
@@ -1306,7 +1308,7 @@ mod tests {
                 PermissionRequest {
                     id: permission_id,
                     session_id: permission_session,
-                    turn_id: "turn-hold".to_string(),
+                    turn_id: permission_turn,
                     tool_call_id: "tool-perm".to_string(),
                     action: "exec_command".to_string(),
                     risk: "shell".to_string(),

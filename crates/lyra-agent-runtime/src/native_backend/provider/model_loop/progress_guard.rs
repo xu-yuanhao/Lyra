@@ -2,6 +2,9 @@ use super::*;
 
 #[derive(Debug, Default)]
 pub(crate) struct ModelLoopProgressGuard {
+    last_execution: Option<(u64, usize)>,
+    evidence: std::collections::HashSet<u64>,
+    stale_reads: usize,
     last_fingerprint: Option<String>,
     repeated_occurrences: usize,
     pub(super) browser_loop_detector: browser_loop_detector::BrowserLoopDetector,
@@ -26,11 +29,96 @@ pub(crate) enum ModelLoopProgressAction {
 }
 
 impl ModelLoopProgressGuard {
+    // Compare whole rounds, never isolated calls from a parallel batch.
+    // Keep this separate from dispatch, permissions and exact-call deduplication.
+    pub(super) fn observe_execution_evidence(
+        &mut self,
+        calls: &[ModelToolCall],
+        outputs: &[Value],
+    ) {
+        use std::hash::{Hash, Hasher};
+        let previous = self.last_execution.take();
+        let stale = std::mem::take(&mut self.stale_reads);
+        if calls.is_empty() || calls.len() != outputs.len() {
+            return;
+        }
+        let mut digest = std::collections::hash_map::DefaultHasher::new();
+        let (mut total, mut fresh) = (0, 0);
+        for (call, result) in calls.iter().zip(outputs) {
+            call.name.hash(&mut digest);
+            let error = &result["error"];
+            if error["code"] == "invalid_command_arguments" {
+                error["message"].as_str().hash(&mut digest);
+                continue;
+            }
+            let raw = &result["raw"];
+            let Some(command) = call.arguments["command"].as_str() else {
+                return;
+            };
+            let Some(stdout) = raw["stdout"].as_str() else {
+                return;
+            };
+            if call.name != "exec_command"
+                || stdout.trim().is_empty()
+                || raw["exitCode"] != 0
+                || raw["stillRunning"] == true
+                || raw["stdoutTruncated"] == true
+                || raw["stderrTruncated"] == true
+                || tool_output_failed(result)
+                || tool_output_cancelled(result)
+            {
+                return;
+            }
+
+            command.hash(&mut digest);
+            let mut args = call.arguments.clone();
+            if let Some(obj) = args.as_object_mut() {
+                obj.remove("max_output_tokens");
+            }
+            args.hash(&mut digest);
+            stdout.hash(&mut digest);
+            raw["stderr"].hash(&mut digest);
+            for line in stdout.lines().map(str::trim).filter(|l| l.len() >= 12) {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                line.hash(&mut h);
+                total += 1;
+                fresh += usize::from(self.evidence.insert(h.finish()));
+                if self.evidence.len() >= 32768 {
+                    self.evidence.clear();
+                }
+            }
+        }
+        if total >= 8 && fresh * 5 <= total {
+            self.stale_reads = stale + 1;
+        } else {
+            self.stale_reads = 0;
+        }
+        let key = digest.finish();
+        let count = previous
+            .filter(|(old, _)| *old == key)
+            .map_or(1, |(_, n)| n + 1);
+        self.last_execution = Some((key, count));
+    }
+
     pub(super) fn observe_tool_round(
         &mut self,
         calls: &[ModelToolCall],
         provider_results: &[String],
     ) -> ModelLoopProgressAction {
+        if let Some((_, count)) = self.last_execution
+            && count >= REPEATED_TOOL_ROUND_HARD_OCCURRENCES
+        {
+            return ModelLoopProgressAction::Synthesize {
+                reason: "repeated_command_without_new_evidence",
+                observed_occurrences: count,
+            };
+        }
+        if self.stale_reads >= 3 {
+            return ModelLoopProgressAction::Warn {
+                reason: "evidence_reused",
+                observed_occurrences: std::mem::take(&mut self.stale_reads),
+            };
+        }
         if calls.is_empty() {
             self.last_fingerprint = None;
             self.repeated_occurrences = 0;
@@ -301,5 +389,104 @@ mod cancellation_classification_tests {
         let cancelled = cancelled;
         assert!(tool_output_cancelled(&cancelled));
         assert!(!(!tool_output_cancelled(&cancelled) && tool_output_failed(&cancelled)));
+    }
+}
+
+#[test]
+fn repeated_execution_requires_stalled_evidence() {
+    let mut guard = ModelLoopProgressGuard::default();
+    let mut round = |i, text: &str, budget, invalid| {
+        let calls = [ModelToolCall {
+            id: format!("{i}"),
+            name: "exec_command".into(),
+            arguments: json!({"command":format!("read {i}"),"max_output_tokens":budget}),
+        }];
+        let output = if invalid {
+            json!({"error":{"code":"invalid_command_arguments","message":"invalid limit"}})
+        } else {
+            json!({"raw":{"exitCode":0,"stdout":text,"pid":i}})
+        };
+        guard.observe_execution_evidence(&calls, &[output]);
+        matches!(
+            guard.observe_tool_round(&calls, &[text.to_owned()]),
+            ModelLoopProgressAction::Synthesize { .. }
+        )
+    };
+    for i in 1..10 {
+        assert!(!round(i, &format!("new {i}"), i, false));
+    }
+    for i in 1..10 {
+        assert!(!round(i, "same", 1, false));
+    }
+    for i in 1..=5 {
+        assert_eq!(round(42, "same", i, false), i == 5);
+    }
+    for i in 1..=5 {
+        assert_eq!(round(i, "", i, true), i == 5);
+    }
+}
+
+#[test]
+#[ignore = "requires a local, sanitized command trace"]
+fn replay_execution_progress() {
+    let data = std::fs::read(std::env::var_os("LYRA_TRACE").unwrap()).unwrap();
+    let trace: Vec<Vec<(String, Value, Value)>> = serde_json::from_slice(&data).unwrap();
+    let mut guard = ModelLoopProgressGuard::default();
+    let mut warnings = 0;
+    let mut stops = 0;
+    for round in &trace {
+        let calls = round
+            .iter()
+            .enumerate()
+            .map(|(i, (name, args, _))| ModelToolCall {
+                id: i.to_string(),
+                name: name.clone(),
+                arguments: args.clone(),
+            })
+            .collect::<Vec<_>>();
+        let outputs = round.iter().map(|(_, _, o)| o.clone()).collect::<Vec<_>>();
+        let visible = outputs
+            .iter()
+            .map(|o| o["content"].as_str().unwrap_or_default().to_string())
+            .collect::<Vec<_>>();
+        guard.observe_execution_evidence(&calls, &outputs);
+        match guard.observe_tool_round(&calls, &visible) {
+            ModelLoopProgressAction::Warn { .. } => warnings += 1,
+            ModelLoopProgressAction::Synthesize { .. } => stops += 1,
+            _ => {}
+        }
+    }
+    println!(
+        "{} rounds, {warnings} reviews, {stops} synthesis requests",
+        trace.len()
+    );
+}
+
+#[test]
+fn changing_queries_only_prompt_review_when_evidence_repeats() {
+    let mut guard = ModelLoopProgressGuard::default();
+    for i in 0..400 {
+        let calls = [ModelToolCall {
+            id: i.to_string(),
+            name: "exec_command".into(),
+            arguments: json!({"command":format!("read {i}")}),
+        }];
+        let output = (0..20)
+            .map(|line| format!("source line {} in file {}", line, i.min(396)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        guard.observe_execution_evidence(&calls, &[json!({"raw":{"exitCode":0,"stdout":output}})]);
+        let action = guard.observe_tool_round(&calls, &[output]);
+        if i == 399 {
+            assert!(matches!(
+                action,
+                ModelLoopProgressAction::Warn {
+                    reason: "evidence_reused",
+                    ..
+                }
+            ));
+        } else {
+            assert!(matches!(action, ModelLoopProgressAction::Continue));
+        }
     }
 }

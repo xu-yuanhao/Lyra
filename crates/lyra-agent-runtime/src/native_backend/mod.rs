@@ -12,7 +12,6 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use glob::Pattern;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use url::Url;
@@ -56,6 +55,7 @@ pub(crate) const LEGACY_DEFAULT_SESSION_TITLE: &str = "Lyra Agent";
 pub struct LyraAgentBackend;
 
 mod activity;
+mod command_log;
 mod browser_loop_detector;
 mod clarifications;
 mod context;
@@ -115,6 +115,11 @@ pub(crate) mod token_estimate;
 mod tool_loop_detector;
 pub(crate) mod tool_protocol;
 pub(crate) mod tools;
+
+#[cfg(windows)]
+mod windows_command;
+#[cfg(windows)]
+pub use windows_command::{windows_command,windows_command_in};
 mod transcript_citations;
 mod turn_engine;
 mod turn_tool_telemetry;

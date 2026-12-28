@@ -280,14 +280,20 @@ pub(crate) fn pinned_message_ids(items: &[PinnedItem]) -> HashSet<String> {
 }
 
 pub(crate) fn pinned_context_prompt(items: &[PinnedItem]) -> String {
-    if items.is_empty() {
+    // Keep turn pins for history retention. The model already has the working
+    // directory in its environment and does not need internal turn IDs.
+    let mut visible = items.iter()
+        .filter(|item| !matches!(item.kind.as_str(), "session" | "runtime_turn"))
+        .take(24)
+        .peekable();
+    if visible.peek().is_none() {
         return String::new();
     }
     let mut lines = vec![
         "Pinned background context (earlier session state; the latest incoming request outranks it):"
             .to_string(),
     ];
-    for item in items.iter().take(24) {
+    for item in visible {
         lines.push(format!("[{}] {}: {}", item.kind, item.title, item.content));
     }
     lines.join("\n")
@@ -372,6 +378,7 @@ mod tests {
         let session = session_with("remember playback progress");
         let prompt = pinned_context_prompt(&collect_pinned_items(&session, None));
 
+        assert!(!prompt.contains("workingDir="));
         assert!(!prompt.contains("remember playback progress"));
         assert!(!prompt.contains("old task that already failed"));
         assert!(!prompt.contains("old task already done"));

@@ -91,7 +91,7 @@ fn terminal_exit_prompt(payload: &Value) -> String {
     lines.join("\n")
 }
 
-fn exec_command_exit_prompt(payload: &Value) -> String {
+pub(crate) fn exec_command_exit_prompt(payload: &Value) -> String {
     let command = payload.get("command").cloned().unwrap_or(Value::Null);
     let command_text = command
         .get("commandText")
@@ -199,10 +199,6 @@ pub(crate) fn flush_pending_terminal_pokes(session_id: &str) {
     }
 }
 
-pub(crate) fn notify_exec_command_exit(payload: Value) {
-    let _ = poke_session(payload);
-}
-
 #[cfg(test)]
 pub(crate) fn queued_command_exit_notice_count(session_id: &str) -> usize {
     pending_terminal_pokes()
@@ -219,31 +215,17 @@ pub(crate) fn poke_session(payload: Value) -> AgentRuntimeResult<Value> {
             "reason": "unsupported_poke"
         }));
     }
-    let prompt = command_exit_prompt(&payload);
-    let mut state = state()
-        .lock()
-        .map_err(|_| AgentRuntimeError::Core("agent runtime state lock failed".to_string()))?;
-    let session_id = state.resolve_session_id(string_opt(&payload, "sessionId"))?;
-    let session = state
-        .sessions
-        .get(&session_id)
-        .ok_or_else(|| AgentRuntimeError::Core(format!("session not found: {session_id}")))?;
-    let turn_status = session
-        .snapshot
-        .get("turnStatus")
-        .and_then(Value::as_str)
-        .unwrap_or("idle");
-    if turn_status != "idle" {
-        enqueue_terminal_poke(&session_id, prompt);
-        return Ok(json!({
-            "sessionId": session_id,
-            "sent": false,
-            "queued": true,
-            "reason": "session_not_idle"
-        }));
-    }
-    drop(state);
-    start_terminal_exit_turn(&session_id, &prompt)
+    let session_id = string_opt(&payload, "sessionId").unwrap_or_default();
+    let turn_id = string_opt(&payload, "runtimeTurnId")
+        .or_else(|| string_opt(&payload["terminal"], "runtimeTurnId"))
+        .unwrap_or_default();
+    let queued = super::session_runtime::deliver_terminal_receipt(
+        &session_id, &turn_id, command_exit_prompt(&payload),
+    );
+    Ok(json!({
+        "sessionId": session_id, "sent": false, "queued": queued,
+        "reason": if queued { "active_turn_receipt" } else { "stale_terminal_exit" }
+    }))
 }
 
 #[cfg(test)]

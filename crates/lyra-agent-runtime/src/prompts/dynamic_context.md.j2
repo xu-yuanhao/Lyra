@@ -1,10 +1,6 @@
-{% if identity_name %}You were hired by {{ identity_name }}{% if identity_usernames %} ({{ identity_usernames | join(", ") }}){% endif %}.{% endif %}{% if identity_age %} Their age is {{ identity_age }}.{% endif %}{% if identity_emails %} Their known email addresses are {{ identity_emails | join(", ") }}.{% endif %}{% if first_used_brief %} {{ first_used_brief }}{% endif %}
-{% if spatiotemporal_brief %}
-{{ spatiotemporal_brief }}{% endif %}{% if device_summary %}
-The company assigned you this computer: {{ device_summary }}.{% endif %}
-{% if working_dir %}
-Working directory: {{ working_dir }}. {% if git_repo %}It is a git repository.{% else %}It is not a git repository.{% endif %}
-{% endif %}{% if capability_operating_contract %}
+{% if device_summary or working_dir %}Tools run{% if device_summary %} on {{ device_summary }}{% endif %}{% if working_dir %} in {{ working_dir }} ({% if not git_repo %}non-{% endif %}Git){% endif %}.{% endif %}{% if spatiotemporal_brief %} {{ spatiotemporal_brief }}{% endif %}{% if device_summary or working_dir or spatiotemporal_brief %} Use these facts unless asked to verify.{% endif %}
+
+{% if capability_operating_contract %}
 {{ capability_operating_contract }}{% endif %}
 {% if permission_operating_contract %}
 {{ permission_operating_contract }}{% endif %}

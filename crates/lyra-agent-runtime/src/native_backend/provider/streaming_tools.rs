@@ -144,6 +144,7 @@ pub(crate) fn complete(call: ModelToolCall, ui_message_id: &mut Option<String>) 
         let mut pending = round.pending.lock().unwrap();
         if !pending.declared.remove(&call.id)
             || pending.tasks.contains_key(&call.id)
+            || pending.tasks.values().any(|(other,_)| other.name == call.name && other.arguments == call.arguments)
             || round.cancellation.is_cancelled()
             || matches!(
                 round.detector.pre_check(&call.name, &call.arguments),
@@ -246,6 +247,16 @@ fn checkpoint(round: &StreamingTools, pending: &mut Pending) -> AgentRuntimeResu
         Some(message_id),
         pending.checkpoint.clone(),
     )
+}
+
+// Share only read-only snapshots in the same parallel batch. A possible
+// mutation, dynamic path, or user gate forbids sharing.
+pub(super) fn shareable(session: &str, turn: &str, call: &ModelToolCall) -> bool {
+    safe_arguments(call) && native_permission_request_for_tool(
+        session, turn, &call.id, "file",
+        if call.name == "read_file" { "read" } else { &call.name },
+        &call.arguments,
+    ).is_none()
 }
 
 fn safe_arguments(call: &ModelToolCall) -> bool {

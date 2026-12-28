@@ -5,6 +5,7 @@ const HARD_THRESHOLD: usize = 5;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ToolLoopDetector {
+    history: std::collections::VecDeque<(u64, bool)>,
     last_failed_signature: Option<String>,
     consecutive_failures: usize,
 }
@@ -41,6 +42,50 @@ pub(crate) enum LoopDetectorAction {
 impl ToolLoopDetector {
     /// Non-mutating check: would this call be blocked based on prior history?
     /// Called before tool execution to skip dispatch entirely.
+    pub(crate) fn observe_result(
+        &mut self,
+        name: &str,
+        args: &Value,
+        failed: bool,
+        output: &Value,
+        content: &str,
+    ) -> LoopDetectorAction {
+        use std::hash::{Hash, Hasher};
+        let action = self.observe(name, args, failed);
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        tool_call_signature(name, args).hash(&mut h);
+        let raw = &output["raw"];
+        if raw["stdout"].is_string() {
+            for key in ["stdout", "stderr", "exitCode", "stillRunning"] {
+                raw[key].to_string().hash(&mut h);
+            }
+        } else {
+            content.hash(&mut h);
+        }
+        self.history.push_back((h.finish(), failed));
+        if self.history.len() > HARD_THRESHOLD * 4 {
+            self.history.pop_front();
+        }
+        if !matches!(action, LoopDetectorAction::Continue) {
+            return action;
+        }
+        for width in 1..=4 {
+            let n = self.history.len();
+            if n >= width * SOFT_THRESHOLD
+                && (1..SOFT_THRESHOLD).all(|repeat| {
+                    (0..width).all(|j| {
+                        self.history[n - 1 - j] == self.history[n - 1 - j - repeat * width]
+                    })
+                })
+            {
+                return LoopDetectorAction::Warn(format!(
+                    "The last {width} tool result(s) repeated unchanged three times. Reuse the evidence. Wait for completion events instead of polling. Answer now or identify a specific missing fact and change approach."
+                ));
+            }
+        }
+        action
+    }
+
     pub(crate) fn pre_check(&self, tool_path: &str, args: &Value) -> LoopDetectorAction {
         let signature = tool_call_signature(tool_path, args);
         if self.last_failed_signature.as_deref() == Some(signature.as_str())
@@ -109,6 +154,33 @@ fn ordinal_suffix(n: usize) -> &'static str {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn unchanged_cycles_warn_but_progress_does_not() {
+        let mut guard = ToolLoopDetector::default();
+        for n in 0..6 {
+            let action = guard.observe_result(
+                "read_file",
+                &json!({"path": n % 2}),
+                false,
+                &Value::Null,
+                "same",
+            );
+            assert_eq!(matches!(action, LoopDetectorAction::Warn(_)), n == 5);
+        }
+        for n in 0..8 {
+            assert!(matches!(
+                guard.observe_result(
+                    "exec_command",
+                    &Value::Null,
+                    false,
+                    &json!({"raw":{"stdout":n.to_string()}}),
+                    ""
+                ),
+                LoopDetectorAction::Continue
+            ));
+        }
+    }
 
     #[test]
     fn soft_warning_at_3_identical_failures() {

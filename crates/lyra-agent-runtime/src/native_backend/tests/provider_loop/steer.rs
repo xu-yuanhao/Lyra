@@ -194,11 +194,13 @@ fn steer_during_final_response_continues_the_same_turn() {
     let requests = rx.try_iter().collect::<Vec<_>>();
     assert_eq!(requests.len(), 2);
     let round_two = requests[1]["messages"].as_array().unwrap();
-    assert_eq!(round_two.len(), 3);
-    assert_eq!(round_two[1]["role"], "assistant");
-    assert_eq!(round_two[1]["content"], "Final one.");
-    assert_eq!(round_two[2]["role"], "user");
-    assert_eq!(round_two[2]["content"], STEER_WIRE);
+    let first = requests[0]["messages"].as_array().unwrap();
+    let follow_up = round_two.strip_prefix(first.as_slice()).expect("preserve initial context");
+    assert_eq!(follow_up.len(), 2);
+    assert_eq!(follow_up[0]["role"], "assistant");
+    assert_eq!(follow_up[0]["content"], "Final one.");
+    assert_eq!(follow_up[1]["role"], "user");
+    assert_eq!(follow_up[1]["content"], STEER_WIRE);
     assert_eq!(
         crate::native_backend::session_runtime::pending_steer_count(&session_id),
         0

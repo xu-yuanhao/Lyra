@@ -18,30 +18,147 @@ const OUTPUT_DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
 
 // Foreground work belongs to its turn, including work parked after a prediction
 // miss. Explicit background terminal jobs use a separate lifecycle.
-static FOREGROUND_SHELLS: OnceLock<Mutex<HashMap<String, HashMap<u32, CancellationToken>>>> =
-    OnceLock::new();
-fn foreground_shells() -> &'static Mutex<HashMap<String, HashMap<u32, CancellationToken>>> {
-    FOREGROUND_SHELLS.get_or_init(|| Mutex::new(HashMap::new()))
+#[derive(Default)]
+struct TurnShells {
+    running: HashMap<u32, CancellationToken>,
+    handles: HashMap<u32, (String, String)>,
+    receipts: Vec<String>,
+    changed: Arc<tokio::sync::Notify>,
 }
-pub(crate) fn finish_foreground_shells(turn_id: &str) {
-    if let Some(processes) = foreground_shells()
-        .lock()
-        .ok()
-        .and_then(|mut jobs| jobs.remove(turn_id))
-    {
-        for token in processes.values() {
-            token.cancel();
+// Single-flight only while the original inspection still owns a process.
+// No result cache: a subsequent request must see edits and fresh output.
+#[derive(Hash, PartialEq, Eq, Clone)]
+struct InspectionKey {
+    turn: String,
+    cwd: PathBuf,
+    command: String,
+    shell: String,
+}
+struct InspectionLease(InspectionKey);
+fn active_inspections() -> &'static Mutex<HashMap<InspectionKey, String>> {
+    static JOBS: OnceLock<Mutex<HashMap<InspectionKey, String>>> = OnceLock::new();
+    JOBS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+impl InspectionLease {
+    fn claim(key: InspectionKey, call: &str) -> Result<Self, String> {
+        use std::collections::hash_map::Entry;
+        match active_inspections().lock().unwrap().entry(key.clone()) {
+            Entry::Occupied(job) => Err(job.get().clone()),
+            Entry::Vacant(job) => {
+                job.insert(call.into());
+                Ok(Self(key))
+            }
         }
     }
 }
-fn forget_foreground_shell(turn_id: &str, pid: u32) {
-    if let Ok(mut jobs) = foreground_shells().lock()
-        && let Some(processes) = jobs.get_mut(turn_id)
+impl Drop for InspectionLease {
+    fn drop(&mut self) {
+        active_inspections().lock().unwrap().remove(&self.0);
+    }
+}
+
+#[test]
+fn active_inspection_is_scoped_and_released() {
+    let key = InspectionKey {
+        turn: "a".into(),
+        cwd: ".".into(),
+        command: "find .".into(),
+        shell: "default".into(),
+    };
+    let owner = InspectionLease::claim(key.clone(), "first").unwrap();
+    assert_eq!(
+        InspectionLease::claim(key.clone(), "second").err().unwrap(),
+        "first"
+    );
+    assert!(
+        InspectionLease::claim(
+            InspectionKey {
+                turn: "other".into(),
+                ..key.clone()
+            },
+            "third"
+        )
+        .is_ok()
+    );
+    drop(owner);
+    assert!(InspectionLease::claim(key, "new").is_ok());
+}
+
+static FOREGROUND_SHELLS: OnceLock<Mutex<HashMap<String, TurnShells>>> = OnceLock::new();
+fn foreground_shells() -> &'static Mutex<HashMap<String, TurnShells>> {
+    FOREGROUND_SHELLS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+pub(crate) fn finish_foreground_shells(turn_id: &str) {
+    if let Some(jobs) = foreground_shells()
+        .lock()
+        .ok()
+        .and_then(|mut all| all.remove(turn_id))
     {
-        processes.remove(&pid);
-        if processes.is_empty() {
-            jobs.remove(turn_id);
+        for token in jobs.running.values() {
+            token.cancel();
         }
+        jobs.changed.notify_one();
+    }
+}
+pub(super) fn exec_handles(session: &str, turn: &str) -> Vec<Value> {
+    let Ok(all) = foreground_shells().lock() else { return vec![] };
+    let Some(jobs) = all.get(turn) else { return vec![] };
+    jobs.handles.values().filter(|(owner,_)|owner==session)
+        .map(|(_,id)|json!({"sessionId":id,"type":"exec","title":"Running command (Ctrl+C only)"})).collect()
+}
+
+pub(super) fn interrupt_exec(session: &str, turn: &str, input: &Value) -> Option<Value> {
+    let id = input["sessionId"].as_str()?;
+    let all = foreground_shells().lock().ok()?;
+    let jobs = all.get(turn)?;
+    let (pid,_) = jobs.handles.iter().find(|(_, (owner,call))|owner==session && call==id)?;
+    if input["data"].as_str()!=Some("\u{3}") || input["createNew"]==true || input["backgroundCommand"]==true {
+        return Some(json!({"ok":false,"message":"Non-interactive command. Await exit or send Ctrl+C only."}));
+    }
+    jobs.running.get(pid)?.cancel();
+    Some(json!({"ok":true,"sessionId":id,"content":"Interrupt requested. Await exit confirmation."}))
+}
+pub(crate) fn push_terminal_receipt(turn_id: &str, receipt: String) {
+    if let Ok(mut all) = foreground_shells().lock() {
+        let jobs = all.entry(turn_id.to_owned()).or_default();
+        jobs.receipts.push(receipt);
+        jobs.changed.notify_one();
+    }
+}
+pub(crate) fn wake_shell_waiter(turn_id: &str) {
+    if let Ok(all) = foreground_shells().lock()
+        && let Some(jobs) = all.get(turn_id)
+    {
+        jobs.changed.notify_one();
+    }
+}
+fn finish_job(turn_id: &str, pid: u32, receipt: Option<String>) {
+    if let Ok(mut all) = foreground_shells().lock()
+        && let Some(jobs) = all.get_mut(turn_id)
+        && jobs.running.remove(&pid).is_some()
+    {
+        jobs.handles.remove(&pid);
+        if let Some(text) = receipt {
+            jobs.receipts.push(text);
+        }
+        jobs.changed.notify_one();
+        if jobs.running.is_empty() && jobs.receipts.is_empty() {
+            all.remove(turn_id);
+        }
+    }
+}
+// Exit notices are tool data for the owning turn, never new requests.
+pub(crate) fn shell_receipts(turn_id: &str) -> (Vec<String>, Option<Arc<tokio::sync::Notify>>) {
+    let mut all = foreground_shells().lock().expect("foreground shells lock");
+    let Some(jobs) = all.get_mut(turn_id) else {
+        return (vec![], None);
+    };
+    let result = std::mem::take(&mut jobs.receipts);
+    if jobs.running.is_empty() {
+        all.remove(turn_id);
+        (result, None)
+    } else {
+        (result, Some(jobs.changed.clone()))
     }
 }
 async fn stop_foreground_shell(
@@ -261,13 +378,21 @@ pub(crate) async fn tool_shell_run_async(
             "Retry with a valid shell command string.",
         ));
     }
+    let powershell = matches!(input["shell"].as_str(), Some("powershell" | "pwsh"));
+    if powershell && (!cfg!(windows) || wants_background) {
+        return Err(NativeToolFailure::new(
+            "unsupported_shell",
+            "Direct PowerShell requires a Windows foreground command.",
+            "Use the default shell or a terminal for background work.",
+        ));
+    }
     let analysis = analyze_shell_command(&command);
     let permission_granted = input
         .get("permissionGranted")
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let command_kind = classify_shell_analysis(&analysis);
-    if shell_analysis_requires_permission(&analysis) && !permission_granted {
+    if (powershell || shell_analysis_requires_permission(&analysis)) && !permission_granted {
         return Err(NativeToolFailure::new(
             "permission_required",
             "command is classified as high risk and was not executed without permission",
@@ -275,14 +400,10 @@ pub(crate) async fn tool_shell_run_async(
         )
         .with_detail(json!({ "command": command, "commandKind": command_kind })));
     }
-    // ponytail: plan gate follows AST mutation class only. python3 -c and
-    // other dynamic interpreters stay permission-gated, otherwise inspection
-    // scripts are blocked during planning and executing_todo. Upgrade: parse
-    // interpreter payloads if writes start bypassing the plan gate.
-    if shell_requires_plan_mutation_gate(&analysis) {
+    if input["routedInterpreter"] == true || shell_requires_plan_mutation_gate(&analysis) {
         validate_plan_mutation_for_session(session_id, "shell mutation")?;
     }
-    if shell_analysis_invokes_apply_patch(&analysis) {
+    if !powershell && shell_analysis_invokes_apply_patch(&analysis) {
         let patch = extract_apply_patch_payload_from_shell_command(&command).ok_or_else(|| {
             NativeToolFailure::new(
                 "apply_patch_shell_transport_invalid",
@@ -310,7 +431,7 @@ pub(crate) async fn tool_shell_run_async(
             "Run a bounded foreground command; do not write secrets into a terminal.",
         ));
     }
-    if wants_background || shell_command_is_long_lived(&analysis) {
+    if !powershell && (wants_background || shell_command_is_long_lived(&analysis)) {
         warn_rollback(session_id, turn_id, "独立后台终端的改动未自动备份。");
         return start_long_lived_in_background_terminal(
             session_id,
@@ -323,9 +444,53 @@ pub(crate) async fn tool_shell_run_async(
         .await;
     }
     let secrets = ShellSecrets::resolve(input).await?;
-    let capture = begin_shell_capture(session_id, turn_id).await;
+    let lease = if matches!(command_kind, "read" | "search" | "git")
+        && !powershell
+        && !shell_requires_plan_mutation_gate(&analysis)
+        && input["routedInterpreter"] != true
+        && input["sensitiveEnv"]
+            .as_object()
+            .is_none_or(|v| v.is_empty())
+        && !turn_id.is_empty()
+    {
+        match InspectionLease::claim(
+            InspectionKey {
+                turn: turn_id.into(),
+                cwd: cwd.absolute.clone(),
+                command: command.clone(),
+                shell: input["shell"].as_str().unwrap_or("default").into(),
+            },
+            tool_call_id,
+        ) {
+            Ok(owner) => Some(owner),
+            Err(id) => {
+                return Ok(NativeToolSuccess {
+                    content: format!(
+                        "Already in progress as {id}. No second process started. Await its result."
+                    ),
+                    raw: json!({"command":command,"commandStatus":"shared","originalCallId":id,"dispatched":false}),
+                    recommended_next_action: None,
+                });
+            }
+        }
+    } else {
+        None
+    };
+    // Rollback is independent of permission checks. Avoid indexing an entire
+    // network workspace before a known inspection, even on the first call.
+    let capture = if !powershell
+        && input["routedInterpreter"] != true
+        && inspection_only(&command, &analysis)
+    {
+        None
+    } else {
+        begin_shell_capture(session_id, turn_id).await
+    };
     let predicted_timeout = predicted_exec_timeout(input)?;
-    let timeout_ms = occupancy_wait(predicted_timeout);
+    // Keep package writes in the foreground through the predicted wait.
+    let timeout_ms = if command_kind == "mutation" {
+        predicted_timeout.min(Duration::from_secs(60))
+    } else { occupancy_wait(predicted_timeout) };
     let max_output = value_usize(
         input,
         "maxOutputBytes",
@@ -371,11 +536,13 @@ pub(crate) async fn tool_shell_run_async(
                 )
             })
             .await;
-            if let Ok(Some(result)) = helper_result {
-                finish_shell_capture(capture).await;
-                return result;
+            match helper_result {
+                Ok(None) => (), // No bytes sent.
+                result => {
+                    finish_shell_capture(capture).await;
+                    return result.ok().flatten().unwrap_or_else(unknown_helper_result);
+                }
             }
-            // spawn_blocking panicked or helper returned None → fall through.
         }
     }
     // ponytail: sudo auto-resolve — 如果命令含 sudo 且进程内存中有提权密码，
@@ -386,6 +553,7 @@ pub(crate) async fn tool_shell_run_async(
     let sudo_command = analysis
         .commands
         .iter()
+        .filter(|_| !powershell)
         .find(|command| command.executable.as_deref() == Some("sudo"));
     let needs_sudo_stdin = elevation.is_some() && sudo_command.is_some();
     let command = if let (Some(_secret), Some(sudo)) = (elevation.as_deref(), sudo_command) {
@@ -393,6 +561,18 @@ pub(crate) async fn tool_shell_run_async(
     } else {
         command
     };
+    #[cfg(windows)]
+    let script = if command_kind=="mutation" && !powershell && command.contains('|')
+        && detect_windows_shell()==ShellKind::GitBash {
+        format!("set -o pipefail\n{command}")
+    } else {command.clone()};
+    #[cfg(windows)]
+    let mut command_builder = Command::from(crate::native_backend::windows_command_in(
+        input["shell"].as_str().unwrap_or("default"),
+        &script,
+        &cwd.absolute,
+    ));
+    #[cfg(not(windows))]
     let mut command_builder = shell_command_builder(&command);
     configure_shell_child(&mut command_builder);
     command_builder
@@ -428,12 +608,12 @@ pub(crate) async fn tool_shell_run_async(
         .expect("tokio::process::Child::id returns Some until wait() completes");
     lyra_process_lifecycle_core::spawn_parent_death_watcher(child_process_id, true);
     let process_lifetime = cancellation.child_token();
-    foreground_shells()
-        .lock()
-        .expect("foreground shells lock")
-        .entry(turn_id.to_string())
-        .or_default()
-        .insert(child_process_id, process_lifetime.clone());
+    {
+        let mut all = foreground_shells().lock().expect("foreground shells lock");
+        let jobs = all.entry(turn_id.to_string()).or_default();
+        jobs.running.insert(child_process_id, process_lifetime.clone());
+        jobs.handles.insert(child_process_id,(session_id.to_owned(),tool_call_id.to_owned()));
+    }
     // Read pipes while waiting so a loud command cannot fill the buffer and
     // deadlock, and so a prediction miss includes the output so far.
     // An explicit maxOutputBytes from the model caps the output head-only;
@@ -480,11 +660,7 @@ pub(crate) async fn tool_shell_run_async(
         Arc::clone(&stderr_total),
         secrets.clone(),
     );
-    // ponytail: timeoutMs is the model's predicted wait, not a kill timer.
-    // Occupancy is min(prediction, 120s); predictions over 10 minutes park
-    // after a start confirmation (Claude auto-background + Hermes promote).
-    // Ceiling: standing the full prediction would freeze the turn on a kernel
-    // build. Upgrade: user Stop should offer kill vs park.
+    // Predicted duration bounds the initial wait, never the process lifetime.
     let wait_started = Instant::now();
     let mut timed_out = false;
     let mut cancelled = false;
@@ -519,6 +695,7 @@ pub(crate) async fn tool_shell_run_async(
         stderr_output = snapshot_live_pipe(&stderr_buf, &stderr_total);
         output_collection_timed_out = false;
         follow_exec_until_exit(
+            lease,
             capture,
             child,
             stdout_task,
@@ -533,6 +710,8 @@ pub(crate) async fn tool_shell_run_async(
             still_running,
             turn_id.to_string(),
             process_lifetime,
+            tool_call_id.to_owned(),
+            wait_started,
             secrets.clone(),
         );
     } else {
@@ -549,13 +728,23 @@ pub(crate) async fn tool_shell_run_async(
         stderr_output = snapshot_live_pipe(&stderr_buf, &stderr_total);
     }
     if !still_running {
-        forget_foreground_shell(turn_id, child_process_id);
+        finish_job(turn_id, child_process_id, None);
     }
     stdout_output.text = secrets.redact(&stdout_output.text);
     stderr_output.text = secrets.redact(&stderr_output.text);
     let exit_code = status.as_ref().and_then(|s| s.code());
-    let content = format!(
-        "command: {}\ndescription: {}\ncwd: {}\nkind: {}\npid: {}\npredictedTimeoutMs: {}\nelapsedMs: {}\nstillRunning: {}\nexitCode: {:?}\ntimedOut: {}\npredictionMissed: {}\nprocessGroupTerminated: {}\noutputCollectionTimedOut: {}\n\nstdout:\n{}\n\nstderr:\n{}",
+    let hint = if !powershell && !cancelled && exit_code.is_some_and(|code| code != 0) {
+        let root = cwd.absolute.clone();
+        let ast = analysis.clone();
+        tokio::task::spawn_blocking(move || missing_read_hint(&root, &ast))
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+    let mut content = format!(
+        "command: {}\ndescription: {}\ncwd: {}\nkind: {}\npid: {}\npredictedTimeoutMs: {}\nelapsedMs: {}\nstillRunning: {}\nexitCode: {:?}\nforegroundWaitExpired: {}\npredictionMissed: {}\nprocessGroupTerminated: {}\noutputCollectionTimedOut: {}\n\nstdout:\n{}\n\nstderr:\n{}",
         command,
         value_string(input, "description").unwrap_or_default(),
         cwd.display,
@@ -566,12 +755,23 @@ pub(crate) async fn tool_shell_run_async(
         still_running,
         exit_code,
         timed_out,
-        timed_out,
+        timed_out && elapsed_ms >= predicted_timeout_ms,
         cancelled,
         output_collection_timed_out,
         stdout_output.text,
         stderr_output.text
     );
+    if let Some(note) = hint {
+        content.push_str("\n");
+        content.push_str(&note);
+    }
+    if !still_running && !stderr_output.text.trim().is_empty() && exit_code == Some(0) {
+        content
+            .push_str("\nExit 0 with stderr. Verify individual results before claiming success.");
+    }
+    if still_running {
+        content.push_str(&format!("\nRunning exec sessionId={tool_call_id}. Await exit before dependent work. Ctrl+C only via write_stdin."));
+    }
     let stdout_ref = pipe_artifact_ref(&stdout_buf);
     let stderr_ref = pipe_artifact_ref(&stderr_buf);
     let success = status.as_ref().is_some_and(|s| s.success())
@@ -584,14 +784,15 @@ pub(crate) async fn tool_shell_run_async(
             "command": command,
             "cwd": cwd.display,
             "exitCode": exit_code,
-            "success": success,
+            "success": (!still_running).then_some(success),
             "pid": child_process_id,
             "predictedTimeoutMs": predicted_timeout_ms,
             "elapsedMs": elapsed_ms,
             "stillRunning": still_running,
             "cancelledByTurn": cancelled,
-            "timedOut": timed_out,
-            "predictionMissed": timed_out,
+            "timedOut": false,
+            "commandStatus": if still_running { "running" } else if cancelled { "cancelled" } else if success && !stderr_output.text.trim().is_empty() { "diagnostics" } else if success { "succeeded" } else { "failed" },
+            "predictionMissed": timed_out && elapsed_ms >= predicted_timeout_ms,
             "commandKind": command_kind,
             "description": value_string(input, "description"),
             "stdout": stdout_output.text,
@@ -635,7 +836,7 @@ pub(crate) async fn tool_shell_run_async(
                     .to_string(),
             )
         } else {
-            Some("Inspect stderr/stdout and retry after fixing the command failure.".to_string())
+            Some(command_failure_hint(&stdout_output.text).to_string())
         },
     })
 }
@@ -663,10 +864,43 @@ struct ShellCwd {
     display: String,
 }
 
+pub(crate) fn command_failure_hint(stdout: &str) -> &'static str {
+    if stdout.trim().is_empty() {
+        "Check the failing operation before retrying. For unsupported queries use another source or report unavailable."
+    } else {
+        "Output may be partial. Keep verified fields, treat blanks as unknown. Use another source for missing facts. Do not repeat the whole command."
+    }
+}
+
 fn resolve_shell_cwd(
     session_id: &str,
     raw_cwd: Option<String>,
 ) -> Result<ShellCwd, NativeToolFailure> {
+    #[cfg(windows)]
+    let raw_cwd = raw_cwd.map(|dir| {
+        let value = dir.trim();
+        if value.starts_with('/') && !value.starts_with("//")
+            && let Ok(root) = shell_base_dir(session_id)
+            && let Some((distro,_)) = crate::native_backend::windows_command::wsl_location(&root)
+        {
+            return format!(r"\\wsl.localhost\{}{}",distro,value.replace('/',"\\"));
+        }
+        posix_to_windows(value)
+    });
+    #[cfg(windows)]
+    if let Some(dir) = raw_cwd.as_deref().map(str::trim)
+        && Path::new(dir).has_root()
+        && !Path::new(dir).is_absolute()
+    {
+        return Err(NativeToolFailure::new(
+            "bad_cwd",
+            format!(
+                "No process started. {dir} has no Windows drive. Session directory: {}",
+                shell_base_dir(session_id)?.display()
+            ),
+            "Omit workdir or supply a Windows path with a drive or UNC share.",
+        ));
+    }
     let candidate = match raw_cwd
         .as_deref()
         .map(str::trim)
@@ -692,8 +926,12 @@ fn resolve_shell_cwd(
     let absolute = candidate.canonicalize().map_err(|error| {
         NativeToolFailure::new(
             "bad_cwd",
-            format!("failed to resolve cwd: {error}"),
-            "Retry with an existing directory.",
+            format!(
+                "No process started. Cannot resolve workdir {} on {}: {error}",
+                candidate.display(),
+                std::env::consts::OS
+            ),
+            "Omit workdir to use the session directory, or supply a verified local directory.",
         )
     })?;
     if !absolute.is_dir() {
@@ -755,6 +993,7 @@ fn shell_base_dir(session_id: &str) -> Result<PathBuf, NativeToolFailure> {
     })
 }
 
+#[cfg(any(not(windows), test))]
 fn shell_command_builder(command: &str) -> Command {
     #[cfg(windows)]
     {
@@ -764,7 +1003,14 @@ fn shell_command_builder(command: &str) -> Command {
     }
     #[cfg(not(windows))]
     {
-        let mut builder = Command::new("sh");
+        // Prefer a shell with pipeline status support on macOS and Linux.
+        let mut builder = if Path::new("/bin/bash").is_file() {
+            let mut bash = Command::new("/bin/bash");
+            bash.args(["-o", "pipefail"]);
+            bash
+        } else {
+            Command::new("sh")
+        };
         builder.args(["-lc", command]);
         builder
     }
@@ -786,23 +1032,23 @@ pub(crate) struct LimitedOutput {
 }
 
 fn predicted_exec_timeout(input: &Value) -> Result<Duration, NativeToolFailure> {
-    input
-        .get("timeoutMs")
-        .or_else(|| input.get("timeout_ms"))
-        .and_then(Value::as_u64)
-        .filter(|value| *value > 0)
-        .map(Duration::from_millis)
-        .ok_or_else(|| {
-            NativeToolFailure::new(
-                "prediction_required",
-                "exec_command needs timeout_ms: your prediction of how long this command should take.",
-                "Pass timeout_ms based on the work (a gist clone is seconds; a large clone is minutes). The process is not killed. Lyra occupies the turn up to two minutes, parks sooner when the prediction is over ten minutes, and notifies you when it later exits.",
-            )
-        })
+    match input.get("timeoutMs").or_else(|| input.get("timeout_ms")) {
+        None | Some(Value::Null) => Ok(Duration::from_secs(120)),
+        Some(value) => value
+            .as_u64()
+            .filter(|ms| *ms > 0)
+            .map(Duration::from_millis)
+            .ok_or_else(|| {
+                NativeToolFailure::new(
+                    "bad_request",
+                    "timeout_ms must be a positive integer.",
+                    "Omit timeout_ms to use the default foreground wait.",
+                )
+            }),
+    }
 }
 
-/// How long this tool call may occupy the turn. Claude auto-backgrounds at
-/// 120s; Hermes promotes predictions over 10 minutes instead of standing the cap.
+/// Long builds yield after a start check. Shorter jobs share the occupancy cap.
 fn occupancy_wait(predicted: Duration) -> Duration {
     if predicted > Duration::from_millis(EXEC_PROMOTE_PREDICTION_MS) {
         Duration::from_millis(EXEC_PROMOTE_START_CONFIRM_MS)
@@ -818,7 +1064,7 @@ fn parked_exec_next_action(pid: u32, predicted: Duration, occupancy: Duration) -
         )
     } else if occupancy < predicted {
         format!(
-            "The command is still running (pid={pid}) after two minutes occupying this turn and was not killed. You will be notified when it exits. Do other work. Do not poll on a timer."
+            "The command is still running (pid={pid}) after yielding this turn and was not killed. You will be notified when it exits. Do other work. Do not poll on a timer."
         )
     } else {
         format!(
@@ -920,6 +1166,7 @@ async fn join_pipe_pumps(
 
 #[allow(clippy::too_many_arguments)]
 fn follow_exec_until_exit(
+    lease: Option<InspectionLease>,
     capture: Option<ShellCapture>,
     mut child: tokio::process::Child,
     stdout_task: tokio::task::JoinHandle<()>,
@@ -934,6 +1181,8 @@ fn follow_exec_until_exit(
     notify: bool,
     turn_id: String,
     lifetime: CancellationToken,
+    call_id: String,
+    started: Instant,
     secrets: ShellSecrets,
 ) {
     crate::native_backend::turn_engine::runtime().spawn(async move {
@@ -941,15 +1190,36 @@ fn follow_exec_until_exit(
             result = child.wait() => (result.ok(), false),
             _ = lifetime.cancelled() => (stop_foreground_shell(&mut child).await, true),
         };
+        drop(lease);
         finish_shell_capture(capture).await;
-        forget_foreground_shell(&turn_id, pid);
-        let _ = join_pipe_pumps(stdout_task, stderr_task, OUTPUT_DRAIN_TIMEOUT).await;
-        if !notify || stopped {
-            return;
-        }
+
+        let drain_timeout = join_pipe_pumps(stdout_task, stderr_task, OUTPUT_DRAIN_TIMEOUT).await;
         let stdout = snapshot_live_pipe(&stdout_buf, &stdout_total);
         let stderr = snapshot_live_pipe(&stderr_buf, &stderr_total);
-        crate::native_backend::poke::notify_exec_command_exit(json!({
+        let ok = !stopped && !drain_timeout && status.as_ref().is_some_and(std::process::ExitStatus::success);
+        let raw = json!({
+            "pid":pid,"stillRunning":false,"success":ok,"cancelledByTurn":stopped,
+            "commandStatus":if stopped {"cancelled"} else if ok && !stderr.text.trim().is_empty() {"diagnostics"} else if ok {"succeeded"} else {"failed"},
+            "exitCode":status.as_ref().and_then(std::process::ExitStatus::code),
+            "elapsedMs":started.elapsed().as_millis() as u64,"outputCollectionTimedOut":drain_timeout,
+            "stdout":secrets.redact(&stdout.text),"stderr":secrets.redact(&stderr.text),
+            "stdoutRef":pipe_artifact_ref(&stdout_buf),"stderrRef":pipe_artifact_ref(&stderr_buf),
+            "stdoutBytes":stdout.total_bytes,"stderrBytes":stderr.total_bytes,
+            "stdoutTruncated":stdout.truncated,"stderrTruncated":stderr.truncated
+        });
+        let mut output=json!({"raw":raw,"content":format!("exitCode: {}\n{}\n{}",raw["exitCode"],raw["stdout"].as_str().unwrap_or_default(),raw["stderr"].as_str().unwrap_or_default())});
+        if let Some((code,message))=super::native_executor::native_reported_failure(&raw){
+            output["error"]=json!({"code":code,"message":message,"detail":super::native_executor::command_error_detail(&raw)});
+        }
+        crate::native_backend::activity::settle_shell(&session_id,&turn_id,&call_id,output);
+        if !stopped && !status.as_ref().is_some_and(std::process::ExitStatus::success) {
+            crate::native_backend::command_log::background(&session_id, &turn_id, pid, status.as_ref().and_then(std::process::ExitStatus::code));
+        }
+        if !notify || stopped {
+            finish_job(&turn_id, pid, None);
+            return;
+        }
+        let receipt = crate::native_backend::poke::exec_command_exit_prompt(&json!({
             "sessionId": session_id,
             "reason": "exec_command_exited",
             "command": {
@@ -965,6 +1235,7 @@ fn follow_exec_until_exit(
                 "stderr": secrets.redact(&stderr.text),
             }
         }));
+        finish_job(&turn_id, pid, Some(receipt));
     });
 }
 
@@ -1193,7 +1464,7 @@ fn long_lived_exec_failure() -> NativeToolFailure {
     NativeToolFailure::new(
         "use_background_terminal",
         "This command keeps running and does not exit, so exec_command cannot wait for it.",
-        "Use write_stdin to start it in a background terminal. Omit sessionId to create a private terminal. Lyra notifies you when that command exits.",
+        "Use write_stdin to start it in a background terminal. Omit sessionId to create a private terminal. Only the active owning turn receives its exit.",
     )
 }
 
@@ -1286,6 +1557,7 @@ async fn start_long_lived_in_background_terminal(
             "appendNewline": true,
             "target": "private",
             "createNew": true,
+            "backgroundCommand": true,
             "cwd": cwd.display,
             "title": command.chars().take(80).collect::<String>(),
         }),
@@ -1320,10 +1592,30 @@ async fn start_long_lived_in_background_terminal(
             "Retry with write_stdin, omitting sessionId to create a private terminal.",
         ));
     }
-    let terminal_session_id = host.get("sessionId").and_then(Value::as_str).unwrap_or("");
+    let terminal_session_id = host
+        .pointer("/target/sessionId")
+        .or_else(|| host.get("sessionId"))
+        .and_then(Value::as_str)
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| {
+            NativeToolFailure::new(
+                "terminal_missing_handle",
+                "No terminal handle returned.",
+                "Inspect terminal_list before retrying.",
+            )
+        })?;
+    let shared = host["shared"] == true;
+    let running = host["running"].as_bool().unwrap_or(true);
+    let state = if shared {
+        "Already running"
+    } else if running {
+        "Started"
+    } else {
+        "Exited"
+    };
     let output = host.get("output").and_then(Value::as_str).unwrap_or("");
     let content = format!(
-        "Started in a background terminal (does not block this turn).\ncommand: {command}\ncwd: {}\nkind: {command_kind}\nterminalSessionId: {terminal_session_id}\nrunning: true\n\n{output}",
+        "{state} in a background terminal.\ncommand: {command}\ncwd: {}\nkind: {command_kind}\nterminalSessionId: {terminal_session_id}\nrunning: {running}\n\n{output}",
         cwd.display
     );
     Ok(NativeToolSuccess {
@@ -1333,17 +1625,19 @@ async fn start_long_lived_in_background_terminal(
             "cwd": cwd.display,
             "commandKind": command_kind,
             "background": true,
-            "running": true,
+            "running": running,
+            "stillRunning": running,
+            "commandStatus": if shared {"shared"} else if running {"running"} else {"exited"},
             "sessionId": terminal_session_id,
-            "exitCode": Value::Null,
-            "success": true,
+            "exitCode": host["exitCode"],
             "stdout": output,
             "activityKind": "shell",
             "rendererHint": "shell",
             "host": host,
         }),
         recommended_next_action: Some(
-            "The process is running in a background terminal and is not expected to exit on its own. Use terminal_read to inspect output. Do not wait for an exit notification.".to_string(),
+            "Use terminal_read with this sessionId for output. Do not restart a running job."
+                .to_string(),
         ),
     })
 }
@@ -1351,6 +1645,221 @@ async fn start_long_lived_in_background_terminal(
 #[cfg(test)]
 pub(crate) fn classify_shell_command(command: &str) -> &'static str {
     classify_shell_analysis(&analyze_shell_command(command))
+}
+
+pub(crate) fn needs_shell_baseline(input: &Value) -> bool {
+    input["command"].as_str().is_some_and(|command| {
+        input["routedInterpreter"] == true
+            || matches!(input["shell"].as_str(), Some("powershell" | "pwsh"))
+            || !inspection_only(command, &analyze_shell_command(command))
+    })
+}
+
+fn inspection_only(source: &str, analysis: &ShellAstAnalysis) -> bool {
+    if analysis.has_parse_error
+        || analysis.has_dynamic_interpreter
+        || analysis.has_write_redirect
+        || analysis.commands.is_empty()
+        || source
+            .replace(r"\|", "|")
+            .contains(['$', '\x60', '(', ')', '{', '}', '\\'])
+    {
+        return false;
+    }
+    analysis.commands.iter().all(|cmd| {
+        let Some(name) = cmd.executable.as_deref() else {
+            return false;
+        };
+        if cmd.backgrounded
+            || !source.get(..cmd.executable_end).is_some_and(|prefix| {
+                prefix.strip_suffix(name).is_some_and(|before| {
+                    before.is_empty() || before.ends_with([' ', '\n', '\t', '|', ';', '&'])
+                })
+            })
+        {
+            return false;
+        }
+        let args = &cmd.arguments;
+        match name {
+            "ls" | "cat" | "head" | "tail" | "wc" | "pwd" | "echo" | "grep" | "du" => true,
+            "sed" => {
+                let tail = source[cmd.executable_end..cmd.command_end].trim();
+                let mut words = tail.split_ascii_whitespace();
+                words.next() == Some("-n")
+                    && words
+                        .next()
+                        .and_then(|s| s.strip_suffix('p'))
+                        .is_some_and(|range| range.split(',').all(|n| n.parse::<u32>().is_ok()))
+                    && words.all(|path| {
+                        !path.starts_with('-')
+                            && path
+                                .bytes()
+                                .all(|c| c.is_ascii_alphanumeric() || b"./_-".contains(&c))
+                    })
+            }
+            "xargs" => source[cmd.executable_end..cmd.command_end]
+                .trim_start()
+                .starts_with("grep "),
+            "find" => args.iter().all(|a| {
+                !a.starts_with('-')
+                    || matches!(
+                        a.as_str(),
+                        "-name"
+                            | "-iname"
+                            | "-type"
+                            | "-maxdepth"
+                            | "-mindepth"
+                            | "-path"
+                            | "-not"
+                            | "-print"
+                            | "-o"
+                    )
+            }),
+            "sort" => source[cmd.executable_end..cmd.command_end]
+                .trim()
+                .is_empty(),
+            "git" if args.first().is_some_and(|a| a == "status") => args.iter().skip(1).all(|a| {
+                matches!(
+                    a.as_str(),
+                    "--short" | "--branch" | "-s" | "-b" | "-sb" | "--porcelain"
+                )
+            }),
+            "git" => {
+                args.first().is_some_and(|op| {
+                    matches!(
+                        op.as_str(),
+                        "log" | "ls-files" | "rev-parse" | "ls-tree" | "show-ref"
+                    )
+                }) && args.iter().skip(1).all(|a| {
+                    !a.starts_with('-')
+                        || matches!(
+                            a.as_str(),
+                            "--oneline" | "--short" | "--stat" | "--name-only" | "--" | "-n"
+                        )
+                        || a.strip_prefix('-')
+                            .is_some_and(|v| v.parse::<u32>().is_ok())
+                })
+            }
+            _ => false,
+        }
+    })
+}
+
+// A failed literal read can have an empty stderr (redirection). Suggest names
+// from the same directory only. Never run a guessed replacement command.
+fn missing_read_hint(root: &Path, analysis: &ShellAstAnalysis) -> Option<String> {
+    let cmd = analysis.commands.last()?;
+    if !matches!(
+        cmd.executable.as_deref()?,
+        "cat" | "head" | "tail" | "sed" | "grep" | "wc" | "ls"
+    ) || analysis
+        .commands
+        .iter()
+        .any(|c| c.executable.as_deref() == Some("cd"))
+    {
+        return None;
+    }
+    let name = cmd.arguments.last()?;
+    missing_path_hint(root, name)
+}
+
+pub(super) fn missing_path_hint(root: &Path, name: &str) -> Option<String> {
+    if name.starts_with('-')
+        || name.len() > 512
+        || !name
+            .chars()
+            .all(|c| c.is_alphanumeric() || "/._- ".contains(c))
+    {
+        return None;
+    }
+    let path = Path::new(name);
+    let ext = path.extension()?;
+    if !path
+        .components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    let parent = root.join(path.parent()?).canonicalize().ok()?;
+    if !parent.starts_with(root.canonicalize().ok()?)
+        || parent.join(path.file_name()?).try_exists().ok()?
+    {
+        return None;
+    }
+    let words = |v: &str| {
+        v.split(['-', '_', '.'])
+            .filter(|w| w.len() >= 3)
+            .map(str::to_lowercase)
+            .collect::<Vec<_>>()
+    };
+    let wanted = words(path.file_stem()?.to_str()?);
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(parent).ok()?.take(256).flatten() {
+        let candidate = entry.path();
+        if candidate.extension() != Some(ext) {
+            continue;
+        }
+        let Some(label) = candidate.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if label.len() <= 120
+            && !label.starts_with('.')
+            && !label.contains(char::is_control)
+            && words(candidate.file_stem()?.to_str()?)
+                .iter()
+                .any(|w| wanted.contains(w))
+        {
+            names.push(label.to_owned());
+            if names.len() == 3 {
+                break;
+            }
+        }
+    }
+    Some(if names.is_empty() {
+        format!("File not found: {name}. List its parent with glob before reading.")
+    } else {
+        format!(
+            "File not found: {name}. Related names in that directory: {names:?}. Verify before reading."
+        )
+    })
+}
+
+#[test]
+fn inspection_capture_and_missing_inputs() {
+    for (source, read) in [
+        ("ls -la && git log --oneline -5 2>/dev/null | head", true),
+        (
+            "pwd; git status --short --branch; find . -type d | sort | head -160",
+            true,
+        ),
+        ("sort -o file", false),
+        ("ls && find src -type f | head -5", true),
+        ("ls; git log --output=changed", false),
+        ("ls > changed", false),
+        (r"grep 'foo\|bar' file; sed -n 1,20p docs/a.md", true),
+        ("sed -n 1,20p -i file", false),
+        ("find . -name foo | xargs grep -l bar", true),
+        ("find . | xargs rm", false),
+        ("ls; find . -delete", false),
+        ("ls; unknown", false),
+        ("ls $(touch changed)", false),
+        ("./ls", false),
+    ] {
+        assert_eq!(
+            inspection_only(source, &analyze_shell_command(source)),
+            read,
+            "{source}"
+        );
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let hint = |cmd| missing_read_hint(root, &analyze_shell_command(cmd));
+    assert!(
+        hint("head -40 Cargo-missing.toml 2>/dev/null")
+            .unwrap()
+            .contains("Cargo.toml")
+    );
+    assert!(hint("cat Cargo.toml").is_none());
+    assert!(hint("cat ../missing.toml").is_none());
 }
 
 fn shell_requires_plan_mutation_gate(analysis: &ShellAstAnalysis) -> bool {
@@ -1483,6 +1992,9 @@ fn shell_analysis_mutates_artifacts(analysis: &ShellAstAnalysis) -> bool {
             return true;
         }
         if executable == "git"
+            && !(arguments.first().is_some_and(|a| a == "stash")
+                && arguments.get(1).is_some_and(|a| a == "list" || a == "show")
+                && !arguments.iter().any(|arg| arg.starts_with("--output")))
             && arguments.first().is_some_and(|subcommand| {
                 matches!(
                     subcommand.as_str(),
@@ -1512,7 +2024,7 @@ fn shell_analysis_mutates_artifacts(analysis: &ShellAstAnalysis) -> bool {
         ) && arguments.first().is_some_and(|subcommand| {
             matches!(
                 subcommand.as_str(),
-                "add" | "install" | "remove" | "uninstall" | "update"
+                "add" | "install" | "i" | "ci" | "create" | "init" | "new" | "remove" | "uninstall" | "update"
             ) || (executable == "cargo"
                 && subcommand == "fmt"
                 && !arguments.iter().any(|argument| argument == "--check"))
@@ -1605,11 +2117,20 @@ pub(crate) fn is_safe_env_key(key: &str) -> bool {
         })
 }
 
+#[cfg(windows)]
+fn unknown_helper_result() -> NativeToolResult {
+    Err(NativeToolFailure::new(
+        "execution_unknown",
+        "The elevated command may have run but its result was lost.",
+        "Verify the outcome before retrying.",
+    ))
+}
+
 /// Windows only: attempt to execute a command through the elevated helper's
 /// named pipe.  Returns `Some(result)` if the helper handled the command (or
 /// returned an error), or `None` if the pipe is unreachable and the caller
 /// should fall back to local (non-elevated) execution.
-#[cfg(target_os = "windows")]
+#[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
 fn try_execute_via_elevated_helper(
     session_id: &str,
@@ -1627,6 +2148,8 @@ fn try_execute_via_elevated_helper(
 
     let request = json!({
         "command": command,
+        "shell": input["shell"],
+        "powershell": input["shell"] == "powershell",
         "cwd": cwd.absolute.to_string_lossy(),
         "timeoutMs": timeout_ms,
     });
@@ -1662,22 +2185,22 @@ fn try_execute_via_elevated_helper(
         .write_all(format!("{request_json}\n").as_bytes())
         .is_err()
     {
-        return None;
+        return Some(unknown_helper_result());
     }
     if file.flush().is_err() {
-        return None;
+        return Some(unknown_helper_result());
     }
 
     // Read the response line (synchronous — the helper enforces its own timeout).
     let mut reader = BufReader::new(file);
     let mut line = String::new();
     if reader.read_line(&mut line).is_err() {
-        return None;
+        return Some(unknown_helper_result());
     }
 
     let response: Value = match serde_json::from_str(line.trim()) {
         Ok(v) => v,
-        Err(_) => return None,
+        Err(_) => return Some(unknown_helper_result()),
     };
 
     let exit_code = response.get("exitCode").and_then(Value::as_i64);
@@ -1761,7 +2284,7 @@ fn try_execute_via_elevated_helper(
         } else if success {
             None
         } else {
-            Some("Inspect stderr/stdout and retry after fixing the command failure.".to_string())
+            Some(command_failure_hint(&stdout_text).to_string())
         },
     }))
 }
@@ -2026,6 +2549,100 @@ mod mutation_tests {
     }
 
     #[test]
+    fn parked_receipts_are_once_only_and_cannot_wake_a_finished_turn() {
+        let key = "turn-receipt-test";
+        for pid in 1..=3 {
+            foreground_shells()
+                .lock()
+                .unwrap()
+                .entry(key.into())
+                .or_default()
+                .running
+                .insert(pid, CancellationToken::new());
+        }
+        finish_job(key, 2, Some("two".into()));
+        finish_job(key, 1, Some("one".into()));
+        assert_eq!(shell_receipts(key).0, ["two", "one"]);
+        assert!(shell_receipts(key).0.is_empty());
+        finish_foreground_shells(key);
+        finish_job(key, 3, Some("late".into()));
+        assert!(shell_receipts(key).0.is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn direct_windows_shell_preserves_script() {
+        let script = r#"$os = 'Windows'; $cs = 42; 1,2 | ForEach-Object { "$os $cs $_ 中文" }"#;
+        let output = crate::native_backend::windows_command("powershell", script)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .lines()
+                .collect::<Vec<_>>(),
+            ["Windows 42 1 中文", "Windows 42 2 中文"]
+        );
+        assert!(shell_input_requires_permission(
+            &json!({"shell":"powershell","command":"echo x"})
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_shell_reports_suppressed_errors_without_masking_exit() {
+        let run = |script| {
+            crate::native_backend::windows_command("powershell", script)
+                .output()
+                .unwrap()
+        };
+        let out = run(
+            "'kept'; Get-Item -LiteralPath 'Z:\\lyra-missing-f99113' -ErrorAction SilentlyContinue",
+        );
+        assert_eq!(out.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("kept"));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("Last PowerShell error"));
+        assert!(
+            stderr.contains("Get-Item at script line 1, column"),
+            "{stderr}"
+        );
+        assert!(command_failure_hint("kept").contains("partial"));
+        assert!(!command_failure_hint(" ").contains("partial"));
+        assert_eq!(run("exit 17").status.code(), Some(17));
+        assert!(run("cmd /c exit 3; 'recovered'").status.success());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_shell_paths_are_unambiguous() {
+        assert_eq!(posix_to_windows("/c/work"), r"C:\work");
+        assert_eq!(posix_to_windows("/cygdrive/d/work"), r"D:\work");
+        assert_eq!(posix_to_windows("/config/home"), r"\config\home");
+    }
+
+    #[test]
+    fn command_schema_matches_the_executing_shell() {
+        let block = shell_context_block();
+        let schema = crate::native_backend::codex_code_model_tools()
+            .into_iter()
+            .find(|t| t["function"]["name"] == "exec_command")
+            .unwrap();
+        let description = schema["function"]["description"].as_str().unwrap();
+        assert!(description.contains(block["shell"].as_str().unwrap()));
+        assert!(description.contains(block["syntaxHint"].as_str().unwrap()));
+        assert_eq!(
+            schema["function"]["parameters"]["properties"]["shell"].is_object(),
+            cfg!(windows)
+        );
+    }
+
+    #[test]
     fn occupancy_wait_parks_like_claude_and_promotes_like_hermes() {
         assert_eq!(
             occupancy_wait(Duration::from_millis(80)),
@@ -2085,4 +2702,44 @@ mod mutation_tests {
             );
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn shell_pipeline_reports_failed_producer() {
+    #[cfg(windows)]
+    if detect_windows_shell() != ShellKind::GitBash {
+        return;
+    }
+    #[cfg(not(windows))]
+    if !Path::new("/bin/bash").is_file() {
+        return;
+    }
+    for (cmd, ok) in [
+        ("set -o pipefail; false | cat", false),
+        ("printf ok | cat", true),
+    ] {
+        let output = shell_command_builder(cmd).into_std().output().unwrap();
+        assert_eq!(output.status.success(), ok);
+    }
+}
+
+#[test]
+fn interaction_exec_handles_belong_to_one_turn() {
+    let turn = "test-exec-owner";
+    let token = CancellationToken::new();
+    {
+        let mut all = foreground_shells().lock().unwrap();
+        let jobs = all.entry(turn.into()).or_default();
+        jobs.handles.insert(42, ("s".into(), "call".into()));
+        jobs.running.insert(42, token.clone());
+    }
+    let input = json!({"sessionId":"call", "data":"\u{3}"});
+    assert!(interrupt_exec("other", turn, &input).is_none());
+    assert!(!token.is_cancelled());
+    assert_eq!(interrupt_exec("s", turn, &input).unwrap()["ok"], true);
+    assert!(token.is_cancelled());
+    finish_job(turn, 42, None);
+    assert!(exec_handles("s", turn).is_empty());
+    assert!(shell_requires_plan_mutation_gate(&analyze_shell_command("npm create vite@latest .")));
 }

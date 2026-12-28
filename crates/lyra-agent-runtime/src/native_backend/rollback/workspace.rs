@@ -85,6 +85,7 @@ pub struct Index {
     files: HashMap<PathBuf, Entry>,
     size: usize,
     pending: Arc<Mutex<Pending>>,
+    ignores: HashMap<PathBuf, ignore::gitignore::Gitignore>,
     watcher: Option<RecommendedWatcher>,
     excluded_links: HashSet<PathBuf>,
     pub partial: bool,
@@ -112,6 +113,7 @@ impl Index {
             files: HashMap::new(),
             size: 0,
             pending,
+            ignores: HashMap::new(),
             degraded: watcher.is_none(),
             watcher,
             excluded_links: HashSet::new(),
@@ -179,12 +181,36 @@ impl Index {
             }
         }
     }
+    // Freeze ignore rules for a capture. A rule removed mid-turn must never
+    // turn an existing, previously untracked path into a rollback deletion.
+    fn ignored(&self, path: &Path, directory: bool) -> bool {
+        for parent in path.ancestors().skip(1) {
+            if let Some(rules) = self.ignores.get(parent) {
+                let decision = rules.matched_path_or_any_parents(path, directory);
+                if !decision.is_none() {
+                    return decision.is_ignore();
+                }
+            }
+        }
+        false
+    }
+
     fn walk(
         &mut self,
         dir: &Path,
         out: &mut HashMap<PathBuf, fs::Metadata>,
         count: &mut usize,
     ) -> bool {
+        if self.passes == 1 {
+            let file = dir.join(".gitignore");
+            if fs::symlink_metadata(&file)
+                .is_ok_and(|m| m.is_file() && !link(&m) && m.len() <= 1024 * 1024)
+            {
+                let (rules, error) = ignore::gitignore::Gitignore::new(file);
+                self.partial |= error.is_some();
+                self.ignores.insert(dir.to_owned(), rules);
+            }
+        }
         let Ok(list) = fs::read_dir(dir) else {
             return false;
         };
@@ -208,7 +234,10 @@ impl Index {
                 self.partial = true;
                 continue;
             }
-            if p.to_str().is_none() || excluded(Path::new(&entry.file_name())) {
+            if p.to_str().is_none()
+                || excluded(Path::new(&entry.file_name()))
+                || self.ignored(&p, m.is_dir())
+            {
                 self.partial = true;
                 continue;
             }
@@ -278,7 +307,7 @@ impl Index {
         }
         let mut changes = vec![];
         for p in paths {
-            if p == self.root || p.to_str().is_none() {
+            if p == self.root || p.to_str().is_none() || self.ignored(&p, false) {
                 continue;
             }
             if !self.excluded_links.is_empty()
@@ -356,6 +385,27 @@ impl Index {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ignored_files_cannot_become_rollback_deletions() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join(".gitignore"), "cache/\n").unwrap();
+        fs::create_dir(root.join("cache")).unwrap();
+        let cached = root.join("cache/private");
+        fs::write(&cached, "existing").unwrap();
+        let mut snapshot = Index::start(root.to_owned());
+        assert!(!snapshot.files.contains_key(&cached));
+        fs::remove_file(root.join(".gitignore")).unwrap();
+        fs::write(&cached, "changed").unwrap();
+        snapshot
+            .pending
+            .lock()
+            .unwrap()
+            .paths
+            .insert(cached.clone());
+        assert!(!snapshot.sync(true).iter().any(|c| c.path == cached));
+    }
+
     #[test]
     fn ten_read_only_commands_and_lost_events() {
         let dir = tempfile::tempdir().unwrap();

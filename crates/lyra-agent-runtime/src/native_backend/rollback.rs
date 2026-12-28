@@ -262,6 +262,7 @@ pub(crate) fn rollback_preview(payload: Value) -> AgentRuntimeResult<Value> {
         }
         return Ok(
             json!({"editReady":true,"available":true,"revision":edit_revision(session,checkpoint)?,"checkpointId":checkpoint.id,"removedMessageCount":removed_message_count,
+          "pageCitations":original["metadata"].get("pageCitations"),"transcriptCitations":original["metadata"].get("transcriptCitations"),
           "attachments":original["metadata"].get("fileAttachments").or_else(||original.get("fileAttachments"))}),
         );
     }

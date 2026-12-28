@@ -315,13 +315,7 @@ fn terminal_poke_queues_while_owning_turn_is_still_running() {
         )
         .expect("create session");
     let session_id = created["id"].as_str().expect("session id").to_string();
-    let turn_id = format!("turn-{}", Uuid::new_v4());
-    {
-        let mut state = state().lock().expect("state lock");
-        let session = state.sessions.get_mut(&session_id).expect("session");
-        session.snapshot["turnStatus"] = json!("running");
-        session.snapshot["activeTurnId"] = json!(turn_id);
-    }
+    let turn_id = start_test_runtime_turn(&session_id);
     let result = poke_session(json!({
         "sessionId": session_id,
         "reason": "terminal_command_completed",
@@ -336,11 +330,15 @@ fn terminal_poke_queues_while_owning_turn_is_still_running() {
     .expect("poke");
     assert_eq!(result["sent"], false);
     assert_eq!(result["queued"], true);
-    assert_eq!(result["reason"], "session_not_idle");
+    assert_eq!(result["reason"], "active_turn_receipt");
+    assert_eq!(tools::shell_receipts(&turn_id).0.len(), 1);
+    session_runtime::clear_active_turn(&session_id, &turn_id);
+    assert!(!session_runtime::deliver_terminal_receipt(&session_id, &turn_id, "late".into()));
+    assert!(tools::shell_receipts(&turn_id).0.is_empty());
 }
 
 #[test]
-fn terminal_poke_queues_when_another_turn_is_running() {
+fn terminal_poke_drops_when_another_turn_is_running() {
     let backend = LyraAgentBackend;
     let created = backend
         .call_agent_method("agent.session.create", json!({ "title": "Poke Queue" }))
@@ -365,5 +363,5 @@ fn terminal_poke_queues_when_another_turn_is_running() {
     }))
     .expect("poke");
     assert_eq!(result["sent"], false);
-    assert_eq!(result["queued"], true);
+    assert_eq!(result["queued"], false);
 }

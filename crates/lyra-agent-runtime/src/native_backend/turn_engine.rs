@@ -105,7 +105,7 @@ pub(crate) async fn run_batch<T: Send + 'static>(
     tasks: Vec<Pin<Box<dyn Future<Output = T> + Send + 'static>>>,
     timeout: Duration,
 ) -> Vec<Result<T, BlockingTaskFailure>> {
-    run_batch_inner_async(tasks, timeout, None, |_, _| Ok::<_, Infallible>(()))
+    run_batch_inner_async(tasks, timeout, None, &[], |_, _| Ok::<_, Infallible>(()))
         .await
         .unwrap_or_else(|never| match never {})
 }
@@ -115,7 +115,7 @@ pub(crate) async fn run_batch_for_turn<T: Send + 'static>(
     timeout: Duration,
     turn_id: &str,
 ) -> Vec<Result<T, BlockingTaskFailure>> {
-    run_batch_inner_async(tasks, timeout, Some(turn_id.to_string()), |_, _| {
+    run_batch_inner_async(tasks, timeout, Some(turn_id.to_string()), &[], |_, _| {
         Ok::<_, Infallible>(())
     })
     .await
@@ -126,19 +126,28 @@ pub(crate) async fn run_batch_for_turn_with_completion<T, E, F>(
     tasks: Vec<Pin<Box<dyn Future<Output = T> + Send + 'static>>>,
     timeout: Duration,
     turn_id: &str,
+    supervised: &[bool],
     on_complete: F,
 ) -> Result<Vec<Result<T, BlockingTaskFailure>>, E>
 where
     T: Send + 'static,
     F: FnMut(usize, &T) -> Result<(), E>,
 {
-    run_batch_inner_async(tasks, timeout, Some(turn_id.to_string()), on_complete).await
+    run_batch_inner_async(
+        tasks,
+        timeout,
+        Some(turn_id.to_string()),
+        supervised,
+        on_complete,
+    )
+    .await
 }
 
 async fn run_batch_inner_async<T, E, F>(
     tasks: Vec<Pin<Box<dyn Future<Output = T> + Send + 'static>>>,
     timeout: Duration,
     turn_id: Option<String>,
+    supervised: &[bool],
     mut on_complete: F,
 ) -> Result<Vec<Result<T, BlockingTaskFailure>>, E>
 where
@@ -150,9 +159,14 @@ where
     let mut workers: JoinSet<(usize, T)> = JoinSet::new();
     let mut id_to_index: std::collections::HashMap<tokio::task::Id, usize> =
         std::collections::HashMap::new();
+    let mut timed = Vec::new();
+    let mut expired = false;
     for (index, task) in tasks.into_iter().enumerate() {
         let handle = workers.spawn(async move { (index, task.await) });
         id_to_index.insert(handle.id(), index);
+        if !supervised.get(index).copied().unwrap_or(false) {
+            timed.push(handle);
+        }
     }
     let mut results: Vec<Option<Result<T, BlockingTaskFailure>>> = std::iter::repeat_with(|| None)
         .take(task_count)
@@ -165,7 +179,9 @@ where
             && turn_id
                 .as_deref()
                 .is_some_and(super::session_runtime::turn_activity_is_paused);
-        let wait = if paused {
+        let wait = if expired || timed.is_empty() {
+            BlockingBatchWait::Joined(workers.join_next().await)
+        } else if paused {
             let mut activity_changes =
                 activity_changes.expect("paused turn activity change receiver");
             tokio::select! {
@@ -173,10 +189,6 @@ where
                 _ = activity_changes.changed() => BlockingBatchWait::BudgetChanged,
             }
         } else {
-            if remaining.is_zero() {
-                workers.abort_all();
-                break;
-            }
             let started = Instant::now();
             let wait = if let Some(mut activity_changes) = activity_changes {
                 tokio::select! {
@@ -207,12 +219,19 @@ where
                     .copied()
                     .unwrap_or(usize::MAX);
                 if index < task_count {
-                    results[index] = Some(Err(BlockingTaskFailure::Panic));
+                    results[index] = Some(Err(if expired && join_error.is_cancelled() {
+                        BlockingTaskFailure::Timeout
+                    } else {
+                        BlockingTaskFailure::Panic
+                    }));
                 }
             }
-            BlockingBatchWait::Joined(None) | BlockingBatchWait::Timeout => {
-                workers.abort_all();
-                break;
+            BlockingBatchWait::Joined(None) => break,
+            BlockingBatchWait::Timeout => {
+                expired = true;
+                for handle in &timed {
+                    handle.abort();
+                }
             }
             BlockingBatchWait::BudgetChanged => {}
         }
@@ -226,6 +245,31 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn supervised_child_outlives_ordinary_tool_budget() {
+        let tasks: Vec<Pin<Box<dyn Future<Output = usize> + Send>>> = vec![
+            Box::pin(std::future::pending()),
+            Box::pin(async {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                1
+            }),
+            Box::pin(async { 2 }),
+        ];
+        let results = run_batch_for_turn_with_completion(
+            tasks,
+            Duration::from_millis(10),
+            "mixed",
+            &[false, true, false],
+            |_, _| Ok::<_, ()>(()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            results,
+            vec![Err(BlockingTaskFailure::Timeout), Ok(1), Ok(2)]
+        );
+    }
 
     #[tokio::test]
     async fn blocking_batch_preserves_input_order_and_isolates_panics() {
@@ -286,6 +330,7 @@ mod tests {
             tasks,
             Duration::from_secs(1),
             "turn-callback-test",
+            &[],
             |index, _| {
                 completion_order.push(index);
                 Ok::<_, ()>(())

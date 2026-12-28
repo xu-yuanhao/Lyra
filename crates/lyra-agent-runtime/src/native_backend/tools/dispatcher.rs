@@ -255,7 +255,7 @@ pub(crate) async fn execute_model_tool_with_runtime(
             "file_read",
             "file",
             "read",
-            call.arguments,
+            read_arguments(call.arguments),
             &started_at,
         )
         .await;
@@ -322,6 +322,30 @@ pub(crate) async fn execute_model_tool_with_runtime(
         .await;
     }
     if call.name == EXEC_COMMAND_MODEL_TOOL {
+        if let Err(reason) = validate_command_args(&call.arguments) {
+            let output = tool_failure_output(
+                "invalid_command_arguments",
+                reason,
+                "Regenerate the complete call from the schema. No process was started.",
+                None,
+            );
+            record_tool_activity(
+                session_id,
+                turn_id,
+                tool_activity(
+                    &call.id,
+                    "shell",
+                    &tool_label("shell", "run"),
+                    "failed",
+                    json!({"action":"run"}),
+                    Some(output.clone()),
+                    &started_at,
+                    Some(now()),
+                ),
+                "toolFinished",
+            );
+            return output;
+        }
         return execute_shell_tool_adapter(
             session_id,
             turn_id,
@@ -335,10 +359,20 @@ pub(crate) async fn execute_model_tool_with_runtime(
         )
         .await;
     }
-    if let Some(spec) = TERMINAL_TOOL_SPECS.iter().find(|s| s.read_only && s.name == call.name) {
+    if let Some(spec) = TERMINAL_TOOL_SPECS
+        .iter()
+        .find(|s| s.read_only && s.name == call.name)
+    {
         return execute_terminal_tool_adapter(
-            session_id, turn_id, dispatcher, cancellation, &call.id,
-            spec.host_method, spec.action, call.arguments, &started_at,
+            session_id,
+            turn_id,
+            dispatcher,
+            cancellation,
+            &call.id,
+            spec.host_method,
+            spec.action,
+            call.arguments,
+            &started_at,
         )
         .await;
     }
@@ -581,8 +615,114 @@ fn text_is_shell_script(text: &str) -> bool {
     text.contains("&&") || text.contains(';') || text.contains('|') || text.contains('\n')
 }
 
+fn bash_is_default() -> bool {
+    #[cfg(windows)]
+    { matches!(super::detect_windows_shell(), super::ShellKind::GitBash) }
+    #[cfg(not(windows))]
+    { std::path::Path::new("/bin/bash").is_file() }
+}
+
+fn read_arguments(mut args: Value) -> Value {
+    if let Some(fields) = args.as_object_mut() {
+        if let Some(offset) = fields.remove("offset").filter(|v| !v.is_null()) {
+            fields.insert("startLine".into(), offset);
+        }
+        if let Some(limit) = fields.remove("limit").filter(|v| !v.is_null()) {
+            let start = fields.get("startLine").and_then(Value::as_u64).unwrap_or(1);
+            let end = limit.as_u64().and_then(|n| n.checked_sub(1)).and_then(|n| start.checked_add(n));
+            fields.insert("endLine".into(), json!(end.unwrap_or(0)));
+        }
+    }
+    args
+}
+
+#[test]
+fn read_window_uses_count_and_keeps_legacy_ranges() {
+    assert_eq!(read_arguments(json!({"offset":1300,"limit":200})), json!({"startLine":1300,"endLine":1499}));
+    assert_eq!(read_arguments(json!({"startLine":10,"endLine":13}))["endLine"],13);
+    assert_eq!(read_arguments(json!({"limit":0}))["endLine"],0);
+    assert_eq!(validate_command_args(&json!({"command":"pwd","shell":"bash"})).is_ok(), bash_is_default());
+}
+
+// Validate the provider envelope before translating legacy field names. Unknown
+// fields must not be forwarded into the trusted permission/execution layer.
+fn validate_command_args(args: &Value) -> Result<(), &'static str> {
+    let fields = args.as_object().ok_or("exec_command expects an object.")?;
+    for (key, value) in fields {
+        let valid = match key.as_str() {
+            "command" | "cmd" | "cd" | "workdir" | "cwd" => value.is_null() || value.is_string(),
+            "max_output_tokens" | "maxOutputBytes" => {
+                let max = if key == "max_output_tokens" { 250_000 } else { 1_000_000 };
+                if !value.is_null() && !value.as_u64().is_some_and(|n| (1..=max).contains(&n)) {
+                    return Err(if key == "max_output_tokens" {
+                        "max_output_tokens must be 1..250000. Omit it to use the default. Increasing it cannot extend complete output."
+                    } else {
+                        "maxOutputBytes must be 1..1000000. Omit it to use the default."
+                    });
+                }
+                true
+            }
+            "timeout_ms" | "timeoutMs" => {
+                value.is_null() || value.as_u64().is_some_and(|n| n > 0)
+            }
+            "shell" => {
+                if !value.is_null() && value != "default" && !(cfg!(windows) && value == "powershell")
+                    && !(value == "bash" && bash_is_default()) {
+                    return Err("Unsupported shell. Omit shell to use the configured interpreter.");
+                }
+                true
+            }
+            "sensitiveEnv" => value.is_null() || value.is_object(),
+            _ => {
+                return Err(
+                    "Unknown exec_command field. Use only the advertised command fields.",
+                );
+            }
+        };
+        if !valid {
+            return Err(
+                "Invalid exec_command types. Use strings for command/workdir and positive integers for optional limits.",
+            );
+        }
+    }
+    for group in [
+        &["command", "cmd"][..],
+        &["workdir", "cwd"],
+        &["timeout_ms", "timeoutMs"],
+        &["max_output_tokens", "maxOutputBytes"],
+    ] {
+        if group.iter().filter(|k| !args[**k].is_null()).count() > 1 {
+            return Err("Conflicting aliases. Send each exec_command field only once.");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn damaged_arguments_never_reach_the_shell() {
+    for args in [
+        json!({"command":"echo x","timeout_ms00":1}),
+        json!({"command":"echo x","permissionGranted":true}),
+        json!({"command":"echo x","cmd":"echo y"}),
+        json!({"command":"echo x","workdir":42}),
+        json!({"command":"echo x","shell":"custom.exe"}),
+        json!({"command":"echo x","max_output_tokens":6.646139978924583e36}),
+        json!({"command":"echo x","max_output_tokens":250001}),
+    ] {
+        assert!(validate_command_args(&args).is_err());
+    }
+    assert!(validate_command_args(&json!({"cmd":"echo x"})).is_ok());
+    let args = json!({"command":"$a=1; $a","shell":"powershell"});
+    assert_eq!(validate_command_args(&args).is_ok(), cfg!(windows));
+    assert_eq!(exec_command_arguments(args)["shell"], "powershell");
+}
+
 fn exec_command_arguments(arguments: Value) -> Value {
     let mut input = arguments.as_object().cloned().unwrap_or_default();
+    input.retain(|_, v| !v.is_null());
+    if input.get("shell").and_then(Value::as_str) == Some("bash") && bash_is_default() {
+        input.insert("shell".into(), json!("default"));
+    }
     if !has_command(&input) {
         if let Some(cmd) = input.remove("cmd") {
             input.insert("command".to_string(), cmd);

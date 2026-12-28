@@ -774,7 +774,12 @@ pub(crate) fn select_system_recall_for_injection(
                 }
             }
             "cut_archive" | "session_message" => {
+                // Reusing a project path does not resume an old assignment.
+                // Keep home-session recall and explicit history searches intact.
                 if session_id.is_none() || session_id != item.session_id.as_deref() {
+                    if session_id.is_some() && working_dir.is_some() {
+                        continue;
+                    }
                     let path = item
                         .summary
                         .as_deref()

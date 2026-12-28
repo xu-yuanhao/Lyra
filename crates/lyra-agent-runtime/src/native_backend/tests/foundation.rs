@@ -352,15 +352,23 @@ fn project_plan_store_lists_reads_revises_and_deletes_plan() {
         version_id
     );
 
-    let deleted = LyraAgentBackend
-        .call_agent_method(
-            "agent.plan.delete",
-            json!({
-                "sessionId": session_id,
-                "planId": plan_id
-            }),
-        )
-        .expect("delete project plan");
+    finish_turn(&session_id, &turn_id, "finished", None, None);
+    let payload = json!({
+        "workingDir": working_dir,
+        "expectedSessionId": session_id,
+        "baseVersionId": revised_version_id,
+        "planId": plan_id
+    });
+    let err = LyraAgentBackend.call_agent_method("agent.plan.delete", payload.clone()).unwrap_err();
+    assert!(err.to_string().contains("still used"));
+    {
+        let mut state = state().lock().unwrap();
+        let owner = state.sessions.get_mut(&session_id).unwrap();
+        owner.snapshot["plan"] = Value::Null;
+        owner.snapshot["projectTodo"] = Value::Null;
+        owner.snapshot["turnStatus"] = json!("completed");
+    }
+    let deleted = LyraAgentBackend.call_agent_method("agent.plan.delete", payload).unwrap();
     assert_eq!(deleted["deleted"], true);
 }
 
@@ -654,6 +662,7 @@ fn plan_write_stores_draft_todos_without_project_todo() {
         &turn_id,
         &json!({
             "markdownDelta": "# Plan\n\nArchitecture and verification.\n",
+            "uiSource": "src/views/Library.tsx — LibraryLayout",
             "replace": true,
             "todos": [
                 { "content": "Write the product site", "status": "pending" },
@@ -664,6 +673,8 @@ fn plan_write_stores_draft_todos_without_project_todo() {
     .expect("plan write with todos");
     let state = state().lock().expect("state lock");
     let session = state.sessions.get(&session_id).expect("session");
+    assert!(session.snapshot["plan"]["markdown"].as_str().unwrap()
+        .contains("src/views/Library.tsx — LibraryLayout"));
     assert_eq!(
         session.snapshot["plan"]["todos"]
             .as_array()
@@ -2735,9 +2746,10 @@ fn shell_run_handoffs_long_lived_command_to_host_terminal() {
         let value: Value = serde_json::from_str(&payload).expect("payload");
         assert_eq!(value["createNew"], true);
         assert_eq!(value["text"], "npm run dev");
+        assert_eq!(value["backgroundCommand"],true);
         assert_eq!(value["appendNewline"], true);
         Ok(json!({
-            "sessionId": "agent-terminal-1",
+            "target":{"sessionId": "agent-terminal-1"},
             "output": "compiled",
             "running": true
         })

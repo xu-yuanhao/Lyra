@@ -140,7 +140,10 @@ async fn forward_tool_to_exec(
         // caller falls back to running it locally instead of surfacing a
         // transport error as the tool result.
         Ok(Ok(value)) => Some(value),
-        _ => None,
+        Ok(Err(ExecJobError::NotDelivered)) => None,
+        _ => Some(tool_failure_output("execution_unknown",
+            "The command may have run before the executor disconnected.",
+            "Verify the outcome before retrying.", None)),
     }
 }
 
@@ -177,7 +180,7 @@ fn submit_exec_job(socket: String, payload: Value) -> Result<Value, ExecJobError
     // A host callback that itself waits on another tool deadlocks this queue.
     receiver
         .recv()
-        .map_err(|_| ExecJobError::NotDelivered)
+        .map_err(|_| ExecJobError::ConnectionLost)
         .and_then(std::convert::identity)
 }
 
@@ -226,7 +229,7 @@ fn exec_client_loop(jobs: std::sync::mpsc::Receiver<ExecJob>) {
                 let _ = job.reply.send(Ok(tool_failure_output(
                     "exec_host_unavailable",
                     "The exec host connection was lost while running this tool call.",
-                    "Retry the tool call.",
+                    "Verify the outcome before retrying.",
                     None,
                 )));
             }
@@ -258,7 +261,7 @@ fn run_exec_job(
     });
     let _ = writer.set_write_timeout(Some(Duration::from_secs(5)));
     if writeln!(writer, "{request}").is_err() || writer.flush().is_err() {
-        return Err(ExecJobError::NotDelivered);
+        return Err(ExecJobError::ConnectionLost);
     }
     loop {
         let mut line = String::new();
@@ -417,6 +420,10 @@ pub(crate) async fn execute_native_tool_adapter_with_runtime(
     turn_cancellation_authoritative: bool,
 ) -> Value {
     let mut input = native_tool_input(action, arguments);
+    #[cfg(windows)]
+    if display_name == "shell" && action == "run" {
+        crate::native_backend::windows_command::plan(&mut input);
+    }
     let mut policy_decision = None;
     record_tool_activity(
         session_id,
@@ -635,9 +642,16 @@ pub(crate) async fn execute_native_tool_adapter_with_runtime(
     )
     .await;
     let (status, output) = match result {
-        Ok(mut success) => {
-            annotate_mutation_verification_requirement(&mut success.raw);
+        Ok(success) => {
             let reported_failure = native_reported_failure(&success.raw);
+            let mut success = success;
+            // Some provider adapters send only content. Keep actionable diagnostics
+            // ahead of stdout so clipping long command output cannot hide them.
+            if let Some(("command_failed", message)) = &reported_failure
+                && display_name == "shell"
+            {
+                success.content.insert_str(0, &format!("{message}\n"));
+            }
             let keep_open = success.raw.get("background").and_then(Value::as_bool) == Some(true)
                 && success
                     .raw
@@ -670,6 +684,9 @@ pub(crate) async fn execute_native_tool_adapter_with_runtime(
                         "code": code,
                         "message": message,
                     });
+                    if code == "command_failed" {
+                        output["error"]["detail"] = command_error_detail(&output["raw"]);
+                    }
                     ("failed", output)
                 }
             } else if keep_open {
@@ -731,7 +748,31 @@ pub(crate) async fn execute_native_tool_adapter_with_runtime(
     output
 }
 
-fn native_reported_failure(raw: &Value) -> Option<(&'static str, String)> {
+#[test]
+fn shell_lookup_failure_retains_diagnostic() {
+    let raw = json!({"success":false,"exitCode":1,"stdout":"partial","stderr":"Last PowerShell error: Missing [ObjectNotFound] Lookup"});
+    let detail = command_error_detail(&raw);
+    assert_eq!(detail["category"], "ObjectNotFound");
+    assert_eq!(detail["hasOutput"], true);
+    assert!(native_reported_failure(&raw).unwrap().1.contains("parent"));
+}
+
+pub(super) fn command_error_detail(raw: &Value) -> Value {
+    let has_output = raw["stdout"].as_str().is_some_and(|s| !s.trim().is_empty());
+    let stderr = raw["stderr"].as_str().unwrap_or_default();
+    let category = stderr.lines().rev().find_map(|line| {
+        let (_, rest) = line
+            .strip_prefix("Last PowerShell error: ")?
+            .split_once(" [")?;
+        let (category, _) = rest.split_once(']')?;
+        (category.len() <= 48 && category.chars().all(|c| c.is_ascii_alphabetic()))
+            .then_some(category)
+    });
+    json!({"exitCode":raw["exitCode"],"pid":raw["pid"],"hasOutput":has_output,"category":category,
+        "recovery":if has_output {"retain_verified_output"} else {"inspect_diagnostic"}})
+}
+
+pub(super) fn native_reported_failure(raw: &Value) -> Option<(&'static str, String)> {
     if raw.get("stillRunning").and_then(Value::as_bool) == Some(true) {
         return None;
     }
@@ -759,10 +800,19 @@ fn native_reported_failure(raw: &Value) -> Option<(&'static str, String)> {
         ));
     }
     if let Some(exit_code) = raw.get("exitCode").and_then(Value::as_i64) {
-        return Some((
-            "command_failed",
-            format!("Command exited with status {exit_code}."),
-        ));
+        let stderr = raw["stderr"].as_str().unwrap_or_default();
+        let hint = if command_error_detail(raw)["category"] == "ObjectNotFound" {
+            "Lookup failed. Check scope or enumerate the parent before inferring absence. Keep verified partial results."
+        } else if stderr.contains("EmptyPipeElement") {
+            "Use ForEach-Object in a pipeline or assign foreach output before piping."
+        } else if stderr.contains("ParserError") {
+            "PowerShell could not parse the script. Check delimiters at the reported location."
+        } else if stderr.contains("NoMatchingEventsFound") {
+            "No events matched this filter. Check other diagnostics before concluding."
+        } else {
+            command_failure_hint(raw["stdout"].as_str().unwrap_or_default())
+        };
+        return Some(("command_failed", format!("Command exited with status {exit_code}. {hint}")));
     }
     Some((
         "tool_reported_failure",
@@ -963,7 +1013,7 @@ pub(crate) fn shell_input_requires_permission(input: &Value) -> bool {
     let Some(command) = input.get("command").and_then(Value::as_str) else {
         return false;
     };
-    shell_command_requires_permission(command)
+    input["routedInterpreter"] == true || matches!(input["shell"].as_str(), Some("powershell" | "pwsh")) || shell_command_requires_permission(command)
 }
 
 fn cancellation_for_turn(turn_id: &str) -> CancellationToken {
@@ -1187,9 +1237,6 @@ fn run_native_tool_sync(
         "design_reference" => tool_design_reference(session_id, input),
         "design_extract_reference" => {
             tool_design_extract_reference(turn_id, tool_call_id, input, dispatcher)
-        }
-        "design_quality" => {
-            tool_design_quality(session_id, turn_id, tool_call_id, input, dispatcher)
         }
         _ => Err(NativeToolFailure::new(
             "tool_not_found",

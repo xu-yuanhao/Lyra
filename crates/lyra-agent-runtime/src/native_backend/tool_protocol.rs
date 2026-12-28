@@ -256,6 +256,23 @@ pub(crate) fn is_browser_tool_name(name: &str) -> bool {
     .any(|prefix| name.starts_with(prefix))
 }
 
+// Only an operation that could have reached the page needs observation
+// before another navigation. Never infer dispatch from free-form error text.
+pub(crate) fn browser_action_requires_observation(action: &str, output: &Value) -> bool {
+    if matches!(action, "map" | "read" | "wait" | "see") {
+        return false;
+    }
+    let raw = &output["raw"];
+    if action == "navigate" && (raw["loading"] == true ||
+        (raw["code"] == "workspace_tab_missing" && raw["dispatched"] == false))
+    {
+        return false;
+    }
+    raw["ok"] == false
+        || matches!(raw["status"].as_str(), Some("blocked" | "failed" | "uncertain"))
+        || output.get("error").is_some_and(|e| !e.is_null())
+}
+
 pub(crate) fn browser_recovery_tool(name: &str) -> bool {
     matches!(name, "browser_map" | "browser_read" | "browser_wait"
         | "workbench_read_tab" | "workbench_list_tabs" | "workbench_read_workspace"
@@ -413,6 +430,17 @@ mod tests {
             sanitize_visible_assistant_text(text).as_deref(),
             Some("# 标题\n\n正文。\n\n## 小节\n\n- 项")
         );
+    }
+
+    #[test]
+    fn missing_tab_before_dispatch_allows_retargeting() {
+        let mut result=json!({"raw":{"code":"workspace_tab_missing","dispatched":false,"status":"blocked","ok":false}});
+        assert!(!browser_action_requires_observation("navigate",&result));
+        assert!(browser_action_requires_observation("act",&result));
+        result["raw"]["dispatched"]=json!(true);
+        assert!(browser_action_requires_observation("navigate",&result));
+        assert!(browser_action_requires_observation("navigate",&json!({"raw":{"status":"uncertain"}})));
+        assert!(browser_action_requires_observation("navigate",&json!({"error":"No matching workspace tab"})));
     }
 
     #[test]

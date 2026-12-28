@@ -360,12 +360,12 @@ mod tests {
                 }
             }),
             json!({
-                "id": "design-quality",
+                "id": "design-reference",
                 "status": "completed",
                 "startedAt": "2026-06-22T00:01:40.000Z",
-                "toolPath": "/tools/design/quality",
+                "toolPath": "/tools/design/reference",
                 "domain": "design",
-                "operation": "quality",
+                "operation": "read",
             }),
             json!({
                 "id": "terminal-failure",

@@ -68,7 +68,7 @@ pub(crate) fn expand_page_cite_markers(
                 PageCiteMarkerMode::Title => {
                     preview_by_id.get(id).copied().unwrap_or("Page").to_string()
                 }
-                PageCiteMarkerMode::ModelUserText => String::new(),
+                PageCiteMarkerMode::ModelUserText => format!("[page:{id}]"),
             },
             Some(("image" | "file" | "cite", _)) if matches!(mode, PageCiteMarkerMode::Title) => {
                 rest[start..start + end_rel + '⟧'.len_utf8()].to_string()
@@ -96,7 +96,10 @@ pub(crate) fn expand_page_cite_markers(
         }
     }
     output.push_str(rest);
-    output.split_whitespace().collect::<Vec<_>>().join(" ")
+    match mode {
+        PageCiteMarkerMode::Title => output.split_whitespace().collect::<Vec<_>>().join(" "),
+        PageCiteMarkerMode::ModelUserText => output,
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -542,7 +545,7 @@ mod tests {
             &citations,
             PageCiteMarkerMode::ModelUserText,
         );
-        assert_eq!(model, "给你自己配置");
+        assert_eq!(model, "给你自己配置 [page:page-cite-1]");
     }
 
     #[test]
