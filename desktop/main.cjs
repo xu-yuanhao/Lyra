@@ -15,7 +15,7 @@ const path = require("node:path"),
 const { connect } = require("./runtime.cjs"),
   { providers } = require("./providers.cjs"),
   { chatService } = require("./chat.cjs");
-const testing = process.argv.includes("--self-test");
+const testing = !app.isPackaged && process.argv.includes("--self-test");
 const home = testing
   ? path.join(__dirname, "probe-" + crypto.randomUUID())
   : path.join(app.getPath("appData"), "LyraNext");
@@ -67,7 +67,10 @@ function url(name) {
   return pathToFileURL(path.join(__dirname, "dist", name + ".html")).href;
 }
 const themePath = path.join(home, "theme.json");
-const validTheme = (value) => ["dark", "light", "system"].includes(value);
+const defaultTheme = "light";
+let selectedTheme = defaultTheme;
+const themeSource = value => ({lagoon:"light",lagoonDark:"dark",neutralLight:"light",neutralDark:"dark"})[value] ?? value;
+const validTheme = (value) => ["lagoon","lagoonDark","dark","light","neutralLight","neutralDark","system"].includes(value);
 function overlay() {
   return {
     height: 48,
@@ -81,14 +84,15 @@ function syncChrome() {
     if (w && !w.isDestroyed()) w.setTitleBarOverlay(overlay());
 }
 async function loadTheme() {
-  let value = "dark";
+  let value = defaultTheme;
   try {
     const saved = JSON.parse(await fs.readFile(themePath, "utf8"));
     if (validTheme(saved)) value = saved;
   } catch (e) {
     if (e.code !== "ENOENT" && !(e instanceof SyntaxError)) throw e;
   }
-  nativeTheme.themeSource = value;
+  selectedTheme=value;
+  nativeTheme.themeSource = themeSource(value);
   nativeTheme.on("updated", syncChrome);
 }
 let writing = false;
@@ -99,13 +103,16 @@ async function saveTheme(value) {
   try {
     await fs.writeFile(themePath + ".tmp", JSON.stringify(value));
     await fs.rename(themePath + ".tmp", themePath);
-    nativeTheme.themeSource = value;
+    selectedTheme=value;
+    nativeTheme.themeSource = themeSource(value);
+    for(const w of [chat,settings]) if(w&&!w.isDestroyed())w.webContents.send("lyra-theme",value);
     syncChrome();
     return value;
   } finally {
     writing = false;
   }
 }
+const nativeGlass = require("./native-glass.cjs").nativeGlassOptions();
 function make(name) {
   const isChat = name === "index";
   const w = new BrowserWindow({
@@ -115,6 +122,7 @@ function make(name) {
           titleBarOverlay: overlay(),
         }
       : {}),
+    ...(nativeGlass ?? {}),
     width: isChat ? 1120 : 1040,
     height: isChat ? 780 : 740,
     minWidth: 420,
@@ -123,7 +131,11 @@ function make(name) {
     autoHideMenuBar: true,
     title: "Lyra",
     webPreferences: {
-      additionalArguments: locale.language === "en" ? ["--lyra-en"] : [],
+      additionalArguments: [
+        ...(locale.language === "en" ? ["--lyra-en"] : []),
+        ...(nativeGlass ? ["--lyra-native-glass"] : []),
+        "--lyra-theme="+selectedTheme,
+      ],
       backgroundThrottling: !testing,
       preload: path.join(__dirname, name + ".preload.cjs"),
       sandbox: true,
@@ -138,6 +150,7 @@ function make(name) {
   w.loadURL(url(name));
   return w;
 }
+let quoteToChat;
 let workspace, browserPreferences, protectedValues;
 function showWorkspace(kind, target, profile) {
   openWorkspace(kind,target,profile);
@@ -153,7 +166,7 @@ function openWorkspace(kind, target, profile, environment) {
       },
       connection.call,
       home,
-      browserPreferences, protectedValues,
+      browserPreferences, protectedValues, (ref) => quoteToChat(ref),
     );
     settings.once("closed", () => {
       controller?.abort();
@@ -197,21 +210,27 @@ async function start() {
   browserPreferences =
     await require("./workspace.cjs").browserPreferences(home);
   const languagePath = path.join(home, "language.json");
-  if ((await fs.readFile(languagePath, "utf8").catch(() => "")) === '"en"')
-    await locale.changeLanguage("en");
+  const saved = await fs.readFile(languagePath,"utf8").catch(()=>"");
+  let preference = saved === '"en"' ? "en" : saved === '"zh"' ? "zh" : "system";
+  const resolveLanguage = value => value === "system"
+    ? (/^zh(?:-|$)/i.test(app.getPreferredSystemLanguages()[0] || app.getLocale()) ? "zh" : "en")
+    : value;
+  await locale.changeLanguage(testing ? "zh" : resolveLanguage(preference));
+  handle("languagePreference", () => preference, true);
   let savingLanguage = false;
   handle(
     "language",
     async (value) => {
-      if (!["en", "zh"].includes(value) || savingLanguage)
+      if (!["system","en", "zh"].includes(value) || savingLanguage)
         throw Error(msg("saveLanguage"));
       savingLanguage = true;
       try {
         await fs.writeFile(languagePath + ".tmp", JSON.stringify(value));
         await fs.rename(languagePath + ".tmp", languagePath);
-        await locale.changeLanguage(value);
+        preference = value;
+        await locale.changeLanguage(resolveLanguage(value));
         for (const w of [chat, settings])
-          if (w && !w.isDestroyed()) w.webContents.send("lyra-language", value);
+          if (w && !w.isDestroyed()) w.webContents.send("lyra-language", locale.language);
         workspace?.refreshLabels();
       } catch {
         throw Error(msg("saveLanguage"));
@@ -235,8 +254,9 @@ async function start() {
   let service, dotUsage;
   const agentTerminals = require("./agent-terminals.cjs").create(
     (...args) => call(...args), owner => workspace?.terminalPanes(owner) ?? [],
-    options => openWorkspace("agent-terminal",options),
+    options => openWorkspace("agent-terminal",{...options,onClosed:agentTerminals.forget}),
     (owner,id) => workspace.closeAgentTerminal(owner,id),
+    owner => service?.terminalsChanged(owner),
   );
   const mcp = require("./mcp.cjs");
   let authorizingServer;
@@ -281,7 +301,7 @@ async function start() {
   const imports=require("./migration.cjs").migration(call,home,()=>settings)
   handle("dot-imports",req=>imports(req,controller.signal),true)
   let switching=false
-  handle("adminSession",async(action,password)=>{
+  handle("adminSession",async(action,password,confirmed)=>{
     const native=process.platform==="win32";
     const status=async()=>({native,active:(await call("agent.elevation.status",{})).available===true});
     if(action==="status")return status();
@@ -297,9 +317,11 @@ async function start() {
         };
         if(!await allowed())throw Error();
         if(native){
-          const prompt=await dialog.showMessageBox(owner,{type:"warning",message:msg("adminConfirm"),detail:msg("adminScope"),
-            buttons:[msg("cancel"),msg("adminAccess")],defaultId:0,cancelId:0,noLink:true});
-          if(prompt.response!==1)return await status();
+          if(confirmed!==true){
+            const prompt=await dialog.showMessageBox(owner,{type:"warning",message:msg("adminConfirm"),detail:msg("adminScope"),
+              buttons:[msg("cancel"),msg("adminAccess")],defaultId:0,cancelId:0,noLink:true});
+            if(prompt.response!==1)return await status();
+          }
           if(!await allowed())throw Error();
         }else if(typeof password!=="string"||!password||password.length>1024||/[\r\n\0]/.test(password))throw Error();
         const check=await call("agent.elevation.validate",{password:native?"UAC":password});
@@ -312,7 +334,7 @@ async function start() {
       throw Error(msg("adminError"));
     }finally{switching=false}
   })
-  handle("policy",async mode=>{
+  handle("policy",async(mode,confirmed)=>{
     const owner=chat
     const read=async()=>{const s=await call("agent.permissionPolicy.inspect",{});return s.valid?s.mode:"custom"}
     const current=await read()
@@ -320,7 +342,7 @@ async function start() {
     if(switching||current==="custom"||!["approval","full_auto","autonomous"].includes(mode))throw Error(msg("dotPolicy.writeError"))
     switching=true
     try{
-      if(mode!=="approval"){
+      if(mode!=="approval"&&confirmed!==true){
         const answer=await dialog.showMessageBox(owner,{type:"warning",title:msg("dotPolicy.title"),message:msg("dotPolicy."+mode),detail:msg("dotPolicy.detail."+mode)+"\n"+msg("dotPolicy.scope"),buttons:[msg("cancel"),msg("applyMode")],defaultId:0,cancelId:0,noLink:true})
         if(answer.response!==1)return read()
       }
@@ -356,7 +378,7 @@ async function start() {
     dotUsage.invalidate();
     void dotProactive?.refresh().catch(() => console.warn(msg("dotProactive.unavailable")));
     void inbox.removeSessions(ids).catch(() => console.warn(msg("failedToSaveNotifications")));
-  });
+  }, owner => agentTerminals.snapshot(owner));
   handle("dot-session-delete", async (request) => {
     const result = await service.deleteSession(request);
     if (result?.kind === "deleted") await agentTerminals.release(result.sessionId);
@@ -376,9 +398,9 @@ async function start() {
   handle("updateNotification", inbox.change);
   const destinations = require("./destinations.cjs");
   handle("browsers",async()=> (await destinations.browsers()).map(x=>x.name));
-  handle("openFileTarget",async(raw,target,project,session)=>{
+  handle("openFileTarget",async(raw,target,project,session,hints)=>{
     const root=await service.terminalDirectory(project,session);
-    const {file,folder,root:base,key}=await destinations.locate(raw,root);
+    const {file,folder,root:base,key}=await destinations.locate(raw,root,hints);
     if(target==="manager")return showWorkspace("manager",{folder,name:key?.split("/").at(-1)});
     if(target==="files")return showWorkspace("files",base,key);
     if(target!=="external"||!(await destinations.external(file,key,require("electron").shell)))
@@ -489,7 +511,9 @@ async function start() {
   handle("browser", () => showWorkspace("browser"));
   handle(
     "workspace",
-    (action, id, value) => workspace.command(action, id, value),
+    (action, id, value) => action==="start-reference"
+      ? registerReference(id,value)
+      : workspace.command(action, id, value),
     true,
   );
   const pickSkill = async (action) => {
@@ -568,7 +592,7 @@ async function start() {
       authorizingServer = undefined;
     }
   }, true);
-  handle("theme", () => nativeTheme.themeSource, true);
+  handle("theme", () => selectedTheme, true);
   handle("setTheme", saveTheme, true);
   handle("read", () => config.read(call, true), true);
   handle(
@@ -676,7 +700,46 @@ async function start() {
     return availableModels();
   });
   // Only opaque handles from the native dialog can become runtime file citations.
+  const drags=new Map();
+  function registerReference(token,{action,id,value}){
+    if(!workspace||typeof token!=="string"||!/^[a-f0-9-]{36}$/.test(token)||
+       !["quote-pane","quote-page","quote-git","manage","tree-action"].includes(action)
+       ||(action==="manage"&&value?.action!=="quote")||(action==="tree-action"&&value?.op!=="quote"))throw Error(msg("unsupportedOperation"));
+    for(const [key,item] of drags)if(item.workspace!==workspace||Date.now()>item.until)drags.delete(key);
+    while(drags.size>=64)drags.delete(drags.keys().next().value);
+    drags.set(token,{action,id,value,workspace,until:Date.now()+90000});
+  }
+  handle("dropReference",async token=>{
+    const d=drags.get(token);
+    drags.delete(token);
+    if(!d||d.workspace!==workspace||Date.now()>d.until)throw Error(msg("fileReferenceExpired"));
+    await workspace.command(d.action,d.id,d.value);
+  });
+  handle("drop-files",async paths=>{
+    if(!Array.isArray(paths)||paths.length>64)throw Error(msg("fileInvalid"));
+    const files=await Promise.all(paths.map(async file=>{
+      if(!path.isAbsolute(file))throw Error(msg("fileInvalid"));
+      const stat=await require("node:fs/promises").lstat(file);
+      if(!stat.isFile()&&!stat.isDirectory())throw Error(msg("fileInvalid"));
+      return {path:file,id:crypto.randomUUID(),name:path.basename(file),kind:stat.isDirectory()?"directory":"file"};
+    }));
+    for(const f of files)picked.set(f.id,f);
+    return files.map(({id,name})=>({id,name}));
+  });
   const picked = new Map();
+  quoteToChat = (ref) => {
+    if (!chat || chat.isDestroyed()) return;
+    const id = "ref-" + require("node:crypto").randomUUID();
+    picked.set(id, {...ref, id});
+    emit({reference:{id,name:ref.name,kind:ref.pageUrl?"page-cite":ref.messageId?"cite":"file"}});
+    focus(chat);
+  };
+  handle("quoteMessage", (messageId,role,text,selection) => {
+    if(typeof messageId!=="string" || !["assistant","user"].includes(role) || typeof text!=="string" || !text.trim()) throw Error(msg("fileInvalid"));
+    const quote=()=>quoteToChat({messageId,role,name:text.trim().slice(0,64),quotedText:text.slice(0,4096),excerptKind:selection?"selection":"message"});
+    if(!selection)return quote();
+    require("electron").Menu.buildFromTemplate([{label:msg("quoteSelection"),click:quote},{label:msg("copy"),click:()=>require("electron").clipboard.writeText(text)}]).popup({window:chat});
+  });
   const pendingImages=new Set();
   function discardImage(id){
     const item=picked.get(id);

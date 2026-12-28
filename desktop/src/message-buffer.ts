@@ -24,10 +24,15 @@ export function merge(state: ReturnType<typeof split>, e: Update) {
         : e.message
       : {
           ...previous,
-          ...(e.step ? {
-            steps: upsert(previous?.steps, e.step),
-            leadingSteps:previous?.text.trim()?previous.leadingSteps:(previous?.steps?.length??0)+(previous?.steps?.some(s=>s.id===e.step!.id)?0:1)
-          } : {}),
+          ...(e.step
+            ? {
+                steps: upsert(previous?.steps, e.step),
+                leadingSteps: previous?.text.trim()
+                  ? previous.leadingSteps
+                  : (previous?.steps?.length ?? 0) +
+                    (previous?.steps?.some((s) => s.id === e.step!.id) ? 0 : 1),
+              }
+            : {}),
           ...(e.reasoningDelta
             ? { reasoning: (previous?.reasoning ?? "") + e.reasoningDelta }
             : {}),
@@ -51,6 +56,7 @@ const empty: MessageData[] = [];
 export function groupHistory(
   history: MessageData[],
   next?: MessageData["role"],
+  nextTurn?: string,
 ) {
   const groups: { message: MessageData; previous: MessageData[] }[] = [];
   let pending: MessageData[] = [];
@@ -61,20 +67,67 @@ export function groupHistory(
     pending = [];
   }
   for (const message of history) {
-    if (message.role === "user") {
+    const id = pending.at(-1)?.turnId;
+    if (
+      message.role === "user" ||
+      (id && message.turnId && id !== message.turnId)
+    )
       flush();
-      groups.push({ message, previous: empty });
-    } else if (message.text.trim()) {
-      groups.push({ message, previous: pending.length ? pending : empty });
-      pending = [];
-    } else if (
+    if (message.role === "user") groups.push({ message, previous: empty });
+    else if (
+      message.text.trim() ||
       message.reasoning ||
       message.steps?.length ||
       message.sources?.length
-    ) {
+    )
       pending.push(message);
-    }
   }
-  if (next !== "assistant") flush();
+  const lastTurn = pending.at(-1)?.turnId;
+  if (next !== "assistant" || (nextTurn && lastTurn && lastTurn !== nextTurn))
+    flush();
   return { groups, previous: pending.length ? pending : empty };
+}
+
+type Step = NonNullable<MessageData["steps"]>[number];
+type Part = { id: string } & (
+  | { type: "text"; message: MessageData }
+  | { type: "reasoning"; text: string; running: boolean }
+  | { type: "steps"; steps: Step[] }
+);
+
+// Only adjacent actions may merge. A comment, reasoning or reply ends a run.
+export function workParts(
+  previous: MessageData[],
+  message: MessageData,
+  streaming: boolean,
+) {
+  const parts: Part[] = [];
+  function append(step: Step) {
+    const last = parts.at(-1);
+    const other = last?.type === "steps" ? last.steps[0] : undefined;
+    if (
+      last?.type === "steps" &&
+      other &&
+      (other.kind || other.title) === (step.kind || step.title)
+    )
+      last.steps.push(step);
+    else parts.push({ type: "steps", id: "step:" + step.id, steps: [step] });
+  }
+  for (const m of [...previous, message]) {
+    if (m.reasoning)
+      parts.push({
+        id: "thought:" + m.id,
+        type: "reasoning",
+        text: m.reasoning,
+        running: streaming && m === message && !m.text && !m.steps?.length,
+      });
+    const steps = m.steps ?? [],
+      before = m.leadingSteps ?? 0;
+    steps.slice(0, before).forEach(append);
+    if (m !== message && m.text.trim())
+      parts.push({ id: "text:" + m.id, type: "text", message: m });
+    if (m !== message || !streaming || !m.text.trim())
+      steps.slice(before).forEach(append);
+  }
+  return parts;
 }

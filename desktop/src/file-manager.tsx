@@ -1,3 +1,5 @@
+import {MoreRows} from "./more-rows";
+import {dragReference} from "./reference-drag";
 import {OfficeView} from "./office-view";
 import {useFileReader,excerpt,entries} from "./file-context";
 import { ContextMenu as Context } from "@base-ui/react/context-menu";
@@ -19,7 +21,6 @@ import {
   Trash2,
   ArrowUp,
   ArrowLeft,
-  RefreshCw,
   Plus,
   Star,
   Search,
@@ -267,14 +268,22 @@ function Places({
     </Sidebar>
   );
 }
+export type TabRefreshInfo = {
+  loading: boolean;
+  disabled: boolean;
+  label: string;
+  run: () => void;
+};
 export default function Manager({
   api,
   id,
   active,
+  onRefreshChange,
 }: {
   api: ManagerBridge;
   id: string;
   active: boolean;
+  onRefreshChange?: (id: string, info: TabRefreshInfo | null) => void;
 }) {
   useLocale();
   const [view, set] = useState<View>(),
@@ -362,6 +371,20 @@ export default function Manager({
     void api.command("file-dirty", id, unsaved);
   }, [api, id, unsaved]);
   const back = !!(file || view?.query);
+  const refreshFn = useRef<() => void>(() => {});
+  refreshFn.current = () => {
+    void run(view ? "refresh" : "start");
+  };
+  useEffect(() => {
+    if (!onRefreshChange) return;
+    onRefreshChange(id, {
+      loading: busy,
+      disabled: busy,
+      label: msg("refresh"),
+      run: () => refreshFn.current(),
+    });
+    return () => onRefreshChange(id, null);
+  }, [onRefreshChange, id, busy]);
   return (
     <WorkspacePage>
       <Places
@@ -459,19 +482,6 @@ export default function Manager({
             )
           ) : (
             <>
-              {!back && (
-                <Hint label={msg("refresh")}>
-                  <Button
-                    size="icon-sm"
-                    variant="ghost"
-                    aria-label={msg("refresh")}
-                    disabled={busy}
-                    onClick={() => run(view ? "refresh" : "start")}
-                  >
-                    <RefreshCw />
-                  </Button>
-                </Hint>
-              )}
               {view &&
                 !back &&
                 (view.trash ? (
@@ -633,7 +643,7 @@ export default function Manager({
                         >
                           <Context.Trigger
                             render={
-                              <Item size="xs" key={row.key}>
+                              <Item size="xs" key={row.key} {...(!view.trash?dragReference("manage",id,{action:"quote",id:row.id,version:view.version}):{})}>
                                 {view.trash && (
                                   <ItemMedia variant="icon">
                                     {row.folder ? <Folder /> : <FileText />}
@@ -716,6 +726,8 @@ export default function Manager({
                           />
                           {!view.query && !view.trash && (
                             <DropdownMenuContent align="end">
+                              <DropdownMenuItem onClick={()=>run("quote",row.id)}>{msg("quoteChat")}</DropdownMenuItem>
+                              <DropdownMenuItem onClick={()=>run("copy-path",row.id)}>{msg("refPath")}</DropdownMenuItem>
                               <DropdownMenuItem
                                 onClick={() => run("open", row.id)}
                               >
@@ -789,13 +801,7 @@ export default function Manager({
                     </Empty>
                   )}
                   {view.more ? (
-                    <Button
-                      disabled={busy}
-                      variant="outline"
-                      onClick={() => run("more")}
-                    >
-                      {msg("loadMore")}
-                    </Button>
+                    <MoreRows cursor={view.rows.length} busy={busy} load={()=>run("more")} />
                   ) : (
                     view.truncated && (
                       <Notice

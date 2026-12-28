@@ -1,3 +1,7 @@
+import {MoreRows} from "./more-rows";
+import {dragReference} from "./reference-drag";
+import {ContextMenu as Context} from "@base-ui/react/context-menu";
+import {DropdownMenuContent,DropdownMenuItem} from "@/components/ui/dropdown-menu";
 import {OfficeView} from "./office-view";
 import {useFileReader,excerpt,entries} from "./file-context";
 import { GitBranch, Save, Undo2, History } from "lucide-react";
@@ -54,7 +58,7 @@ import {
 } from "./workspace-page";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { FileCode, RefreshCw, FolderTree } from "lucide-react";
+import { FileCode, FolderTree } from "lucide-react";
 
 import { Spinner } from "@/components/ui/spinner";
 import {
@@ -70,7 +74,7 @@ import {
   CodeBlockContent,
   CodeBlockLine,
 } from "@/components/ui/code-block";
-import { useHighlightedCode } from "@/hooks/use-highlighted-code";
+import { useSourceLines } from "./use-source-lines";
 import { VerticalArea, Notice, errorText } from "./shared";
 import {
   Sidebar,
@@ -93,6 +97,8 @@ import {
 import { ChevronRightIcon, FileIcon, FolderIcon } from "lucide-react";
 type Row = { type: "file" | "folder"; name: string; path: string };
 export type FileBridge = import("./office-view").OfficeBridge & {
+  command(action:"tree-action",id:string,value:{path:string;op:string;name?:string}):Promise<void>;
+  command(action:"quote-git",id:string,value:GitRequest):Promise<void>;
   command(action: "file-tabs", id: string, value: string[]): Promise<void>;
   command(
     action: "language" | "end-language",
@@ -137,11 +143,19 @@ export type FileBridge = import("./office-view").OfficeBridge & {
     value: { query: string },
   ): Promise<{ hits: Hit[]; truncated: boolean }>;
 };
-type Props = { api: FileBridge; id: string; requestFile?:{seq:number,key:string};restored?: string[] };
+type TabRefreshInfo = { loading: boolean; disabled: boolean; label: string; run: () => void };
+type Props = { api: FileBridge; id: string; requestFile?:{seq:number,key:string};restored?: string[]; onRefreshChange?: (id: string, info: TabRefreshInfo | null) => void };
+function treeItems(path:string,folder:boolean,run:(path:string,op:string)=>void){
+  const items=[["quote","quoteChat"],["copy","refPath"],["relative","refRelative"],["manager","refManager"],["reveal","refReveal"],["terminal","refTerminal"],["newFile","newFile"],["newFolder","newFolder"],["rename","rename"],["trash","refTrash"]] as const;
+  return items.filter(([op])=> (folder||!op.startsWith("new"))&&(path||!["relative","trash","rename"].includes(op))).map(([op,label])=>
+    <DropdownMenuItem key={op} variant={op==="trash"?"destructive":"default"} onClick={()=>run(path,op)}>{msg(label)}</DropdownMenuItem>);
+}
+
 function Directory(
   props: Props & {
     path: string;
     revision: number;
+    tree:(path:string,op:string)=>void;
     selected: string;
     select: (path: string) => void;
   },
@@ -178,7 +192,8 @@ function Directory(
   return (
     <>
       {items.map((row) => (
-        <SidebarMenuItem key={row.path}>
+        <Context.Root key={row.path}><Context.Trigger render={<SidebarMenuItem {...dragReference("tree-action",id,{op:"quote",path:row.path})}/>}>
+
           {row.type === "file" ? (
             <Hint label={row.name}>
               <SidebarMenuButton
@@ -206,7 +221,12 @@ function Directory(
               </CollapsibleContent>
             </Collapsible>
           )}
-        </SidebarMenuItem>
+        </Context.Trigger>
+          <DropdownMenuContent>
+            {row.type==="file"&&<DropdownMenuItem onClick={()=>select(row.path)}>{msg("refOpen")}</DropdownMenuItem>}
+            {treeItems(row.path,row.type==="folder",props.tree)}
+          </DropdownMenuContent>
+        </Context.Root>
       ))}
       {(error || busy || more || !items.length) && (
         <SidebarMenuItem>
@@ -215,11 +235,7 @@ function Directory(
           ) : busy ? (
             <Spinner />
           ) : more ? (
-            <SidebarMenuButton
-              onClick={() => setPage({ revision, offset: items.length })}
-            >
-              {msg("loadMore")}
-            </SidebarMenuButton>
+            <MoreRows cursor={items.length} busy={busy} load={()=>setPage({revision,offset:items.length})} />
           ) : (
             <SidebarMenuButton disabled>{msg("emptyFolder")}</SidebarMenuButton>
           )}
@@ -230,7 +246,7 @@ function Directory(
 }
 function Highlight({ content, path }: { content: string; path: string }) {
   useLocale();
-  const lines = useHighlightedCode(
+  const lines = useSourceLines(
     content,
     path.split(".").pop()!.toLowerCase(),
   );
@@ -272,7 +288,7 @@ export function FilePreview({
 
 function Explorer(props: Props) {
   useLocale();
-  const { api, id } = props;
+  const { api, id, onRefreshChange } = props;
   const [selected, select] = useState(""),
     [revision, refresh] = useState(0),
     [git, toggle] = useState(false);
@@ -292,6 +308,18 @@ function Explorer(props: Props) {
   const seq = useRef(0);
   const { setOpenMobile } = useSidebar();
   const [nextFile, ask] = useState<string>();
+  const [mutation,request]=useState<{path:string;op:string}>(),[name,setName]=useState("");
+  function tree(path:string,op:string){
+    if(["rename","trash","newFile","newFolder"].includes(op)){
+      setName(op==="rename"?path.split("/").pop()!:"");request({path,op});return;
+    }
+    void api.command("tree-action",id,{path,op}).catch(e=>fail(errorText(e)));
+  }
+  async function applyTree(){
+    if(!mutation)return;
+    try{await api.command("tree-action",id,{...mutation,name});refresh(n=>n+1)}
+    catch(e){fail(errorText(e))}
+  }
   const dirty = text !== original;
   const [readonly, lock] = useState(false);
   const [tabs, setTabs] = useState<string[]>(props.restored ?? []),
@@ -550,7 +578,7 @@ function Explorer(props: Props) {
                   </SidebarGroupLabel>
                   <SidebarMenu>
                     {changes.map((c) => (
-                      <SidebarMenuItem key={c.path}>
+                      <Context.Root key={c.path}><Context.Trigger render={<SidebarMenuItem {...dragReference("quote-git",id,{op:"diff",path:c.path,scope:c.staged&&!c.unstaged?"staged":"unstaged"})}/>}>
                         <Hint label={c.path}>
                           <SidebarMenuButton
                             isActive={entry === c}
@@ -562,8 +590,8 @@ function Explorer(props: Props) {
                             }
                           >
                             <FileIcon />
-                            <span>{c.path}</span>
-                            <SidebarMenuBadge>
+                            <span className="min-w-0 truncate">{c.path}</span>
+                            <SidebarMenuBadge className="static ml-auto shrink-0">
                               {c.conflicted
                                 ? "!"
                                 : c.untracked
@@ -574,12 +602,16 @@ function Explorer(props: Props) {
                             </SidebarMenuBadge>
                           </SidebarMenuButton>
                         </Hint>
-                      </SidebarMenuItem>
+                      </Context.Trigger><DropdownMenuContent>
+ <DropdownMenuItem onClick={()=>void api.command("quote-git",id,{op:"diff",path:c.path,scope:c.staged&&!c.unstaged?"staged":"unstaged"}).catch(e=>fail(errorText(e)))}>{msg("quoteChat")}</DropdownMenuItem>
+ <DropdownMenuItem onClick={()=>void navigator.clipboard.writeText(c.path)}>{msg("refRelative")}</DropdownMenuItem>
+ </DropdownMenuContent></Context.Root>
                     ))}
                   </SidebarMenu>
                 </>
               ) : (
                 <div className="flex flex-col gap-2">
+                  <Context.Root><Context.Trigger render={<div/>}>
                   <Input
                     type="search"
                     aria-label={msg("fileSearch")}
@@ -590,6 +622,7 @@ function Explorer(props: Props) {
                       if (e.key === "Escape") filter("");
                     }}
                   />
+                  </Context.Trigger><DropdownMenuContent>{treeItems("",true,tree)}</DropdownMenuContent></Context.Root>
                   {query.trim() ? (
                     <>
                       <Notice text={searchError} />
@@ -646,6 +679,7 @@ function Explorer(props: Props) {
                   ) : (
                     <SidebarMenu>
                       <Directory
+                        tree={tree}
                         revision={revision}
                         {...props}
                         path=""
@@ -664,7 +698,7 @@ function Explorer(props: Props) {
               <SidebarGroupContent>
                 <SidebarMenu>
                   {commits.map((c) => (
-                    <SidebarMenuItem key={c.hash}>
+                    <Context.Root key={c.hash}><Context.Trigger render={<SidebarMenuItem {...dragReference("quote-git",id,{op:"show",hash:c.hash})}/>}>
                       <Hint
                         label={
                           c.shortHash + " · " + c.authorName + " · " + c.subject
@@ -678,7 +712,10 @@ function Explorer(props: Props) {
                           <span>{c.subject}</span>
                         </SidebarMenuButton>
                       </Hint>
-                    </SidebarMenuItem>
+                    </Context.Trigger><DropdownMenuContent>
+ <DropdownMenuItem onClick={()=>void api.command("quote-git",id,{op:"show",hash:c.hash}).catch(e=>fail(errorText(e)))}>{msg("quoteChat")}</DropdownMenuItem>
+ <DropdownMenuItem onClick={()=>void navigator.clipboard.writeText(c.hash)}>{msg("refHash")}</DropdownMenuItem>
+ </DropdownMenuContent></Context.Root>
                   ))}
                 </SidebarMenu>
               </SidebarGroupContent>
@@ -686,9 +723,35 @@ function Explorer(props: Props) {
           )}
         </VerticalArea>
       </SidebarContent>
+      <AlertDialog open={!!mutation} onOpenChange={open=>{if(!open)request(undefined)}}>
+        <AlertDialogContent>
+          <AlertDialogHeader><AlertDialogTitle>{msg(mutation?.op==="trash"?"refTrash":mutation?.op==="newFile"?"newFile":mutation?.op==="newFolder"?"newFolder":"rename")}</AlertDialogTitle>
+            <AlertDialogDescription>{mutation?.path||msg("files")}</AlertDialogDescription></AlertDialogHeader>
+          {mutation?.op!=="trash"&&<Input aria-label={msg("name")} autoFocus value={name} onChange={e=>setName(e.target.value)}/>}
+          <AlertDialogFooter><AlertDialogCancel>{msg("refCancel")}</AlertDialogCancel><AlertDialogAction onClick={()=>void applyTree()}>{msg("refConfirm")}</AlertDialogAction></AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       <SidebarResize />
     </Sidebar>
   );
+  const refreshFn = useRef<() => void>(() => {});
+  refreshFn.current = () => {
+    if (git) void reload();
+    else {
+      refresh((n) => n + 1);
+      load(selected, true);
+    }
+  };
+  useEffect(() => {
+    if (!onRefreshChange) return;
+    onRefreshChange(id, {
+      loading,
+      disabled: dirty || saving || loading,
+      label: msg("refreshFolder"),
+      run: () => refreshFn.current(),
+    });
+    return () => onRefreshChange(id, null);
+  }, [onRefreshChange, id, loading, dirty, saving]);
   return (
     <>
       {sidebar}
@@ -792,23 +855,6 @@ function Explorer(props: Props) {
               </Button>
             </Hint>
           )}
-          <Hint label={msg("refreshFolder")}>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={msg("refreshFolder")}
-              disabled={dirty || saving || loading}
-              onClick={() => {
-                if (git) void reload();
-                else {
-                  refresh((n) => n + 1);
-                  load(selected, true);
-                }
-              }}
-            >
-              <RefreshCw />
-            </Button>
-          </Hint>
         </WorkspaceHeader>
         {!git && tabs.length > 0 && (
           <Tabs

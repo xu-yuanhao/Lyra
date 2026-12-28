@@ -46,8 +46,7 @@ function worker() {
     if (!child) {
       const proc = (child = spawn(
         path.resolve(
-          __dirname,
-          "../target/debug",
+          require("./binary.cjs").binDirectory(),
           process.platform === "win32" ? "lyrad.exe" : "lyrad",
         ),
         ["--computer-host"],

@@ -16,6 +16,9 @@ importers:
       '@codemirror/autocomplete':
         specifier: ^6.20.4
         version: 6.20.4
+      '@codemirror/commands':
+        specifier: 6.11.2
+        version: 6.11.2
       '@codemirror/language':
         specifier: ^6.13.1
         version: 6.13.1
@@ -181,6 +184,9 @@ importers:
       streamdown:
         specifier: ^2.8.3
         version: 2.8.3(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      style-mod:
+        specifier: 4.1.5
+        version: 4.1.5
       tailwindcss:
         specifier: ^4.3.5
         version: 4.3.5

@@ -80,3 +80,30 @@ test("no resume after cancellation, task finish, tab closure or switch", () => {
     assert.ok(t.manual);
   }
 });
+
+test("page citations use the same tab identity as browser actions and expire with the tab",()=>{
+  const {agent,t,tabs,answer}=fixture();
+  assert.equal(agent.citationId(t),answer.tabId);
+  assert.notEqual(answer.tabId,t.id);
+  t.env="temporary";
+  assert.equal(agent.citationId(t),undefined);
+  t.env="default";
+  tabs.delete(t.id);
+  assert.equal(agent.citationId(t),undefined);
+  const replacement={...t};
+  tabs.set(t.id,replacement);
+  assert.notEqual(agent.citationId(replacement),answer.tabId);
+});
+
+test("a finished tool cannot keep manual control after a later handoff resolves",async()=>{
+  const {agent,t,owner,events}=fixture();
+  agent.lifecycle({...owner,kind:"toolFinished",tool:{id:owner.toolCallId}});
+  const current={...owner,toolCallId:"next"};
+  const entry=agent.handoff({runtimeCancellation:current});
+  agent.lifecycle({...current,kind:"clarificationRequested",i18nKey:"browserHandoff",clarificationId:"new"});
+  await agent.releaseManual(t);
+  assert.equal(events.length,1);
+  assert.equal(events[0].args.selectedOption,"continue_agent");
+  assert.ok(agent.resolveHandoff({...current,...entry.needsUserAction,decision:"continue_agent"}).ok);
+  assert.equal(t.manual,false);
+});

@@ -34,6 +34,20 @@ function address(raw) {
       return (u.origin + u.pathname).slice(0, 512);
   } catch {}
 }
+function turnEnvironment(now = new Date(), platform = process.platform, os = require("node:os")) {
+  const system = platform === "win32" ? os.version()
+    : platform === "darwin" ? "macOS (Darwin kernel)"
+    : platform === "linux" ? "Linux kernel" : platform;
+  const pad = n => String(n).padStart(2, "0");
+  return {
+    currentTime: [now.getFullYear(), pad(now.getMonth()+1), pad(now.getDate())].join("-")
+      + " " + pad(now.getHours()) + ":" + pad(now.getMinutes()),
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "local",
+    timezoneOffsetMinutes: -now.getTimezoneOffset(),
+    deviceSummary: [system, os.release(), os.machine()].join(" "),
+  };
+}
+
 function bridge(get, show, fallback, protectedValues) {
   const computer = require("./computer-host.cjs");
   const native = computer.create(protectedValues);
@@ -43,6 +57,13 @@ function bridge(get, show, fallback, protectedValues) {
     if (request.method.startsWith("lyraComputer."))
       return native.handle(request);
     const { method, payload } = request;
+    if (method === "workbench.browser.readRenderedSnapshot") {
+      try {
+        return await require("./reader-host.cjs").render(payload);
+      } catch (e) {
+        return {ok:false,message:String(e.message).slice(0,300)};
+      }
+    }
     if (method !== "agent.readTurnContext" && !Object.hasOwn(paths, method))
       return fallback(request);
     // Strict tool schemas can encode omitted optional fields as JSON null.
@@ -118,12 +139,13 @@ function bridge(get, show, fallback, protectedValues) {
           tabs: workbench.tabs.slice(0, 32),
           tabCount: workbench.tabs.length,
         },
+        persona: turnEnvironment(),
         workspace: {
-          foregroundApp: "Lyra",
-          activeTabTitle: a?.title
-            ? JSON.stringify({ tabId: a.tabId, title: a.title, kind: a.kind })
-            : undefined,
-          activeTabAddress: a?.url,
+          activeTab: a ? {
+            tabId: a.tabId,
+            kind: a.kind,
+            title: Array.from(String(a.title ?? "").replace(/[\u0000-\u001f\u007f]/g, " ")).slice(0, 100).join(""),
+          } : null,
         },
         personaSignalsAllowed: false,
       };
@@ -165,7 +187,7 @@ function bridge(get, show, fallback, protectedValues) {
           "Retry browser_navigate with newTab=true and no tabId, or provide a tabId without newTab to replace that page. Do not use shell commands or scripts to control the workspace.",
         );
       if (p.tabId !== undefined || (p.newTab === false && state().activeTab?.kind === "browser"))
-        return ws?.operate(method, p, url.href) ?? stale();
+        return ws?.operate(method, p, url.href) ?? missingTab();
       if (ws?.pending())
         return blocked("Resolve the pending close confirmation first.");
       const tab = show("browser", undefined, undefined, ws?.environment());
@@ -176,7 +198,7 @@ function bridge(get, show, fallback, protectedValues) {
         url.href,
       );
     }
-    return ws?.operate(method, p) ?? stale();
+    return ws?.operate(method, p) ?? missingTab();
   };
   host.paths = [...Object.values(paths), ...computer.paths];
   host.stopComputer = native.stop;
@@ -203,6 +225,17 @@ function observation(tab) {
         .filter(Boolean)
         .join(" | ") || tab.title,
   };
+}
+// Never redirect a stale action to an unrelated active tab. Only expose
+// live, automation-eligible browser handles, not page contents or URL queries.
+function missingTab(state) {
+  const tabs=(state?.tabs??[]).filter(t=>t.kind==="browser");
+  const current=tabs.slice(0,12).map(t=>({tabId:t.tabId,origin:URL.parse(t.url)?.origin}));
+  const hint=current.length
+    ? "Use a matching live tabId or open a new page. Current tabs: "+JSON.stringify(current)
+    : "No available browser tab.";
+  return {...blocked("No matching workspace tab. Nothing was dispatched. "+hint+" For a new page use browser_navigate with newTab=true and no tabId."),
+    code:"workspace_tab_missing",dispatched:false};
 }
 const stale = () =>
   blocked(
@@ -373,6 +406,7 @@ function attach({
       web = t.view?.webContents;
     if (!web || web.isDestroyed())
       return blocked("Page unavailable. Inspect the current browser tabs.");
+    require("./builder.cjs").bind(web,runtimeCancellation?.sessionId);
     const budget =
       Number.isFinite(timeoutMs) && timeoutMs > 0
         ? Math.min(timeoutMs, 30000)
@@ -521,7 +555,7 @@ function attach({
           ? t.id === active()
           : id(t) === requested),
     );
-    if (!t) return stale();
+    if (!t) return missingTab(snapshot());
     if (t.manual || tabs.get(active())?.manual)
       return blocked(
         "Manual control active. Ask the user to resume in the browser. Then refresh browser_map. Do not repeat the previous action.",
@@ -732,7 +766,7 @@ function attach({
         targetMode: "live",
       },
       content:
-        "Human control interrupted this operation. After continue_agent, use browser_map to inspect the current page before proceeding. Do not replay the interrupted operation.",
+        "Human control interrupted this operation. After continue_agent, use browser_map to inspect the current page before proceeding. Do not replay the interrupted operation or request passwords or verification codes in chat.",
     };
   }
   function resolveHandoff(p) {
@@ -775,8 +809,8 @@ function attach({
       await call("agent.clarification.respond", {
         sessionId: entry.gateSession,
         clarificationId: entry.clarificationId,
-        answer: "Continue Agent",
-        selectedOption: "Continue Agent",
+        answer: "continue_agent",
+        selectedOption: "continue_agent",
       });
     } catch (e) {
       entry.answering = false;
@@ -792,9 +826,11 @@ function attach({
     return Promise.all(entries.map(answer));
   }
   function lifecycle(e) {
+    require("./builder.cjs").lifecycle(tabs,e);
     for (const [key, v] of holds) {
       if (v.owner.turnId !== e.turnId) continue;
-      if (e.kind === "turnFinished" || e.state === "cancelled")
+      if (e.kind === "turnFinished" || e.kind === "turnInterrupted" || e.state === "cancelled" ||
+          (e.kind === "toolFinished" && e.tool?.id === v.owner.toolCallId))
         holds.delete(key);
       else if (
         e.kind === "clarificationRequested" &&
@@ -818,6 +854,7 @@ function attach({
       }
   }
   return {
+    citationId: t => available(t) && tabs.get(t.id) === t ? id(t) : undefined,
     snapshot,
     operate,
     navigation,
@@ -832,4 +869,4 @@ function attach({
     abandon,
   };
 }
-module.exports = { loadDocument, bridge, attach };
+module.exports = { loadDocument, bridge, attach, turnEnvironment };

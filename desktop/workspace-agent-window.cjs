@@ -232,6 +232,99 @@ require.cache[entry] = {
           newTab: true,
         });
         assert.equal(first.status, "completed");
+        if(process.env.LYRA_TEST_BUILDER){
+          getSettings().showInactive();
+          const work=getSettings().webContents;
+          await delay(800);
+          const a=getSettings().contentView.children[0].webContents;
+
+          const builder=require("./builder.cjs");
+          const tabs=new Map([["a",{view:{webContents:a},kind:"browser"}]]);
+          const exec=code=>work.executeJavaScript(code);
+          await a.executeJavaScript("document.body.innerHTML='<button>Test</button><p data-source-file=src/Test.tsx>Preview</p>';document.body.style.background='red';for(const k of ['mousemove','mousedown','mouseup','click'])addEventListener(k,e=>{document.body.dataset[k]=e.target.tagName; if(k==='click') document.body.dataset.ok='yes'},true);void 0");
+          await delay(400);
+          builder.bind(a,"main");
+          const write=(sessionId,parentSessionId,status)=>builder.lifecycle(tabs,{kind:"toolFinished",sessionId,tool:{parentSessionId,status,toolPath:"/tools/filesystem/edit_file",input:{path:"src/Test.tsx"}}});
+          for(const sessionId of ["a","b"])builder.lifecycle(tabs,{kind:"toolStarted",sessionId,tool:{parentSessionId:"main"}});
+          write("other","unrelated","completed");
+          write("b","main","failed");
+          await delay(520);
+          assert.equal(await a.executeJavaScript("document.querySelectorAll('canvas').length"),0);
+          write("b","main","completed");
+          await require("./browser-actions.cjs").gesture(a,first.tabId,{interaction:"click",runtimeCancellation:{sessionId:"a"}},[{x:20,y:15}],()=>{});
+          await delay(850);
+          assert.equal(await a.executeJavaScript("document.body.dataset.ok"),"yes");
+          assert.equal(await a.executeJavaScript("document.querySelectorAll('canvas').length"),1);
+          const colors=await a.executeJavaScript("(()=>{const c=document.querySelector('canvas');const d=new Uint32Array(c.getContext('2d').getImageData(0,0,c.width,c.height).data.buffer);return [d.includes(0xffff4797),d.includes(0xffbd24ff)]})()");
+          assert.deepEqual(colors,[true,true]);
+          assert.equal((await run("lyraLumen.navigate",{url:url+"/advanced",newTab:true})).status,"completed");
+          await delay(500);
+          const b=getSettings().contentView.children[0].webContents;
+          await b.executeJavaScript("document.body.style.background='blue';void 0");
+          const toggle=`document.querySelector('button[aria-label="Live build canvas"],button[aria-label="实时搭建画布"]')`;
+          let captures=0;
+          const snapshot=builder.snapshot;
+          builder.snapshot=(...args)=>{captures++;return snapshot(...args)};
+          await exec(toggle+".click()");
+          await delay(2200);
+          const pixels="(()=>{const c=document.querySelector('canvas');const d=c.getContext('2d').getImageData(0,0,c.width,c.height).data;let r=0,b=0;for(let i=0;i<d.length;i+=4){if(d[i]>200&&d[i+2]<50)r++;if(d[i+2]>200&&d[i]<50)b++}return [r,b]})()";
+          const counts=await exec(pixels);
+          console.log("Preview pixels",counts);
+          assert.ok(counts.every(n=>n>200));
+          await exec("document.querySelector('canvas').dispatchEvent(new WheelEvent('wheel',{deltaY:300}))");
+          await delay(350);
+          assert.ok((await exec(pixels))[0]<counts[0]);
+          await exec(toggle+".click()");
+          await delay(400);
+          assert.equal(await exec("!!document.querySelector('canvas')"),false);
+          assert.equal(await a.executeJavaScript("document.querySelectorAll('canvas').length"),0);
+          const total=captures;
+          await delay(500);
+          assert.equal(captures,total);
+          assert.ok(getSettings().contentView.children.some(v=>v.webContents===b&&v.getVisible()));
+          await exec(toggle+".click()");
+          await delay(850);
+          await exec("(()=>{const c=document.querySelector('canvas'),r=c.getBoundingClientRect();c.dispatchEvent(new MouseEvent('dblclick',{clientX:r.left+r.width*.22,clientY:r.top+r.height/2}))})()");
+          await delay(750);
+          assert.ok(getSettings().contentView.children.some(v=>v.webContents===a&&v.getVisible()));
+          assert.equal(await exec("!!document.querySelector('canvas')"),false);
+          console.log("Builder passed");
+          server.close();return app.quit();
+        }
+        if(process.env.LYRA_TEST_DROPS){
+          const work=getSettings().webContents;
+          const exec=code=>chat.webContents.executeJavaScript(code);
+          const tokens=await work.executeJavaScript(`(async()=>{
+            const state=await window.settings.command("state");
+            const t=state.tabs.find(t=>t.id===state.active);
+            const keys=Array.from({length:6},()=>crypto.randomUUID());
+            await Promise.all(keys.map(k=>window.settings.startReference(k,"quote-page",t.id,t.url)));
+            return keys;
+          })()`);
+          await exec("Promise.all("+JSON.stringify(tokens)+".map(k=>window.chat.dropReference(k)))");
+          for(let i=0;i<80&&await exec("document.querySelectorAll('.cm-content [data-slot=attachment]').length!==6");i++)await delay(70);
+          assert.equal(await exec("document.querySelectorAll('.cm-content [data-slot=attachment]').length"),6);
+          await assert.rejects(exec("window.chat.dropReference("+JSON.stringify(tokens[0])+")"));
+          console.log("Six concurrent workspace drops without settings passed");
+          const key=await work.executeJavaScript(`(()=>{
+            const source=document.querySelector('[data-sidebar=menu-item][draggable=true]');
+            const dataTransfer=new DataTransfer();
+            source.dispatchEvent(new DragEvent("dragstart",{bubbles:true,dataTransfer}));
+            return dataTransfer.getData("application/x-lyra-reference");
+          })()`);
+          assert.ok(key);
+          await exec(`(()=>{
+            const target=document.querySelector(".cm-content"),r=target.getBoundingClientRect();
+            const dataTransfer=new DataTransfer();
+            dataTransfer.setData("application/x-lyra-reference",${JSON.stringify(key)});
+            target.dispatchEvent(new DragEvent("drop",{bubbles:true,cancelable:true,dataTransfer,clientX:r.left+2,clientY:r.top+3}));
+          })()`);
+          for(let i=0;i<80&&await exec("document.querySelectorAll('.cm-content [data-slot=attachment]').length!==7");i++)await delay(70);
+          assert.equal(await exec("document.querySelectorAll('.cm-content [data-slot=attachment]').length"),7);
+          console.log("Sidebar drag into populated composer passed");
+          server.close();
+          return app.quit();
+        }
         assert.equal(
           (await run("workbench.closeTab", { tabId: null })).status,
           "blocked",
@@ -444,7 +537,20 @@ require.cache[entry] = {
         for (let i = 0; i < 60 && getSettings(); i++) await delay(50);
         assert.equal(getSettings(), null);
       }
-      const fresh = await run("lyraLumen.navigate", { url: url + "/fresh" });
+      if(oldId){
+        const missing=await run("lyraLumen.navigate",{tabId:oldId,newTab:false,url:url+"/fresh"});
+        assert.equal(missing.code,"workspace_tab_missing");
+        assert.equal(missing.dispatched,false);
+        assert.equal(getSettings(),null);
+      }
+      const fresh = await run("lyraLumen.navigate", { url: url + "/fresh",newTab:true });
+      if(oldId){
+        const missing=await run("lyraLumen.navigate",{tabId:oldId,url:url+"/old"});
+        assert.equal(missing.dispatched,false);
+        assert.ok(missing.content.includes(fresh.tabId));
+        assert.equal((await run("workbench.readTab")).tabId,fresh.tabId);
+        console.log("Expired tab to fresh navigation passed");
+      }
       assert.equal(fresh.status, "completed");
       assert.equal((await run("lyraLumen.navigate",{url:url+"/three",newTab:false,tabId:""})).status,"blocked");
       const foreground = await run("lyraLumen.navigate",{ url:url+"/three",newTab:true,tabId:"" });
@@ -607,6 +713,15 @@ require.cache[entry] = {
       const browserCommand=async action=>getSettings().webContents.executeJavaScript(
         `(async()=>{const state=await window.settings.command("state");return window.settings.command("${action}",state.active,${JSON.stringify(wc.getURL())})})()`);
       await wc.executeJavaScript('document.body.insertAdjacentHTML("afterbegin","<input type=password>")');
+      await wc.executeJavaScript(`document.body.insertAdjacentHTML("afterbegin",'<button id="sso" onclick="this.textContent=&quot;Provider selected&quot;">Continue with Google</button>')`);
+      const mixed=await doIt("map",{query:"Sign in with Google"});
+      assert.equal(mixed.needsUser,false);
+      const option=mixed.controls.find(c=>c.label==="Continue with Google");
+      assert.ok(option);
+      await doIt("act",{targetRef:option.targetRef,interaction:"click"});
+      for(let i=0;i<50&&!(await wc.executeJavaScript('document.getElementById("sso").textContent==="Provider selected"'));i++) await delay(50);
+      assert.equal(await wc.executeJavaScript('document.getElementById("sso").textContent'),"Provider selected");
+      await wc.executeJavaScript('document.getElementById("sso").remove()');
       const takeover=await run("lyraLumen.map");
       assert.match(takeover.message,/Manual sign-in/);
       await wc.executeJavaScript('document.querySelector("input[type=password]").remove()');

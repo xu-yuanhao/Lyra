@@ -1,3 +1,4 @@
+import {MoreRows} from "./more-rows";
 import {ContextMenu as Context} from "@base-ui/react/context-menu";
 import { rowAction } from "./sidebar-action";
 import {
@@ -154,8 +155,10 @@ function ProjectShells({
     </DropdownMenuSub>
   );
 }
+import {CircleAlert, CircleCheck} from "lucide-react";
 function Chat({ api }: { api: API }) {
   const language = useLocale();
+  const [gateSlot,setGateSlot]=useState<HTMLDivElement|null>(null);
   const { setOpenMobile } = useSidebar();
   const [page, show] = useState<Page | null>(null),
     [models, setModels] = useState<Models>(),
@@ -188,6 +191,30 @@ function Chat({ api }: { api: API }) {
   const generation = useRef(0),
     historyVersion = useRef(0);
   const report = (e: unknown) => fail(errorText(e));
+  const [seen,setSeen]=useState<Set<string>>(()=>{
+    return new Set<string>(api.seenCompletions())
+  });
+  const [states,updateStates]=useState<Record<string,string>>({});
+  useEffect(()=>{
+    const read=()=>{
+      if(!document.hasFocus()||!page?.id)return;
+      const item=inbox.rows.find(r=>!r.gate&&!r.proactiveId&&r.sessionId===page.id);
+      if(!item||item.read||seen.has(item.id))return;
+      const next=new Set(inbox.rows.filter(r=>r===item||seen.has(r.id)).map(r=>r.id));
+      setSeen(next);
+      api.saveSeenCompletions([...next]);
+    };
+    read();window.addEventListener("focus",read);return ()=>window.removeEventListener("focus",read);
+  },[page?.id,inbox,seen]);
+  function indicator(r:Row){
+    const notice=inbox.rows.find(n=>n.sessionId===r.id&&!n.gate&&!n.proactiveId);
+    const state=states[r.id]??(r.running?"running":notice?.outcome);
+    const running=state==="running";
+    const failed=state==="failed"||state==="interrupted";
+    if(!running&&!failed&&(!notice||notice.read||seen.has(notice.id)))return null;
+    const label=msg(running?"running":failed?"stateFailed":"stateDone");
+    return <SidebarMenuBadge className="static ml-auto shrink-0" aria-label={label}>{running?<Spinner/>:failed?<CircleAlert className="size-3.5 text-destructive"/>:<CircleCheck className="size-3.5 text-primary"/>}</SidebarMenuBadge>
+  }
   async function refresh(offset = 0) {
     const version = ++historyVersion.current;
     try {
@@ -222,6 +249,7 @@ function Chat({ api }: { api: API }) {
         if (currentPage.current !== e.openSession) void open(e.openSession);
         return;
       }
+      if(e.rowState&&e.sessionId)updateStates(old=>({...old,[e.sessionId!]:e.rowState!}));
       if (e.inbox) receive(e.inbox);
       if ("model" in e) void api.model().then(setModels).catch(report);
       if (e.running === undefined) return;
@@ -523,6 +551,8 @@ function Chat({ api }: { api: API }) {
     setDeleting(r);
   }
   function afterDelete(id: string, cleanup: boolean) {
+    api.saveDraft("session:" + id, "");
+    api.saveDraft("temporary:" + id, "");
     setDeleting(undefined);
     ++historyVersion.current; ++collectionVersion.current;
     setRows(old => old.filter(r => r.id !== id)); colSet(old => old.filter(r => r.id !== id));
@@ -545,7 +575,7 @@ function Chat({ api }: { api: API }) {
         onClick={() => open(r.id)}
       >
         {r.saved && <Bookmark />}
-        <span>{r.title}</span>
+        <span className="min-w-0 truncate">{r.title}</span>{indicator(r)}
       </SidebarMenuButton>}/><DropdownMenuContent side="bottom" align="start" className="w-48">
           <DropdownMenuItem
             onClick={() => {
@@ -691,7 +721,7 @@ function Chat({ api }: { api: API }) {
                 }}
               >
                 <Bell />
-                {msg("notifications")}
+                <span className="min-w-0 truncate">{msg("notifications")}</span>
               </SidebarMenuButton>
               {inbox.unread > 0 && (
                 <SidebarMenuBadge className="bg-destructive">
@@ -803,11 +833,7 @@ function Chat({ api }: { api: API }) {
                           </SidebarMenuSubItem>
                         ) : colNext !== null ? (
                           <SidebarMenuSubItem>
-                            <SidebarMenuButton
-                              onClick={() => void loadCollection(kind, colNext)}
-                            >
-                              {msg("loadMore")}
-                            </SidebarMenuButton>
+                            <MoreRows cursor={colNext} load={()=>loadCollection(kind,colNext)} />
                           </SidebarMenuSubItem>
                         ) : (
                           !colRows.length && (
@@ -937,9 +963,7 @@ function Chat({ api }: { api: API }) {
                   ))}
                   {next !== null && (
                     <SidebarMenuItem>
-                      <SidebarMenuButton onClick={() => refresh(next)}>
-                        {msg("loadMore")}
-                      </SidebarMenuButton>
+                      <MoreRows cursor={next} load={()=>refresh(next)} />
                     </SidebarMenuItem>
                   )}
                 </SidebarMenu>
@@ -949,11 +973,11 @@ function Chat({ api }: { api: API }) {
         </SidebarContent>
         <SidebarResize />
       </Sidebar>
-      <SidebarInset className="h-svh min-w-0">
+      <SidebarInset className="relative isolate h-svh min-w-0">
         <div
           className={
             page
-              ? "flex min-h-0 min-w-0 flex-1 flex-col gap-4 pb-4"
+              ? "flex min-h-0 min-w-0 flex-1 flex-col gap-1 pb-4"
               : "mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col justify-center-safe gap-4 px-4 pb-14 md:px-8"
           }
         >
@@ -974,7 +998,7 @@ function Chat({ api }: { api: API }) {
                 />
               )}
               <Suspense fallback={<Spinner aria-label={msg("loadingChat")} />}>
-                <Thread
+                <Thread gateSlot={gateSlot}
                   key={page.id + ":" + draft + ":" + timeline}
                   onEdit={beginEdit}
                   editing={!!editing}
@@ -1013,7 +1037,10 @@ function Chat({ api }: { api: API }) {
                   : "")
               }
             />
+            <div ref={setGateSlot} className="peer/gate empty:hidden"/>
+            <div className="peer-[:not(:empty)]/gate:hidden">
             <Composer
+              draftKey={page?.id ? (page.temporaryParent ? "temporary:" : "session:") + page.id : "new:" + (project?.id ?? "")}
               editing={editing}
               cancelEdit={() => {
                 setEditing(undefined);
@@ -1040,6 +1067,7 @@ function Chat({ api }: { api: API }) {
                 }
               }}
             />
+            </div>
           </div>
         </div>
         <header className="drag-region title-region order-first flex shrink-0 items-center gap-2 p-2">
@@ -1216,4 +1244,5 @@ mount(
   <SidebarProvider className="data-[resizing]:**:data-[slot=sidebar-container]:transition-none data-[resizing]:**:data-[slot=sidebar-gap]:transition-none h-svh">
     <Chat api={(window as unknown as { chat: API }).chat} />
   </SidebarProvider>,
+  Boolean((window as unknown as { nativeGlass?: boolean }).nativeGlass),
 );

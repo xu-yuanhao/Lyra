@@ -16,6 +16,16 @@ test("local targets resolve relative to the conversation and preserve project ke
   assert.equal(parent.root, path.resolve(".."));
   assert.equal(parent.key, "AGENTS.md");
 });
+test("bare file names use unique explicit in-project directories only", async () => {
+  const src = path.resolve("src");
+  const result = await locate("citation.tsx#L23-L25", __dirname, [src]);
+  assert.equal(result.key, "src/citation.tsx");
+  const canonical = await locate("citation.tsx", path.toNamespacedPath(__dirname), [src]);
+  assert.equal(canonical.key, "src/citation.tsx");
+  await assert.rejects(locate("Cargo.toml", __dirname, [path.resolve("..")]));
+  if (process.platform === "win32")
+    assert.equal((await locate("/"+src.replaceAll("\\","/"), __dirname)).folder,src);
+});
 test("no remote paths, arbitrary executable selection or launchable links", async () => {
   for (const raw of [
     "//remote/x",

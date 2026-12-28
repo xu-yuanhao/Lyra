@@ -15,6 +15,148 @@ module.exports = async ({ chat, getSettings, app, home, call }) => {
     throw Error("窗口状态等待超时 "+String(check).slice(0,180));
   }
   try {
+    if(process.env.LYRA_TEST_GLASS){
+      chat.setSize(1200,800);
+      chat.showInactive();
+      await read(chat,"window.chat.settings()");
+      await until(()=>getSettings()&&read(getSettings(),"!!window.settings"));
+      const w=getSettings();
+      w.showInactive();
+      await until(()=>read(w,"!!document.querySelector('[data-slot=sidebar-menu-button][data-active]')"));
+      assert.equal(await read(w,"window.settings.theme()"),"light");
+      await read(w,"document.querySelector('[data-slot=sidebar-menu-button]').click()");
+      await until(()=>read(w,"!!document.querySelector('#theme:enabled')"));
+      for(const mode of ["light","dark","lagoon","lagoonDark","neutralLight","neutralDark"]){
+        await read(w,"document.querySelector('#theme').click()");
+        await until(()=>read(w,"document.querySelectorAll('[role=option]').length===7"));
+        await delay(300);const i=["light","dark","lagoon","lagoonDark","neutralLight","neutralDark"].indexOf(mode);
+        await read(w,"document.querySelectorAll('[role=option]')["+i+"].click()");
+        await until(async()=>await read(w,"window.settings.theme()")===mode);
+        await until(()=>read(w,"document.querySelector('#theme').getAttribute('aria-expanded')==='false'"));
+        if(mode==="light"||mode==="dark")await until(()=>read(chat,"!!document.querySelector('[data-fluted-glass]')?.firstElementChild?.shadowRoot?.querySelector('.bfg-canvas')"));
+        await until(()=>read(w,"document.documentElement.classList.contains('dark')==="+(mode==="dark"||mode==="neutralDark"||mode==="lagoonDark")+"&&document.documentElement.classList.contains('lagoon')==="+(mode.startsWith("lagoon"))));
+        assert.ok(await read(w, "(()=>{const style=getComputedStyle(document.querySelector('[data-slot=sidebar-menu-button][data-active]'));return !style.boxShadow.includes('inset') && style.backgroundColor!=='rgba(0, 0, 0, 0)'})()"));
+        const palette = await read(w, `(()=>{
+          const active=document.querySelector('[data-slot=sidebar-menu-button][data-active]');
+          const probe=document.createElement("span");
+          document.body.append(probe);
+          probe.style.backgroundColor="var(--selection-fill)";
+          const selected=getComputedStyle(probe).backgroundColor;
+          probe.style.backgroundColor="var(--accent)";
+          const hover=getComputedStyle(probe).backgroundColor;
+          probe.remove();
+          return {selected,hover,actual:getComputedStyle(active).backgroundColor};
+        })()`);
+        assert.equal(palette.actual,palette.selected);
+        assert.ok(await read(w,"[...document.querySelectorAll('[aria-current=page]:not(button)')].every(e=>getComputedStyle(e).backgroundColor==='rgba(0, 0, 0, 0)')"));
+
+        for(const color of [palette.hover,palette.selected])assert.equal(new Set(color.match(/\d+/g)).size,1);
+        for(const win of [chat,w]){
+          if(mode.startsWith("neutral"))await until(()=>read(win,"!document.querySelector('[data-fluted-glass],[data-lagoon]')"));
+          if(mode.startsWith("lagoon"))await until(()=>read(win,"document.querySelector('[data-lagoon]')?.firstElementChild?.shadowRoot?.querySelector('.ao-canvas')?.getBoundingClientRect().width>=innerWidth-1"));
+        }
+        const shortcut = "document.querySelector('[data-slot=sidebar-header] [data-slot=sidebar-menu-item]:last-child [data-slot=sidebar-menu-button]')";
+        chat.setSize(1200,800);await until(()=>read(chat,"!!"+shortcut));await delay(350);const point=await read(chat,"(b=>({x:Math.round(b.left+18),y:Math.round(b.top+12)}))("+shortcut+".getBoundingClientRect())");
+        chat.webContents.sendInputEvent({type:"mouseMove",...point});
+        await until(()=>read(chat,"getComputedStyle("+shortcut+").backgroundColor==="+JSON.stringify(palette.hover)));
+        await delay(1100);
+        for(const [name,win] of [["chat",chat],["settings",w]]){
+          require("fs").writeFileSync(require("path").join(require("os").tmpdir(),name+"-"+mode+".png"),(await win.webContents.capturePage()).resize({width:560}).toPNG());
+        }
+        if(mode==="dark"){
+          chat.setSize(720,850);
+          await delay(450);
+          assert.ok(await read(chat,"document.querySelector('[data-fluted-glass]').firstElementChild.shadowRoot.querySelector('.bfg-canvas').getBoundingClientRect().bottom>=innerHeight-1"));
+        }
+        console.log(mode,await read(w,"[...document.querySelectorAll('[data-slot=sidebar-menu-button][data-active]')].map(b=>getComputedStyle(b).backgroundColor)"));
+      }
+      for(const width of [1200,760]){
+        w.setContentSize(width,800);
+        await delay(450);
+        const items="document.querySelectorAll('[data-slot=sidebar-menu-button]')";
+        const size=await read(w,items+".length");
+        if(width===1200)assert.ok(size>=10);
+        for(let i=0;i<size;i++){
+          const item=items+"["+i+"]";
+          await read(w,item+".click()");
+          await delay(320);
+          assert.ok(await read(w,"document.documentElement.scrollWidth<=innerWidth && !document.querySelector('vite-error-overlay')"));
+          console.log(width,await read(w,item+".innerText"));
+        }
+      }
+      return app.quit();
+    }
+    if(process.env.LYRA_TEST_LAGOON){
+      chat.setSize(1200,800);chat.showInactive();
+      await read(chat,"window.chat.settings()");
+      await until(()=>getSettings()&&read(getSettings(),"!!window.settings"));
+      await read(getSettings(),"window.settings.setTheme('lagoon')");
+      await until(()=>read(chat,"document.documentElement.classList.contains('lagoon')&&!!document.querySelector('[data-lagoon]')?.firstElementChild?.shadowRoot?.querySelector('.ao-canvas')"));
+      await until(()=>read(chat,"Number(document.querySelector('[data-lagoon]').firstElementChild.shadowRoot.querySelector('.ao-scene').dataset.draws)>0"));
+      await delay(1100);
+      require('fs').writeFileSync(require('path').join(require('os').tmpdir(),'lyra-lagoon.png'),(await chat.webContents.capturePage()).resize({width:700}).toPNG());
+      console.log("Lagoon passed");
+      return app.quit();
+    }
+    if(process.env.LYRA_TEST_BADGE==="1"){
+      await until(()=>read(chat,"!!document.querySelector('textarea')"));
+      const {id}=await call("agent.session.create",{title:"BadgeFixture"+"很长的会话标题".repeat(10),workingDir:home});
+      chat.setSize(1100,750);
+      const ready=require("node:events").once(chat.webContents,"did-finish-load");
+      chat.reload();await ready;
+      const row="document.querySelector('button[aria-label*=BadgeFixture]')";
+      await until(()=>read(chat,"!!"+row));
+      for(const rowState of ["running","failed"]){
+        chat.webContents.send("update",{sessionId:id,rowState});
+        await until(()=>read(chat,row+".querySelector('[data-sidebar=menu-badge]')!==null"));
+        await delay(120);
+        const sizes=await read(chat,`(b=>{const t=b.querySelector('span'),i=b.querySelector('[data-sidebar=menu-badge]');return [t.getBoundingClientRect().right,i.getBoundingClientRect().left,i.getBoundingClientRect().right,b.getBoundingClientRect().right,t.scrollWidth,t.clientWidth]})(${row})`);
+        console.log(rowState,sizes);
+        assert.ok(sizes[0]<=sizes[1]&&sizes[2]<=sizes[3]&&sizes[4]>sizes[5]);
+      }
+      return app.quit();
+    }
+    if(process.env.LYRA_TEST_REFERENCES==="1"){
+      await until(()=>read(chat,"!!document.querySelector('textarea')"));
+      chat.webContents.on("console-message",(_,level,message)=>{if(level>=2)console.log(message)});
+      await read(chat,`(()=>{const t=document.querySelector("textarea");Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(t,"beforeafter");t.dispatchEvent(new Event("input",{bubbles:true}));t.setSelectionRange(6,6)})()`);
+      await read(chat,"window.chat.quoteMessage('ref-message','assistant','sample',false)");
+      await until(()=>read(chat,"!!document.querySelector('.cm-content [data-slot=attachment-action]')"));
+      const content=()=>read(chat,"document.querySelector('.cm-content').textContent");
+      assert.match(await content(),/before.*sample.*after/);
+      await read(chat,`(()=>{const chip=document.querySelector('.cm-content [draggable=true]');const view=document.querySelector('.cm-content');const r=view.getBoundingClientRect(),dataTransfer=new DataTransfer();chip.dispatchEvent(new DragEvent("dragstart",{bubbles:true,dataTransfer}));view.dispatchEvent(new DragEvent("drop",{bubbles:true,cancelable:true,dataTransfer,clientX:r.left+1,clientY:r.top+5}));})()`);
+      await until(async()=>/sample.*beforeafter/.test(await content()));
+      await read(chat,"document.querySelector('.cm-content [data-slot=attachment-action]').click()");
+      await until(()=>read(chat,"document.querySelector('textarea')?.value==='beforeafter'"));
+      const point=await read(chat,"(()=>{const r=document.querySelector('textarea').getBoundingClientRect();return {x:r.left+12,y:r.top+12}})()");
+      const client=chat.webContents.debugger;
+      client.attach();
+      try {
+        for(const type of ["dragEnter","dragOver","drop"])await client.sendCommand("Input.dispatchDragEvent",{type,...point,data:{items:[],files:[__filename],dragOperationsMask:1}});
+        await until(()=>read(chat,"document.querySelector('.cm-content')?.textContent.includes('window-test.cjs')"));
+      } finally {client.detach()}
+      await read(chat,"window.chat.quoteMessage('another-message','assistant','sample',false)");
+      await until(()=>read(chat,"document.querySelectorAll('.cm-content [data-slot=attachment-title]').length===2"));
+      for(const dark of [true,false]){
+        const styles=await read(chat,`(()=>{
+          document.documentElement.classList.toggle('dark',${dark});
+          const editor=document.querySelector('.cm-content');
+          return [...editor.querySelectorAll('[data-slot=attachment-title]')].map(e=>{
+            const s=getComputedStyle(e),host=getComputedStyle(e.parentElement);
+            return {color:s.color,font:s.fontSize===getComputedStyle(editor).fontSize,plain:host.borderTopWidth==='0px'&&host.backgroundColor==='rgba(0, 0, 0, 0)'};
+          })
+        })()`);
+        assert.ok(styles.every(s=>s.font&&s.plain),JSON.stringify(styles));
+        assert.notEqual(styles[0].color,styles[1].color);
+      }
+      await read(chat,"window.chat.browser()");
+      await until(()=>getSettings()&&read(getSettings(),"!!window.settings"));
+      const w=getSettings();
+      const id=await read(w,"window.settings.command('new').then(()=>true)");
+      assert.equal(id,true);
+      console.log("inline reference placement and removal passed");
+      app.quit();return;
+    }
     if(process.env.LYRA_TEST_VAULT==="1"){
       await until(()=>read(chat,"!!document.querySelector('textarea')"));
       await read(chat,"window.chat.settings()");
@@ -41,12 +183,15 @@ module.exports = async ({ chat, getSettings, app, home, call }) => {
       await until(()=>read(chat,"!!document.querySelector('textarea')"));
       const fs=require("node:fs/promises"),path=require("node:path");
       for(const file of ["first.txt","second.txt"])await fs.writeFile(path.join(home,file),"testing "+file);
+      const payloadDir=path.join(home,"USB-Payload");
+      await fs.mkdir(payloadDir);
+      await fs.writeFile(path.join(payloadDir,"SHA256SUMS.txt"),"testing SHA256SUMS.txt");
       const {id}=await call("agent.session.create",{title:"Link fixture",workingDir:home});
       await read(chat,"window.dispatchEvent(new KeyboardEvent('keydown',{ctrlKey:true,key:'k'}))");
       await until(()=>read(chat,"!!document.querySelector('[cmdk-item]')"));
       await read(chat,"document.querySelector('[cmdk-item]').click()");
       await until(()=>read(chat,"!!document.querySelector('[role=log]')"));
-      for(const data of [{running:true,turnId:"links"},{message:{id:"test-user",role:"user",text:"test"}},{message:{id:"test-answer",role:"assistant",text:"first.txt [second](second.txt) https://example.org/"}}])
+      for(const data of [{running:true,turnId:"links"},{message:{id:"test-user",role:"user",text:"test"}},{message:{id:"test-answer",role:"assistant",text:"first.txt [second](second.txt) https://example.org/ "+String.fromCharCode(96)+payloadDir+String.fromCharCode(96)+" SHA256SUMS.txt"}}])
         chat.webContents.send("update",{sessionId:id,...data});
       async function menu(label){
         await until(()=>read(chat,"!document.querySelector('[role=menuitem]')"));
@@ -55,7 +200,7 @@ module.exports = async ({ chat, getSettings, app, home, call }) => {
         await read(chat,button+".click()");
         await until(()=>read(chat,"!!document.querySelector('[role=menuitem]')"));
       }
-      for(const file of ["first.txt","second.txt"]){
+      for(const file of ["first.txt","second.txt","SHA256SUMS.txt"]){
         await menu(file);
         await read(chat,"document.querySelectorAll('[role=menuitem]')[1].click()");
         await until(()=>getSettings()&&read(getSettings(),"document.querySelector('.cm-content')?.textContent.includes('testing "+file+"')"));
@@ -561,7 +706,7 @@ module.exports = async ({ chat, getSettings, app, home, call }) => {
       );
       await read(w, "document.querySelector('#language').click()");
       await until(() =>
-        read(w, "document.querySelectorAll('[role=option]').length===2"),
+        read(w, "document.querySelectorAll('[role=option]').length===3"),
       );
       await read(
         w,
@@ -586,7 +731,7 @@ module.exports = async ({ chat, getSettings, app, home, call }) => {
       await until(() => read(w, "!!document.querySelector('#theme:enabled')"));
       await read(w, "document.querySelector('#theme').click()");
       await until(() =>
-        read(w, "document.querySelectorAll('[role=option]').length===3"),
+        read(w, "document.querySelectorAll('[role=option]').length===7"),
       );
       await read(
         w,
@@ -619,10 +764,10 @@ module.exports = async ({ chat, getSettings, app, home, call }) => {
       );
       await popupClosed("theme");
     };
-    await theme("浅色", "light");
+    await theme("棱光浅色", "light");
     assert.equal(require("electron").nativeTheme.shouldUseDarkColors, false);
     await theme("跟随系统", "system");
-    await theme("深色", "dark");
+    await theme("棱光深色", "dark");
     assert.equal(require("electron").nativeTheme.shouldUseDarkColors, true);
     await assert.rejects(read(w, "window.settings.setTheme('invalid')"));
     await category("模型");
@@ -1067,11 +1212,12 @@ module.exports = async ({ chat, getSettings, app, home, call }) => {
     );
     standalone.setSize(850, 620);
     await read(standalone, "window.settings.command('select','web-1')");
-    await assert.rejects(writeTerm("echo hidden\r"));
+    assert.equal(await writeTerm("echo LYRA_HIDDEN_773\r"),"inactive");
     await read(standalone, `window.settings.command('select','${tid}')`);
     await until(() =>
       read(standalone, output + ".includes('LYRA_TERMINAL_441')"),
     );
+    assert.equal(await read(standalone,output+".includes('LYRA_HIDDEN_773')"),false);
     await read(standalone, `window.settings.command('close','${tid}')`);
     await until(() =>
       read(
@@ -1143,7 +1289,7 @@ module.exports = async ({ chat, getSettings, app, home, call }) => {
       chat.webContents.send("update", { sessionId: first.id, ...data });
     const part = "**重点**\n\n- 示例\n\n```js\nconst answer = 42";
     update({ running: true, turnId: "markdown-test" });
-    update({ message: { id: "ui-test-user", role: "user", text: "执行测试" } });
+    update({ message: { id: "ui-test-user", role: "user", text: "执行测试 https://github.com/msitarzewski/agency-agents这是什么项目" } });
     await until(() =>
       read(
         chat,
@@ -1154,6 +1300,7 @@ module.exports = async ({ chat, getSettings, app, home, call }) => {
       chat,
       "document.querySelector('[data-align=end]').closest('[data-slot=message-scroller-item]').dataset.anchorTest='same'",
     );
+    assert.ok(await read(chat,`(()=>{const b=document.querySelector('[data-align=end] [data-slot=bubble-content]');return b.textContent.includes('https://github.com/msitarzewski/agency-agents这是什么项目')&&b.querySelector('button')?.getAttribute('aria-label')==='https://github.com/msitarzewski/agency-agents'})()`));
     for (const [id, title] of [
       ["tool-1", "Ran shell command"],
       ["tool-2", "Read file"],
@@ -1174,7 +1321,7 @@ module.exports = async ({ chat, getSettings, app, home, call }) => {
     await until(() =>
       read(
         chat,
-        "[...document.querySelectorAll('[data-slot=trace-collapsible-content]')].some(t=>t.textContent.includes('分析过程'))",
+        "[...document.querySelectorAll('[data-slot=trace-collapsible-trigger]')].some(t=>t.textContent.includes('分析过程')&&t.getAttribute('aria-expanded')==='false')",
       ),
     );
     update({
@@ -1238,6 +1385,16 @@ module.exports = async ({ chat, getSettings, app, home, call }) => {
           "Error: example\n    at work (src/test.ts:42:3)\n    at run (node:internal/test:3:1)",
       },
     });
+    await until(()=>read(chat,"[...document.querySelectorAll('[data-slot=trace-collapsible-trigger]')].some(t=>t.textContent.includes('执行失败'))"));
+    await read(chat,"[...document.querySelectorAll('[data-slot=trace-collapsible-trigger]')].find(t=>t.textContent.includes('执行失败')).click()");
+    await until(()=>read(chat,"!document.querySelector('[data-tool-detail] [data-slot=code-block]')"));
+    const remaining="(v=>v.scrollHeight-v.clientHeight-v.scrollTop)(document.querySelector('[data-slot=message-scroller-viewport]'))";
+    if(await read(chat,remaining+">3")){
+      await read(chat,"document.querySelector('[data-slot=message-scroller-viewport]').dispatchEvent(new WheelEvent('wheel',{deltaY:-60,bubbles:true}))");
+      await until(()=>read(chat,"!!document.querySelector('[aria-label=回到底部]') || "+remaining+"<=3"));
+      await read(chat,"document.querySelector('[aria-label=回到底部]')?.click()");
+    }
+    await until(()=>read(chat,remaining+"<=3"));
     await until(() =>
       read(
         chat,
@@ -1259,12 +1416,12 @@ module.exports = async ({ chat, getSettings, app, home, call }) => {
           {
             url: "https://www.deepseek.com/",
             title: "测试标题",
-            description: "测试摘要",
+            description: "测试摘要".repeat(200),
           },
         ],
         text:
           part +
-          ";\n```\n\n**结束**\n\n官网是 **https://www.deepseek.com**（中文页面：[中文入口](https://www.deepseek.com/zh)）\n\n[资料说明](https://www.deepseek.com/)\n\n|用途|地址|\n|---|---|\n|首页|[官网](https://www.deepseek.com/)|\n|下载|https://www.deepseek.com/download/|\n\n`https://example.com`\n\n`src/main.ts` [README](README.md) C:/test/test.rs",
+          ";\n```\n\n**结束**\n\n官网是 **https://www.deepseek.com**（中文页面：[中文入口](https://www.deepseek.com/zh)）\n\n[资料说明](https://www.deepseek.com/)\n\n|用途|地址|\n|---|---|\n|首页|[官网](https://www.deepseek.com/)|\n|下载|https://www.deepseek.com/download/|\n\n`https://example.com`\n\n`src/main.ts` [README](README.md) C:/test/test.rs 圆点/点阵拼成画面",
       },
     });
     await until(() =>
@@ -1296,6 +1453,7 @@ module.exports = async ({ chat, getSettings, app, home, call }) => {
     );
     for(const name of ["src/main.ts","README.md","C:/test/test.rs"])
       await until(()=>read(chat,"!!document.querySelector('[role=log] button[aria-label=\""+name+"\"]')"));
+    assert.ok(await read(chat,"!document.querySelector('[role=log] button[aria-label*=点阵]') && document.querySelector('[role=log]').textContent.includes('圆点/点阵拼成画面')"));
     const homeUrl = "https://www.deepseek.com/";
     assert.deepEqual(
       await read(
@@ -1353,6 +1511,7 @@ module.exports = async ({ chat, getSettings, app, home, call }) => {
           `document.querySelector('[data-slot=hover-card-content]')?.textContent.includes('${summary}') && document.querySelector('[data-slot=hover-card-content] a')?.href==='${url}'`,
         ),
       );
+      assert.ok(await read(chat,"document.querySelector('[data-slot=hover-card-content]').getBoundingClientRect().height <= Math.min(225,innerHeight*.45+1)"));
       chat.webContents.sendInputEvent({ type: "mouseMove", x: 1, y: 1 });
       await until(() =>
         read(chat, "!document.querySelector('[data-slot=hover-card-content]')"),
@@ -1407,11 +1566,10 @@ module.exports = async ({ chat, getSettings, app, home, call }) => {
     const followControl = "document.querySelector('[aria-label=回到底部]')";
     const distance =
       "(e=>e.scrollHeight-e.scrollTop-e.clientHeight)(document.querySelector('[data-slot=message-scroller-viewport]'))";
-    // shadcn treats the last 8px as the edge. Move clearly outside that
-    // zone before testing the button, even if a citation ended close to it.
+    // Only a user scroll disengages follow mode.
     if(await read(chat,distance+">=3")){
-      await read(chat,"document.querySelector('[data-slot=message-scroller-viewport]').scrollTop=0");
-      await until(()=>read(chat,followControl+"?.dataset.active==='true'"));
+      await read(chat,"(v=>{v.dispatchEvent(new WheelEvent('wheel',{deltaY:-60,bubbles:true}));v.scrollTop=0})(document.querySelector('[data-slot=message-scroller-viewport]'))");
+      await until(()=>read(chat,followControl+"?.getAttribute('aria-pressed')==='false'"));
       await read(chat,followControl+".click()");
     }
     await until(()=>read(chat,distance+"<3"));
@@ -1466,7 +1624,7 @@ module.exports = async ({ chat, getSettings, app, home, call }) => {
     await until(() =>
       read(
         chat,
-        `document.querySelector('[aria-label=回到底部]')?.dataset.active==='true' && ${vp}.scrollTop===0`,
+        `document.querySelector('[aria-label=回到底部]')?.getAttribute('aria-pressed')==='false' && ${vp}.scrollTop===0`,
       ),
     );
     update({ messageId: "markdown", delta: "\n\n新增段落" });
@@ -1492,13 +1650,13 @@ module.exports = async ({ chat, getSettings, app, home, call }) => {
     await until(() =>
       read(
         chat,
-        "!!document.querySelector('[role=menuitemradio][aria-checked=true]')",
+        "!!document.querySelector('[data-slot=dropdown-menu-sub-trigger]') || !!document.querySelector('[role=menuitemradio][aria-checked=true]')",
       ),
     );
     assert.equal(
       await read(
         chat,
-        "document.querySelector('[role=menuitemradio]').textContent.includes('test-openai')",
+        "!!document.querySelector('[data-slot=dropdown-menu-sub-trigger]')?.textContent.includes('test-openai')",
       ),
       true,
     );
@@ -1537,15 +1695,27 @@ module.exports = async ({ chat, getSettings, app, home, call }) => {
         ),
       );
     }
-    assert.ok(
+    assert.equal(
       await read(chat, "!!document.querySelector('[aria-label=推理强度]')"),
-      "测试模型应支持推理",
+      false,
+      "推理强度应改为模型悬停二级菜单，不再单独占用按钮",
     );
-    await singleClick("推理强度", "切换模型");
-    await singleClick("切换模型", "推理强度");
+    const subPt = await read(
+      chat,
+      `(() => {
+        const el = document.querySelector('[data-slot=dropdown-menu-sub-trigger]');
+        const rect = el.getBoundingClientRect();
+        return { x: Math.floor(rect.x + rect.width / 2), y: Math.floor(rect.y + rect.height / 2) };
+      })()`,
+    );
+    chat.webContents.sendInputEvent({ type: "mouseMove", x: subPt.x, y: subPt.y });
+    await until(() =>
+      read(
+        chat,
+        "!!document.querySelector('[data-slot=dropdown-menu-sub-content] [role=menuitemradio]')",
+      ),
+    );
     await singleClick("添加上下文", "切换模型");
-    await singleClick("推理强度", "添加上下文");
-    await singleClick("添加上下文", "推理强度");
     await singleClick("切换模型", "添加上下文");
     for (const type of ["keyDown", "keyUp"])
       chat.webContents.sendInputEvent({ type, keyCode: "Escape" });
@@ -2001,7 +2171,7 @@ module.exports = async ({ chat, getSettings, app, home, call }) => {
     assert.ok(
       await read(
         filesWindow,
-        "!!document.querySelector('main header [data-sidebar-identity]') && !!document.querySelector('main header [aria-label=刷新目录]') && !document.querySelector('[data-slot=sidebar-inner]').textContent.includes('FilesFixture')",
+        "!!document.querySelector('main header [data-sidebar-identity]') && !!document.querySelector('.title-region [aria-label=刷新目录]') && !document.querySelector('[data-slot=sidebar-inner]').textContent.includes('FilesFixture')",
       ),
     );
     await read(filesWindow, findButton("src") + ".click()");

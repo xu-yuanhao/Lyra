@@ -3,7 +3,7 @@ const fs = require("node:fs/promises"),
   path = require("node:path");
 const limit = 512 * 1024,
   batch = 100;
-module.exports = function projectFiles(call, root, restored = [],known=new Map()) {
+module.exports = function projectFiles(call, root, restored = [],known=new Map(), perform) {
   known.set("","folder");
   const pages = new Map();
   for (const key of restored) known.set(key, "file");
@@ -73,6 +73,7 @@ module.exports = function projectFiles(call, root, restored = [],known=new Map()
     const rel = path.relative(base, await fs.realpath(file));
     if (path.isAbsolute(rel) || rel.split(path.sep)[0] === "..")
       throw Error(msg("pathOutsideProject"));
+    if(action==="tree-action")return perform(file,kind,args);
     if (action === "list-files" && kind === "folder") {
       let rows = pages.get(key);
       if (!offset) {

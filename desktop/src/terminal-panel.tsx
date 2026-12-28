@@ -1,3 +1,4 @@
+import {dragReference} from "./reference-drag";
 import {ContextMenu as Context} from "@base-ui/react/context-menu";
 import { rowAction } from "./sidebar-action";
 import { msg, useLocale } from "./locale";
@@ -80,7 +81,19 @@ export type Group = {
   title: string;
   layout: Layout;
 };
+const terminals=new Map<string,Terminal>();
+function paneText(id:string){
+  const term=terminals.get(id);
+  if(!term)return;
+  const buffer=term.buffer.active;
+  const text=term.getSelection() || Array.from({length:term.rows},(_,i)=>buffer.getLine(buffer.viewportY+i)?.translateToString(true)).join("\n").trim();
+  return text;
+}
+function quotePane(api:TerminalBridge,id:string){
+  return api.command("quote-pane",id,paneText(id)??"");
+}
 export type TerminalBridge = {
+  command(action:"quote-pane",id:string,text:string):Promise<void>;
   command(action: "shell-profiles", id: string): Promise<Profile[]>;
   command(
     action: "new-terminal" | "rename-group",
@@ -149,6 +162,7 @@ function Pane({
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(host.current!);
+    terminals.set(id,term);
     view.current = { term, fit };
     const observer = new MutationObserver(() => {
       term.options.theme = theme();
@@ -172,12 +186,14 @@ function Pane({
     return () => {
       off();
       observer.disconnect();
+      terminals.delete(id);
       term.dispose();
       view.current = null;
     };
   }, [api, id]);
   useLayoutEffect(() => {
     if (!active || !view.current) return;
+    fail("");
     const { term, fit } = view.current;
     const node = host.current!;
     let live = true;
@@ -202,7 +218,7 @@ function Pane({
     const input = term.onData((data) => {
       queue = queue
         .then(async () => {
-          for (let offset = 0; offset < data.length;) {
+          for (let offset = 0; live && offset < data.length;) {
             let end = Math.min(offset + 32768, data.length);
             if (
               end < data.length &&
@@ -210,7 +226,8 @@ function Pane({
               data.charCodeAt(end - 1) <= 0xdbff
             )
               end--;
-            await api.command("write", id, data.slice(offset, end));
+            const reply = await api.command("write", id, data.slice(offset, end));
+            if (reply === "inactive") return;
             offset = end;
           }
         })
@@ -228,7 +245,13 @@ function Pane({
   return (
     <div className="flex h-full min-h-0 flex-col">
       <Notice text={error || exit} ok={!error} />
-      <div ref={host} className="min-h-0 flex-1" />
+      <Context.Root><Context.Trigger render={<div ref={host} className="min-h-0 flex-1" />}/>
+        <DropdownMenuContent>
+          <DropdownMenuItem onClick={()=>void quotePane(api,id)?.catch(e=>fail(errorText(e)))}>{msg("quoteChat")}</DropdownMenuItem>
+          <DropdownMenuItem onClick={()=>void navigator.clipboard.writeText(view.current?.term.getSelection()||"")}>{msg("copy")}</DropdownMenuItem>
+          <DropdownMenuItem onClick={()=>void navigator.clipboard.readText().then(s=>view.current?.term.paste(s))}>{msg("refPaste")}</DropdownMenuItem>
+          <DropdownMenuItem onClick={()=>view.current?.term.selectAll()}>{msg("refSelectAll")}</DropdownMenuItem>
+        </DropdownMenuContent></Context.Root>
     </div>
   );
 }
@@ -464,7 +487,7 @@ function Sessions({ groups, selected, api, active }: Props) {
               <SidebarGroupContent>
                 <SidebarMenu>
                   {groups.map((group) => (
-                    <SidebarMenuItem key={group.id}>
+                    <SidebarMenuItem key={group.id} {...dragReference("quote-pane",leaves(group.layout)[0],()=>paneText(leaves(group.layout)[0])??"")}>
                       <Context.Root><Context.Trigger render={<SidebarMenuButton aria-label={msg("actionsFor")+group.title}
                         isActive={group.id === selected}
                         onClick={() => void action("select-group", group.id)}
@@ -476,6 +499,7 @@ function Sessions({ groups, selected, api, active }: Props) {
                           align="start"
                           className="w-48"
                         >
+                          <DropdownMenuItem onClick={()=>void quotePane(api,leaves(group.layout)[0])}>{msg("quoteChat")}</DropdownMenuItem>
                           <DropdownMenuItem
                             onClick={() => {
                               edit(group);

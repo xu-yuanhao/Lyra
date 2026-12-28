@@ -170,6 +170,13 @@ test("same-name projects: inspect actual provider input and interrupt live turn"
     assert.ok(raw.includes("EVERYWHERE"));
     await wait(600);
   }
+  // A fresh conversation in the same project inherits curated facts.
+  const sibling = await c("session.create", { workingDir: path.join(home, "A", "same") });
+  const inherited = await send({ sessionId: sibling.id });
+  assert.ok(inherited.includes("ONLY_A"));
+  assert.ok(inherited.includes("EVERYWHERE"));
+  assert.ok(!inherited.includes("ONLY_B"));
+  assert.ok(!inherited.includes("UNASSIGNED"));
   await settings("assign", {
     id: legacy.id,
     previous: pending.fact,

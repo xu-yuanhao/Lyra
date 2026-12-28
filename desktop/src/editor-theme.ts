@@ -5,11 +5,6 @@ import night from "shiki/themes/github-dark.mjs";
 import day from "shiki/themes/github-light.mjs";
 
 export function editorTheme(dark: boolean) {
-  const palette = dark ? night : day;
-  const color = (scope: string) =>
-    (palette.tokenColors ?? palette.settings)?.find((rule) =>
-      [rule.scope].flat().includes(scope),
-    )?.settings.foreground ?? "var(--foreground)";
   const panel = {
     backgroundColor: "var(--popover)",
     color: "var(--popover-foreground)",
@@ -62,8 +57,17 @@ export function editorTheme(dark: boolean) {
       },
       { dark },
     ),
-    syntaxHighlighting(
-      HighlightStyle.define([
+    syntaxHighlighting(sourceTheme(dark)),
+  ];
+}
+
+function makeTheme(dark:boolean){
+  const palette = dark ? night : day;
+  const color = (scope: string) =>
+    (palette.tokenColors ?? palette.settings)?.find((rule) =>
+      [rule.scope].flat().includes(scope),
+    )?.settings.foreground ?? "var(--foreground)";
+  return HighlightStyle.define([
         { tag: t.comment, color: color("comment") },
         { tag: [t.keyword, t.operator, t.modifier], color: color("keyword") },
         {
@@ -95,7 +99,7 @@ export function editorTheme(dark: boolean) {
         { tag: t.emphasis, fontStyle: "italic" },
         { tag: t.strong, fontWeight: "bold" },
         { tag: t.invalid, color: "var(--destructive)" },
-      ]),
-    ),
-  ];
+      ]);
 }
+const themes=[makeTheme(false),makeTheme(true)];
+export function sourceTheme(dark:boolean){return themes[Number(dark)]}

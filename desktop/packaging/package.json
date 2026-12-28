@@ -1,0 +1,21 @@
+{
+  "name": "lyra",
+  "version": "0.1.0",
+  "main": "main.cjs",
+  "private": true,
+  "description": "Lyra desktop AI workspace",
+  "author": "Lyra <140784263+xu-yuanhao@users.noreply.github.com>",
+  "homepage": "https://github.com/xu-yuanhao/Lyra",
+  "license": "SEE LICENSE IN LICENSE",
+  "dependencies": {
+    "@embedpdf/pdfium": "2.15.1",
+    "@xmldom/xmldom": "0.9.12",
+    "fflate": "0.8.4",
+    "i18next": "27.2.16",
+    "jsdom": "25.0.1",
+    "sql.js": "1.17.0",
+    "typescript-language-server": "6.1.0",
+    "yauzl": "3.4.0",
+    "typescript": "6.0.3"
+  }
+}

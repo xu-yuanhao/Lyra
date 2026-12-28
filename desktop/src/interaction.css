@@ -1,0 +1,38 @@
+/* Neutral shadcn tokens, with separate hover and selected contrast. */
+html:root {
+  --primary: oklch(.205 0 0);
+  --primary-foreground: oklch(.985 0 0);
+  --secondary: oklch(.97 0 0);
+  --secondary-foreground: oklch(.205 0 0);
+  --selection-fill: #dedede;
+  --selection-ink: #202020;
+  --accent: #ebebeb;
+}
+html:root.dark {
+  --primary: oklch(.922 0 0);
+  --primary-foreground: oklch(.205 0 0);
+  --secondary: oklch(.269 0 0);
+  --secondary-foreground: oklch(.985 0 0);
+  --selection-fill: #414141;
+  --selection-ink: #fafafa;
+  --accent: #303030;
+}
+html:root {
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --accent-foreground: var(--selection-ink);
+  --sidebar-accent: var(--accent);
+  --sidebar-accent-foreground: var(--accent-foreground);
+}
+:is([data-slot="sidebar-menu-button"], [data-slot="sidebar-menu-sub-button"], [role="tab"]):not(:disabled):hover {
+  background-color: var(--accent);
+  color: var(--accent-foreground);
+}
+:is([data-slot="sidebar-menu-button"], [data-slot="sidebar-menu-sub-button"], [role="tab"]):is([data-active], :active):not([data-active="false"]),
+[role="tab"][aria-selected="true"],
+[data-slot="button"][aria-current="true"],
+[data-slot="button"][aria-pressed="true"]:not(:disabled),
+[role="option"][aria-selected="true"] {
+  background-color: var(--selection-fill);
+  color: var(--selection-ink);
+}

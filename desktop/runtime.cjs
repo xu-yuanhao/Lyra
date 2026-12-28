@@ -39,7 +39,7 @@ async function connect(home, event, host, modulePaths = {}) {
   for (const key of Object.keys(env))
     if (/API_KEY|ACCESS_TOKEN|AUTH_TOKEN/i.test(key)) delete env[key];
   const child = spawn(
-    path.resolve(__dirname, "../target/debug", windows ? "lyrad.exe" : "lyrad"),
+    path.resolve(require("./binary.cjs").binDirectory(), windows ? "lyrad.exe" : "lyrad"),
     ["--socket", name],
     { windowsHide: true, env, stdio: "ignore" },
   );

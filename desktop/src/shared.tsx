@@ -5,10 +5,16 @@ import { createRoot } from "react-dom/client";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import "./theme.css";
-export function mount(element: React.ReactNode) {
+import "./native-glass.css";
+import { installGlass } from "./glass";
+import "./lagoon.css";
+import "./interaction.css";
+export function mount(element: React.ReactNode, nativeGlass = false) {
+  document.documentElement.classList.toggle("native-glass", nativeGlass);
   const theme = matchMedia("(prefers-color-scheme: dark)");
   const update = () =>
     document.documentElement.classList.toggle("dark", theme.matches);
+  installGlass();
   theme.onchange = update;
   update();
   createRoot(document.getElementById("root")!).render(

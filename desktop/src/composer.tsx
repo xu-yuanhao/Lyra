@@ -1,9 +1,11 @@
+import {takeMessage,messageType} from "./reference-drag";
 import { msg, useLocale, type Key } from "./locale";
 import { Hint } from "./hint";
 import { VerticalArea } from "./shared";
 import { useLayoutEffect, useEffect, useRef, useState } from "react";
 import {
   ArrowUp,
+  Check,
   ChevronDown,
   ShieldCheck, ShieldAlert, ShieldHalf,
   Paperclip,
@@ -12,14 +14,7 @@ import {
   Square,
   X,
 } from "lucide-react";
-import {
-  Attachment,
-  AttachmentAction,
-  AttachmentActions,
-  AttachmentContent,
-  AttachmentMedia,
-  AttachmentTitle,
-} from "@/components/ui/attachment";
+import {ReferenceEditor,marker,pattern} from "./inline-reference";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -30,6 +25,9 @@ import {
   DropdownMenuGroup,
   DropdownMenuLabel,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubTrigger,
+  DropdownMenuSubContent,
 } from "@/components/ui/dropdown-menu";
 import {
   InputGroup,
@@ -49,6 +47,7 @@ export type EditDraft = {
   count: number;
 };
 type Props = {
+  draftKey: string;
   editing?: EditDraft;
   cancelEdit: () => void;
   api: API;
@@ -77,6 +76,7 @@ const levels: Record<string, Key> = {
 
 // Official Base UI patterns: Chat, Prompt Input and Model Selector.
 export function Composer({
+  draftKey,
   editing,
   cancelEdit,
   api,
@@ -90,8 +90,13 @@ export function Composer({
   stop,
 }: Props) {
   useLocale();
-  const normalText = useState(""),
+  const normalText = useState(() => api.readDraft(draftKey)),
     normalFiles = useState<FileRef[]>([]);
+  // The first successful send gives a new chat its permanent session id.
+  // Persist any text typed while the send was pending under that id.
+  useLayoutEffect(() => {
+    api.saveDraft(draftKey, normalText[0].replace(pattern,""));
+  }, [api, draftKey, normalText[0]]);
   const editText = useState(""),
     editFiles = useState<FileRef[]>([]);
   const [draft, set] = editing ? editText : normalText;
@@ -103,17 +108,130 @@ export function Composer({
     setEditFiles = editFiles[1];
   useLayoutEffect(() => {
     ask(undefined);
-    setEditText(editing?.message.text ?? "");
+    const text=editing?.message.text??"";
+    setEditText((editing?.message.files??[]).filter(f=>!text.includes(marker(f))).map(marker).join("")+text);
     setEditFiles(editing?.message.files ?? []);
     if (editing) input.current?.focus();
   }, [editing, setEditText, setEditFiles]);
   const owned = useRef(new Set<string>());
+  const cursor=useRef({from:0,to:0});
+  const activeDraft=useRef(draft);
+  activeDraft.current=draft;
+  function insert(refs:FileRef[]){
+    const current=activeDraft.current;
+    if(!refs.length)return;
+    const {from,to}=input.current&&input.current.value===current?{from:input.current.selectionStart,to:input.current.selectionEnd}:cursor.current;
+    const added=refs.map(marker).join("");
+    const next=current.slice(0,from)+added+current.slice(to);
+    if(next.length>64000){void api.releaseFiles(refs.map(f=>f.id));report(Error(msg("send1To64000Characters")));return}
+    activeDraft.current=next;
+    cursor.current={from:from+added.length,to:from+added.length};
+    refs.forEach(f=>owned.current.add(f.id));
+    setFiles(old=>[...old,...refs].filter(f=>next.includes(marker(f))));
+    set(next);
+  }
+  const insertRef=useRef(insert);
+  insertRef.current=insert;
+  useLayoutEffect(()=>api.subscribe(({reference})=>{if(reference)insertRef.current([reference])}),[api]);
+  function changeReferences(next:string){
+    activeDraft.current=next;
+    for(const f of files)if(!next.includes(marker(f))&&owned.current.delete(f.id))void api.releaseFiles([f.id]);
+    setFiles(old=>old.filter(f=>next.includes(marker(f))));
+    set(next);
+  }
   const alive = useRef(false);
   const ime = useRef(false);
   const busy = pending || running || inspecting;
   const ready = !!models && !busy && !!draft.trim();
   const current = models?.options.find((item) => item.id === models.current);
   const effort = models?.effort;
+  const effortLabel = effort
+    ? Object.hasOwn(levels, effort.current)
+      ? msg(levels[effort.current])
+      : effort.current
+    : undefined;
+  const providerGroups = Object.entries(
+    Object.groupBy(models?.options ?? [], (m) => m.provider),
+  ).filter((entry): entry is [string, Models["options"]] => !!entry[1]?.length);
+  const [activeProvider, setActiveProvider] = useState("");
+  const [modelAlignOffset, setModelAlignOffset] = useState(0);
+  const modelTriggerRef = useRef<HTMLButtonElement>(null);
+  const rightPaneRef = useRef<HTMLDivElement>(null);
+  const measureModelOffset = () => {
+    const el = modelTriggerRef.current;
+    if (!el) return 0;
+    const rect = el.getBoundingClientRect();
+    const viewWidth = el.ownerDocument.documentElement.clientWidth;
+    const popoverWidth = Math.min(460, viewWidth - 32);
+    const spaceRight = viewWidth - rect.right;
+    const submenuClearance = 176;
+    const neededShift = Math.max(0, submenuClearance - spaceRight);
+    const maxShift = Math.max(0, rect.right - popoverWidth - 16);
+    return Math.round(Math.min(neededShift, maxShift));
+  };
+  const lastPointerRef = useRef<{ x: number; y: number } | undefined>(
+    undefined,
+  );
+  const hoverTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const cancelHover = () => {
+    if (hoverTimer.current) {
+      clearTimeout(hoverTimer.current);
+      hoverTimer.current = undefined;
+    }
+  };
+  const inSafeTriangle = (x: number, y: number) => {
+    const prev = lastPointerRef.current;
+    const rect = rightPaneRef.current?.getBoundingClientRect();
+    if (!prev || !rect || x <= prev.x) return false;
+    const ax = prev.x;
+    const ay = prev.y;
+    const bx = rect.left;
+    const by = rect.top;
+    const cx = rect.left;
+    const cy = rect.bottom;
+    const sign = (px: number, py: number, qx: number, qy: number, rx: number, ry: number) =>
+      (px - rx) * (qy - ry) - (qx - rx) * (py - ry);
+    const d1 = sign(x, y, ax, ay, bx, by);
+    const d2 = sign(x, y, bx, by, cx, cy);
+    const d3 = sign(x, y, cx, cy, ax, ay);
+    const hasNeg = d1 < 0 || d2 < 0 || d3 < 0;
+    const hasPos = d1 > 0 || d2 > 0 || d3 > 0;
+    return !(hasNeg && hasPos);
+  };
+  const commitProvider = (provider: string) => {
+    cancelHover();
+    setActiveProvider(provider);
+  };
+  const handleProviderPointerMove = (
+    provider: string,
+    clientX: number,
+    clientY: number,
+  ) => {
+    if (provider === selectedProvider) {
+      cancelHover();
+      lastPointerRef.current = { x: clientX, y: clientY };
+      return;
+    }
+    if (inSafeTriangle(clientX, clientY)) {
+      cancelHover();
+      hoverTimer.current = setTimeout(() => {
+        hoverTimer.current = undefined;
+        setActiveProvider(provider);
+      }, 220);
+      return;
+    }
+    lastPointerRef.current = { x: clientX, y: clientY };
+    commitProvider(provider);
+  };
+  useEffect(() => cancelHover, []);
+  const selectedProvider =
+    providerGroups.find(([provider]) => provider === activeProvider)?.[0] ??
+    providerGroups.find(([provider]) => provider === current?.provider)?.[0] ??
+    providerGroups[0]?.[0] ??
+    "";
+  const activeGroup = providerGroups.find(
+    ([provider]) => provider === selectedProvider,
+  );
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -122,12 +240,30 @@ export function Composer({
     };
   }, [api]);
 
+  async function png(image: File) {
+    if (image.size > 20 * 1024 * 1024) throw Error(msg("pasteLimit"));
+    if (image.type === "image/png") return new Uint8Array(await image.arrayBuffer());
+    const bitmap = await createImageBitmap(image);
+    try {
+      if (bitmap.width * bitmap.height > 64000000) throw Error(msg("fileInvalid"));
+      const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+      canvas.getContext("2d")!.drawImage(bitmap, 0, 0);
+      return new Uint8Array(await (await canvas.convertToBlob()).arrayBuffer());
+    } finally { bitmap.close(); }
+  }
+  function receive(data: DataTransfer) {
+    const images = Array.from(data.files).filter(f => /^image\/(png|jpeg|webp|bmp)$/.test(f.type));
+    if (!images.length || pending) return false;
+    void (async () => {
+      for (const image of images) if (alive.current) await pick(image);
+    })();
+    return true;
+  }
   async function pick(image?: File) {
     try {
-      const refs = image ? await api.pasteImage(new Uint8Array(await image.arrayBuffer())) : await api.pickFiles();
+      const refs = image ? await api.pasteImage(await png(image)) : await api.pickFiles();
       if (!alive.current) return void api.releaseFiles(refs.map((f) => f.id));
-      refs.forEach((f) => owned.current.add(f.id));
-      setFiles((old) => [...old, ...refs]);
+      insertRef.current(refs);
     } catch (error) {
       report(error);
     }
@@ -164,6 +300,7 @@ export function Composer({
       return;
     for (const f of files) owned.current.delete(f.id);
     if (!editing) {
+      if (api.readDraft(draftKey) === draft.replace(pattern,"") || (alive.current && draftKey.startsWith("new:"))) api.saveDraft(draftKey, "");
       set((old) => (old === draft ? "" : old));
       setFiles([]);
     }
@@ -171,6 +308,31 @@ export function Composer({
   return (
     <>
       <form
+        onDragOver={event => {
+          if(event.dataTransfer.types.some(t=>[messageType,"Files","application/x-lyra-reference"].includes(t)))event.preventDefault();
+        }}
+        onDrop={event => {
+          const message=takeMessage(event.dataTransfer);
+          if(message){
+            event.preventDefault();
+            if(!pending)void api.quoteMessage(message.id,message.role,message.text,false).catch(report);
+            return;
+          }
+          const token=event.dataTransfer.getData("application/x-lyra-reference");
+          if(!token&&!event.dataTransfer.types.includes("Files"))return;
+          event.preventDefault();
+          if(pending)return;
+          if(token)void api.dropReference(token).catch(report);
+          else {
+            const files=Array.from(event.dataTransfer.files);
+            void api.dropFiles(files).then(async refs=>{
+              if(refs===null){
+                for(const file of files) if(alive.current) await pick(file);
+              } else if(alive.current) insertRef.current(refs);
+              else await api.releaseFiles(refs.map(f=>f.id));
+            }).catch(report);
+          }
+        }}
         onSubmit={(event) => {
           event.preventDefault();
           if (editing) {
@@ -178,7 +340,7 @@ export function Composer({
           } else void submit();
         }}
       >
-        <InputGroup>
+        <InputGroup data-composer="">
           {editing && (
             <InputGroupAddon align="block-start">
               <InputGroupText>{msg("editMessage")}</InputGroupText>
@@ -196,50 +358,10 @@ export function Composer({
               </Hint>
             </InputGroupAddon>
           )}
-          {!!files.length && (
-            <InputGroupAddon align="block-start">
-              <VerticalArea className="w-full min-w-0 **:data-[slot=scroll-area-viewport]:max-h-[15svh]">
-                <div className="flex flex-wrap gap-2">
-                  {files.map((file) => (
-                    <Attachment key={file.id} size="sm" className="max-w-full">
-                      <AttachmentMedia>
-                        <Paperclip />
-                      </AttachmentMedia>
-                      <AttachmentContent>
-                        <AttachmentTitle>{file.name}</AttachmentTitle>
-                      </AttachmentContent>
-                      <AttachmentActions>
-                        <Hint label={msg("removeV0", { v0: file.name })}>
-                          <AttachmentAction
-                            type="button"
-                            aria-label={msg("removeV0", { v0: file.name })}
-                            disabled={pending}
-                            onClick={() => {
-                              owned.current.delete(file.id);
-                              void api.releaseFiles([file.id]).catch(report);
-                              setFiles((old) =>
-                                old.filter((f) => f.id !== file.id),
-                              );
-                            }}
-                          >
-                            <X />
-                          </AttachmentAction>
-                        </Hint>
-                      </AttachmentActions>
-                    </Attachment>
-                  ))}
-                </div>
-              </VerticalArea>
-            </InputGroupAddon>
-          )}
           <VerticalArea className="w-full min-w-0 **:data-[slot=scroll-area-viewport]:max-h-[30svh]">
-            <InputGroupTextarea
+            {files.length?<ReferenceEditor value={draft} files={files} cursor={cursor} change={changeReferences} paste={receive} cancel={cancel} locked={!!editing&&pending}/>:<InputGroupTextarea
               onPaste={(event) => {
-                if(event.currentTarget.readOnly)return;
-                const image=Array.from(event.clipboardData.files).find(file=>file.type==="image/png");
-                if(!image)return;
-                event.preventDefault();
-                void pick(image);
+                if (!event.currentTarget.readOnly && receive(event.clipboardData)) event.preventDefault();
               }}
               ref={input}
               readOnly={!!editing && pending}
@@ -278,7 +400,7 @@ export function Composer({
                   if (!e.repeat) e.currentTarget.form?.requestSubmit();
                 }
               }}
-            />
+            />}
           </VerticalArea>
           <InputGroupAddon align="block-end" className="min-w-0 pt-1">
             <DropdownMenu modal={false}>
@@ -311,12 +433,35 @@ export function Composer({
             </DropdownMenu>
             <PolicyMenu api={api} disabled={busy} report={report} />
             {models?.options.length ? (
-              <DropdownMenu modal={false}>
-                <Hint label={msg("switchModel")}>
+              <DropdownMenu
+                modal={false}
+                onOpenChange={(open) => {
+                  cancelHover();
+                  lastPointerRef.current = undefined;
+                  if (open) {
+                    setModelAlignOffset(measureModelOffset());
+                    setActiveProvider(
+                      current?.provider ?? providerGroups[0]?.[0] ?? "",
+                    );
+                  }
+                }}
+              >
+                <Hint
+                  label={
+                    effortLabel
+                      ? msg("switchModel") +
+                        " · " +
+                        msg("effort") +
+                        " " +
+                        effortLabel
+                      : msg("switchModel")
+                  }
+                >
                   <DropdownMenuTrigger
                     disabled={busy}
                     render={
                       <InputGroupButton
+                        ref={modelTriggerRef}
                         size="sm"
                         variant="outline"
                         className="ml-auto min-w-0 shrink"
@@ -331,42 +476,143 @@ export function Composer({
                   </DropdownMenuTrigger>
                 </Hint>
                 <DropdownMenuContent
-                  align="start"
-                  className="w-48 overflow-hidden"
+                  align="end"
+                  alignOffset={modelAlignOffset}
+                  side="top"
+                  sideOffset={6}
+                  className="w-[min(460px,calc(100vw-2rem))] overflow-hidden p-0"
                 >
-                  <VerticalArea className="**:data-[slot=scroll-area-viewport]:max-h-[min(50svh,var(--available-height))]">
-                    <DropdownMenuRadioGroup
-                      value={models.current}
-                      onValueChange={(id) => change("switchModel", id)}
+                  <div className="flex h-[min(360px,var(--available-height))]">
+                    <div className="flex w-40 shrink-0 flex-col border-r border-border/50 p-1.5">
+                      <VerticalArea className="min-h-0 flex-1">
+                        <div className="flex flex-col gap-0.5">
+                          {providerGroups.map(([provider, items]) => {
+                            const selected = provider === selectedProvider;
+                            const hasCurrent = items.some(
+                              (item) => item.id === models.current,
+                            );
+                            return (
+                              <DropdownMenuItem
+                                key={provider}
+                                closeOnClick={false}
+                                onPointerMove={(event) =>
+                                  handleProviderPointerMove(
+                                    provider,
+                                    event.clientX,
+                                    event.clientY,
+                                  )
+                                }
+                                onPointerLeave={cancelHover}
+                                onFocus={() => commitProvider(provider)}
+                                onClick={() => commitProvider(provider)}
+                                className={
+                                  selected
+                                    ? "bg-accent font-medium text-accent-foreground"
+                                    : "text-muted-foreground"
+                                }
+                              >
+                                <span className="min-w-0 flex-1 truncate">
+                                  {items[0].label}
+                                </span>
+                                {hasCurrent && (
+                                  <span
+                                    aria-hidden="true"
+                                    className="ml-auto size-1.5 shrink-0 rounded-full bg-chart-2"
+                                  />
+                                )}
+                              </DropdownMenuItem>
+                            );
+                          })}
+                        </div>
+                      </VerticalArea>
+                      <DropdownMenuSeparator className="mx-0 my-1.5" />
+                      <DropdownMenuItem onClick={settings}>
+                        <Settings />
+                        {msg("manageModels")}
+                      </DropdownMenuItem>
+                    </div>
+                    <div
+                      ref={rightPaneRef}
+                      onPointerEnter={cancelHover}
+                      className="flex min-w-0 flex-1 flex-col p-1.5"
                     >
-                      {Object.entries(
-                        Object.groupBy(models.options, (m) => m.provider),
-                      ).map(
-                        ([provider, items]) =>
-                          items && (
-                            <DropdownMenuGroup key={provider}>
-                              <DropdownMenuLabel>
-                                {items[0].label}
-                              </DropdownMenuLabel>
-                              {items.map((item) => (
-                                <DropdownMenuRadioItem
-                                  key={item.id}
-                                  value={item.id}
-                                  closeOnClick
-                                >
-                                  {item.model}
-                                </DropdownMenuRadioItem>
-                              ))}
-                            </DropdownMenuGroup>
-                          ),
+                      {activeGroup && (
+                        <DropdownMenuGroup className="flex min-h-0 flex-1 flex-col">
+                          <DropdownMenuLabel className="flex items-center justify-between gap-2 px-2 py-1.5">
+                            <span className="truncate">
+                              {activeGroup[1][0].label}
+                            </span>
+                            <span className="shrink-0 tabular-nums">
+                              {activeGroup[1].length}
+                            </span>
+                          </DropdownMenuLabel>
+                          <VerticalArea className="min-h-0 flex-1">
+                            <DropdownMenuRadioGroup
+                              value={models.current}
+                              onValueChange={(id) => change("switchModel", id)}
+                              className="flex flex-col gap-0.5"
+                            >
+                              {activeGroup[1].map((item) =>
+                                item.id === models.current && effort ? (
+                                  <DropdownMenuSub key={item.id}>
+                                    <DropdownMenuSubTrigger className="bg-accent/60 font-medium text-accent-foreground">
+                                      <span className="min-w-0 flex-1 truncate">
+                                        {item.model}
+                                      </span>
+                                      <span className="shrink-0 text-xs font-normal text-muted-foreground">
+                                        {effortLabel}
+                                      </span>
+                                      <Check className="size-4 shrink-0" />
+                                    </DropdownMenuSubTrigger>
+                                    <DropdownMenuSubContent
+                                      side="right"
+                                      align="start"
+                                      sideOffset={4}
+                                      className="w-40 overflow-hidden"
+                                    >
+                                      <DropdownMenuGroup>
+                                        <DropdownMenuLabel>
+                                          {msg("reasoningEffort")}
+                                        </DropdownMenuLabel>
+                                        <DropdownMenuRadioGroup
+                                          value={effort.current}
+                                          onValueChange={(value) =>
+                                            change("effort", value)
+                                          }
+                                        >
+                                          {effort.options.map((value) => (
+                                            <DropdownMenuRadioItem
+                                              key={value}
+                                              value={value}
+                                              closeOnClick
+                                            >
+                                              {Object.hasOwn(levels, value)
+                                                ? msg(levels[value])
+                                                : value}
+                                            </DropdownMenuRadioItem>
+                                          ))}
+                                        </DropdownMenuRadioGroup>
+                                      </DropdownMenuGroup>
+                                    </DropdownMenuSubContent>
+                                  </DropdownMenuSub>
+                                ) : (
+                                  <DropdownMenuRadioItem
+                                    key={item.id}
+                                    value={item.id}
+                                    closeOnClick
+                                  >
+                                    <span className="truncate">
+                                      {item.model}
+                                    </span>
+                                  </DropdownMenuRadioItem>
+                                ),
+                              )}
+                            </DropdownMenuRadioGroup>
+                          </VerticalArea>
+                        </DropdownMenuGroup>
                       )}
-                    </DropdownMenuRadioGroup>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem onClick={settings}>
-                      <Settings />
-                      {msg("manageModels")}
-                    </DropdownMenuItem>
-                  </VerticalArea>
+                    </div>
+                  </div>
                 </DropdownMenuContent>
               </DropdownMenu>
             ) : (
@@ -379,53 +625,6 @@ export function Composer({
                 <Settings />
                 {msg("configureModel")}
               </InputGroupButton>
-            )}
-            {effort && (
-              <DropdownMenu modal={false}>
-                <Hint label={msg("reasoningEffort")}>
-                  <DropdownMenuTrigger
-                    disabled={busy}
-                    render={
-                      <InputGroupButton
-                        size="sm"
-                        variant="outline"
-                        aria-label={msg("reasoningEffort")}
-                      />
-                    }
-                  >
-                    <span className="text-muted-foreground">
-                      {msg("effort")}
-                    </span>
-                    {Object.hasOwn(levels, effort.current)
-                      ? msg(levels[effort.current])
-                      : effort.current}
-                    <ChevronDown />
-                  </DropdownMenuTrigger>
-                </Hint>
-                <DropdownMenuContent
-                  align="start"
-                  className="w-36 overflow-hidden"
-                >
-                  <VerticalArea className="**:data-[slot=scroll-area-viewport]:max-h-[min(50svh,var(--available-height))]">
-                    <DropdownMenuRadioGroup
-                      value={effort.current}
-                      onValueChange={(value) => change("effort", value)}
-                    >
-                      {effort.options.map((value) => (
-                        <DropdownMenuRadioItem
-                          key={value}
-                          value={value}
-                          closeOnClick
-                        >
-                          {Object.hasOwn(levels, value)
-                            ? msg(levels[value])
-                            : value}
-                        </DropdownMenuRadioItem>
-                      ))}
-                    </DropdownMenuRadioGroup>
-                  </VerticalArea>
-                </DropdownMenuContent>
-              </DropdownMenu>
             )}
             {running ? (
               <Hint label={msg("stop")}>
@@ -470,6 +669,16 @@ export function Composer({
 }
 
 import { Dialog as SystemDialog, DialogContent as SystemContent, DialogHeader as SystemHeader, DialogTitle as SystemTitle, DialogDescription as SystemDescription, DialogFooter as SystemFooter } from "@/components/ui/dialog";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Input as SystemInput } from "@/components/ui/input";
 import { Button as SystemButton } from "@/components/ui/button";
 function PolicyMenu({
@@ -484,10 +693,18 @@ function PolicyMenu({
   useLocale();
   const [admin,updateAdmin]=useState<{active:boolean;native:boolean}>();
   const [auth,showAuth]=useState(false);
-  const authorize=(action:"clear"|"enable",password?:string)=>{
+  const [confirmAdmin,showConfirmAdmin]=useState(false);
+  const [pendingMode,setPendingMode]=useState<"full_auto"|"autonomous">();
+  const authorize=(action:"clear"|"enable",password?:string,confirmed?:boolean)=>{
     wait(true);
     showAuth(false);
-    void api.adminSession(action,password).then(updateAdmin).catch(report).finally(()=>wait(false));
+    showConfirmAdmin(false);
+    void api.adminSession(action,password,confirmed).then(updateAdmin).catch(report).finally(()=>wait(false));
+  };
+  const applyPolicy=(next:"approval"|"full_auto"|"autonomous",confirmed?:boolean)=>{
+    wait(true);
+    setPendingMode(undefined);
+    void api.policy(next,confirmed).then(set).catch(report).finally(()=>wait(false));
   };
   const [mode, set] = useState<Awaited<ReturnType<API["policy"]>>>(),
     [saving, wait] = useState(false);
@@ -512,6 +729,40 @@ function PolicyMenu({
     : msg("dotPolicy.title");
   return (
     <>
+    <AlertDialog open={!!pendingMode} onOpenChange={(open)=>{if(!open)setPendingMode(undefined)}}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>
+            {pendingMode ? msg(`dotPolicy.${pendingMode}`) : msg("dotPolicy.title")}
+          </AlertDialogTitle>
+          <AlertDialogDescription>
+            {pendingMode
+              ? msg(`dotPolicy.detail.${pendingMode}`) + " " + msg("dotPolicy.scope")
+              : msg("dotPolicy.scope")}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>{msg("cancel")}</AlertDialogCancel>
+          <AlertDialogAction onClick={()=>{if(pendingMode)applyPolicy(pendingMode,true)}}>
+            {msg("applyMode")}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+    <AlertDialog open={confirmAdmin} onOpenChange={showConfirmAdmin}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{msg("adminConfirm")}</AlertDialogTitle>
+          <AlertDialogDescription>{msg("adminScope")}</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>{msg("cancel")}</AlertDialogCancel>
+          <AlertDialogAction onClick={()=>authorize("enable",undefined,true)}>
+            {msg("adminAccess")}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
     <SystemDialog open={auth} onOpenChange={showAuth}>
       <SystemContent>
         <SystemHeader><SystemTitle>{msg("adminConfirm")}</SystemTitle><SystemDescription>{msg("adminScope")}</SystemDescription></SystemHeader>
@@ -543,12 +794,11 @@ function PolicyMenu({
             value={mode ?? ""}
             onValueChange={(value) => {
               if (value === mode) return;
-              wait(true);
-              void api
-                .policy(value as "approval" | "full_auto" | "autonomous")
-                .then(set)
-                .catch(report)
-                .finally(() => wait(false));
+              if (value === "full_auto" || value === "autonomous") {
+                setPendingMode(value);
+                return;
+              }
+              applyPolicy("approval");
             }}
           >
             {(["approval", "full_auto", "autonomous"] as const).map((key) => (
@@ -565,7 +815,7 @@ function PolicyMenu({
         </DropdownMenuGroup>
         {admin && (admin.active || mode==="full_auto" || mode==="autonomous") && <>
           <DropdownMenuSeparator />
-          <DropdownMenuItem onClick={()=>admin.active?authorize("clear"):admin.native?authorize("enable"):showAuth(true)}>
+          <DropdownMenuItem onClick={()=>admin.active?authorize("clear"):admin.native?showConfirmAdmin(true):showAuth(true)}>
             <ShieldCheck/>{msg(admin.active?"revokeAdmin":"adminAccess")}
           </DropdownMenuItem>
         </>}

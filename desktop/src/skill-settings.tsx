@@ -1,3 +1,4 @@
+import {MoreRows} from "./more-rows";
 import { useEffect, useState } from "react";
 
 import {
@@ -416,9 +417,7 @@ export function SkillSettings({ api }: { api: SkillAPI & ExtraAPI }) {
         ))}
       </ItemGroup>
       {filtered.length > limit && (
-        <Button variant="ghost" onClick={() => more(limit + 30)}>
-          {msg("morePrefs")}
-        </Button>
+        <MoreRows cursor={limit} load={()=>more(limit+30)} />
       )}
       <AlertDialog
         open={!!remove}

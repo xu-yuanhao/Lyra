@@ -1,3 +1,5 @@
+import {MoreRows} from "./more-rows";
+import {dragReference} from "./reference-drag";
 import {
   Dialog,
   DialogContent,
@@ -35,6 +37,7 @@ import {
   Activity,
   Component,
   type ReactNode,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useState,
@@ -54,7 +57,6 @@ import {
   ArrowLeft,
   ArrowRight,
   RotateCw,
-  House,
   Search,
   ArrowRightIcon,
 } from "lucide-react";
@@ -145,6 +147,8 @@ type Bridge = {observeFiles:(id:string,read:import("./file-context").Reader)=>()
   import("./terminal-panel").TerminalBridge & {
     command(action:"site-values",id:string,value:{url:string}):Promise<{id:string;label:string}[]>;
     command(action:"site-fill",id:string,value:{url:string;id:string}):Promise<void>;
+    command(action:"clear-site",id:string,value:{url:string;confirmed:boolean}):Promise<void>;
+    command(action: "builder-frame", id: string): Promise<string | undefined>;
     command(action: "capture-page", id: string): Promise<string | undefined>;
     command(
       action: string,
@@ -294,16 +298,14 @@ function BrowserSidebar({ tabs, tab }: { tabs: Tab[]; tab: Tab }) {
                 )}
                 {items.length === limit && (
                   <SidebarMenuItem>
-                    <SidebarMenuButton onClick={() => more((n) => n + 50)}>
-                      {msg("libraryMore")}
-                    </SidebarMenuButton>
+                    <MoreRows cursor={limit} load={()=>more(n=>n+50)} />
                   </SidebarMenuItem>
                 )}
               </SidebarMenu>
             ) : (
               <SidebarMenu aria-label={msg("browserTabs")}>
                 {tabs.map((t) => (
-                  <SidebarMenuItem key={t.id}>
+                  <SidebarMenuItem key={t.id} {...(t.url&&!t.authorization?dragReference("quote-page",t.id,t.url):{})} onContextMenu={e=>{e.preventDefault();void api.command("browser-menu",t.id)}}>
                     <Hint
                       align="start"
                       label={profileLabel(t) + " · " + t.title}
@@ -320,17 +322,37 @@ function BrowserSidebar({ tabs, tab }: { tabs: Tab[]; tab: Tab }) {
                           void api.command("select", t.id);
                         }}
                       >
-                        {t.loading ? (
-                          <Spinner />
-                        ) : !t.url ? (
-                          <HomeIcon />
-                        ) : t.icon ? (
-                          <img className="size-4" alt="" src={t.icon} />
-                        ) : (
-                          <Globe />
-                        )}
+                        <span className="flex size-4 shrink-0 items-center justify-center group-hover/menu-item:opacity-0 group-focus-within/menu-item:opacity-0">
+                          {t.loading ? (
+                            <Spinner />
+                          ) : !t.url ? (
+                            <HomeIcon />
+                          ) : t.icon ? (
+                            <img className="size-4" alt="" src={t.icon} />
+                          ) : (
+                            <Globe />
+                          )}
+                        </span>
                         <span>{t.title}</span>
                       </SidebarMenuButton>
+                    </Hint>
+                    <Hint
+                      align="start"
+                      label={t.loading ? msg("stopLoading") : msg("refresh")}
+                    >
+                      <Button
+                        size="icon-xs"
+                        variant="ghost"
+                        className="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 opacity-0 group-hover/menu-item:pointer-events-auto group-hover/menu-item:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100"
+                        aria-label={
+                          t.loading ? msg("stopLoading") : msg("refresh")
+                        }
+                        onClick={() =>
+                          void api.command(t.loading ? "stop" : "reload", t.id)
+                        }
+                      >
+                        {t.loading ? <X /> : <RotateCw />}
+                      </Button>
                     </Hint>
                     <Hint align="end" label={msg("close")}>
                       <SidebarMenuAction
@@ -352,12 +374,14 @@ function BrowserSidebar({ tabs, tab }: { tabs: Tab[]; tab: Tab }) {
   );
 }
 import { KeyRound, Hand, Trash2, Ellipsis, Star, ChevronUp, ZoomIn, ZoomOut } from "lucide-react";
+import { BuildCanvas, isPreview } from "./build-canvas";
 function Browser({
+  tabs,canvas,showCanvas,
   tab,
   engine,
   changeEngine,
   overlay,
-}: { tab: Tab; overlay: boolean } & SearchSettings) {
+}: { tabs: Tab[]; canvas:boolean; showCanvas:(open:boolean)=>void; tab: Tab; overlay: boolean } & SearchSettings) {
   useLocale();
   const { isMobile, openMobile } = useSidebar();
   const [term, setTerm] = useState(""),
@@ -380,7 +404,9 @@ function Browser({
   const [downloads, showDownloads] = useState(false);
   const [choosing, setChoosing] = useState(false);
   const names = engineNames();
+  const building = canvas && isPreview(tab);
   const obscured =
+    building ||
     !!shot ||
     downloads ||
     choosing ||
@@ -390,6 +416,10 @@ function Browser({
   const [backdrop, paint] = useState("");
   useLayoutEffect(() => {
     if (!tab.url || !obscured) return;
+    if(building){
+      void api.command("overlay",tab.id,1);
+      return ()=>{void api.command("overlay",tab.id,0)};
+    }
     let live = true;
     void api
       .command("backdrop", tab.id)
@@ -406,9 +436,10 @@ function Browser({
       paint("");
       void api.command("overlay", tab.id, 0);
     };
-  }, [tab.id, obscured, tab.url]);
+  }, [tab.id, building, obscured, tab.url]);
   const [draft, set] = useState(tab.url),
-    [error, fail] = useState("");
+    [error, fail] = useState(""),
+    [clearUrl, setClearUrl] = useState<string>();
   const surface = useRef<HTMLDivElement>(null);
   const home = !tab.url;
   const run = (action: string, value?: string | number) => {
@@ -667,28 +698,11 @@ function Browser({
             <ArrowRight />
           </Button>
         </Hint>
-        <Hint label={tab.loading ? msg("stopLoading") : msg("refresh")}>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={tab.loading ? msg("stopLoading") : msg("refresh")}
-            onClick={() => run(tab.loading ? "stop" : "reload")}
-          >
-            {tab.loading ? <X /> : <RotateCw />}
-          </Button>
-        </Hint>
-        <Hint label={msg("searchHome")}>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={msg("searchHome")}
-            onClick={() => run("home")}
-          >
-            <House />
-          </Button>
-        </Hint>
         {address}
         {tab.manual && <Button size="sm" onClick={()=>run("manual-end",tab.url)}>{msg("resumeBrowser")}</Button>}
+        {isPreview(tab) && <Hint label={msg("buildCanvas")}>
+          <Button size="icon-sm" variant={building?"secondary":"ghost"} aria-label={msg("buildCanvas")} aria-pressed={building} onClick={()=>showCanvas(!building)}><Layers /></Button>
+        </Hint>}
         <Hint label={msg(tab.marked ? "unmarkPage" : "markPage")}>
           <Button
             variant="ghost"
@@ -712,6 +726,49 @@ function Browser({
           >
             <Ellipsis />
           </DropdownMenuTrigger>
+          <AlertDialog
+            open={!!clearUrl}
+            onOpenChange={(open) => {
+              if (!open) setClearUrl(undefined);
+            }}
+          >
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>{msg("clearSite")}</AlertDialogTitle>
+                <AlertDialogDescription>
+                  {clearUrl
+                    ? (() => {
+                        try {
+                          return new URL(clearUrl).origin + " · " + msg("clearSiteDetail");
+                        } catch {
+                          return msg("clearSiteDetail");
+                        }
+                      })()
+                    : msg("clearSiteDetail")}
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>{msg("cancel")}</AlertDialogCancel>
+                <AlertDialogAction
+                  variant="destructive"
+                  onClick={() => {
+                    const target = clearUrl;
+                    setClearUrl(undefined);
+                    if (!target) return;
+                    fail("");
+                    void api
+                      .command("clear-site", tab.id, {
+                        url: target,
+                        confirmed: true,
+                      })
+                      .catch((e) => fail(errorText(e)));
+                  }}
+                >
+                  {msg("clearSite")}
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
           <DropdownMenuContent align="end">
             {!tab.authorization && <>
             <DropdownMenuItem onClick={()=>run(tab.manual?"manual-end":"manual-start",tab.url)}>
@@ -720,7 +777,7 @@ function Browser({
             {tab.manual && choices.map(row=><DropdownMenuItem key={row.id} onClick={()=>void api.command("site-fill",tab.id,{url:tab.url,id:row.id}).catch(e=>fail(errorText(e)))}>
               <KeyRound/>{msg("fillOnce")} · {row.label}
             </DropdownMenuItem>)}
-            <DropdownMenuItem onClick={()=>run("clear-site",tab.url)}><Trash2/>{msg("clearSite")}</DropdownMenuItem>
+            <DropdownMenuItem onClick={()=>setClearUrl(tab.url)}><Trash2/>{msg("clearSite")}</DropdownMenuItem>
             <DropdownMenuSeparator />
             </>}
             <DropdownMenuItem
@@ -844,10 +901,12 @@ function Browser({
       <Notice text={error || tab.error} />
       {!tab.error && (
         <div data-no-drag="" ref={surface} className="min-h-0 flex-1">
+          {building && <BuildCanvas tabs={tabs} active={tab.id} read={(id)=>api.command("builder-frame",id)}
+            close={()=>showCanvas(false)} select={(id)=>{showCanvas(false);void api.command("select",id)}}/>}
           {backdrop && (
             <img
               alt=""
-              className="size-full"
+              className={building?"hidden":"size-full"}
               src={backdrop}
               onLoad={() => void api.command("overlay", tab.id, 1)}
             />
@@ -886,9 +945,56 @@ class TabBoundary extends Component<
   }
 }
 function Workspace() {
+  const [canvas, showCanvas] = useState(false);
   useLocale();
   const [state, set] = useState<State>();
   const [creating, setCreating] = useState(false);
+  const refreshers = useRef(new Map<string, () => void>());
+  const [refreshState, setRefreshState] = useState<
+    Record<string, { loading: boolean; disabled: boolean; label: string }>
+  >({});
+  const onRefreshChange = useCallback(
+    (
+      tabId: string,
+      info: {
+        loading: boolean;
+        disabled: boolean;
+        label: string;
+        run: () => void;
+      } | null,
+    ) => {
+      if (!info) {
+        refreshers.current.delete(tabId);
+        setRefreshState((prev) => {
+          if (!(tabId in prev)) return prev;
+          const next = { ...prev };
+          delete next[tabId];
+          return next;
+        });
+        return;
+      }
+      refreshers.current.set(tabId, info.run);
+      setRefreshState((prev) => {
+        const cur = prev[tabId];
+        if (
+          cur &&
+          cur.loading === info.loading &&
+          cur.disabled === info.disabled &&
+          cur.label === info.label
+        )
+          return prev;
+        return {
+          ...prev,
+          [tabId]: {
+            loading: info.loading,
+            disabled: info.disabled,
+            label: info.label,
+          },
+        };
+      });
+    },
+    [],
+  );
   const changeEngine = async (value: string) => {
     await api.command("engine", undefined, value);
   };
@@ -1034,7 +1140,7 @@ function Workspace() {
                 fallback={<Spinner aria-label={msg("loadingProjectFiles")} />}
               >
                 <Activity mode={active.id === t.id ? "visible" : "hidden"}>
-                  <FileContext api={api} id={t.id}><ProjectFiles api={api} id={t.id} requestFile={t.requestFile} restored={t.restored} /></FileContext>
+                  <FileContext api={api} id={t.id}><ProjectFiles api={api} id={t.id} requestFile={t.requestFile} restored={t.restored} onRefreshChange={onRefreshChange} /></FileContext>
                 </Activity>
               </Suspense>
             </TabBoundary>
@@ -1052,7 +1158,7 @@ function Workspace() {
               <Suspense
                 fallback={<Spinner aria-label={msg("loadingFileManager")} />}
               >
-                <FileContext api={api} id={t.id}><Manager api={api} id={t.id} active={active.id === t.id} /></FileContext>
+                <FileContext api={api} id={t.id}><Manager api={api} id={t.id} active={active.id === t.id} onRefreshChange={onRefreshChange} /></FileContext>
               </Suspense>
             </TabBoundary>
           </div>
@@ -1068,6 +1174,8 @@ function Workspace() {
                 {active.kind === "browser" && (
                   <Browser
                     key={active.id}
+                    tabs={state.tabs}
+                    canvas={canvas} showCanvas={showCanvas}
                     tab={active}
                     engine={state.engine}
                     changeEngine={changeEngine}
@@ -1084,26 +1192,37 @@ function Workspace() {
           label={msg("workspaceTabs")}
           active={state.active}
           onClose={(id) => void api.command("close", id)}
-          modules={modules.map((tab) => ({
-            id: tab.id,
-            title: tab.title,
-            closeLabel:
-              tab.kind === "browser"
-                ? msg("closeCurrentPage")
-                : msg("closeLabel") + tab.title,
-            icon:
-              tab.kind === "settings" ? (
-                <Settings />
-              ) : tab.kind === "manager" ? (
-                <Folder />
-              ) : tab.kind === "files" ? (
-                <FolderTree />
-              ) : tab.kind === "terminal" ? (
-                <Terminal />
-              ) : (
-                <Globe />
-              ),
-          }))}
+          modules={modules.map((tab) => {
+            const refresh = refreshState[tab.id];
+            return {
+              id: tab.id,
+              title: tab.title,
+              closeLabel:
+                tab.kind === "browser"
+                  ? msg("closeCurrentPage")
+                  : msg("closeLabel") + tab.title,
+              refresh: refresh
+                ? {
+                    label: refresh.label,
+                    loading: refresh.loading,
+                    disabled: refresh.disabled,
+                    onRefresh: () => refreshers.current.get(tab.id)?.(),
+                  }
+                : undefined,
+              icon:
+                tab.kind === "settings" ? (
+                  <Settings />
+                ) : tab.kind === "manager" ? (
+                  <Folder />
+                ) : tab.kind === "files" ? (
+                  <FolderTree />
+                ) : tab.kind === "terminal" ? (
+                  <Terminal />
+                ) : (
+                  <Globe />
+                ),
+            };
+          })}
         />
         <DropdownMenu modal={false} onOpenChange={setCreating}>
           <Hint label={msg("newWorkspace")}>
@@ -1156,4 +1275,7 @@ function Workspace() {
     </Tabs>
   );
 }
-mount(<Workspace />);
+mount(
+  <Workspace />,
+  Boolean((window as unknown as { nativeGlass?: boolean }).nativeGlass),
+);

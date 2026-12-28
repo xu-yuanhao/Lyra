@@ -101,6 +101,7 @@ async function notifications(home, call, emit) {
             sessionId,
             turnId,
             gate: gate?.id,
+            outcome:gate?undefined:e.status,
             title,
             label: label || msg("chat"),
             time: Date.now(),

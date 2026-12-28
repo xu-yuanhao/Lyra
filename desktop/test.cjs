@@ -357,6 +357,16 @@ test("搜索文本与网页地址分流，拒绝特权协议", () => {
   ])
     assert.throws(() => destination(input));
 });
+test("文件内容搜索与后台执行结果沿用原工具 ID", () => {
+  const { step } = require("./activity.cjs");
+  assert.equal(step({ name: "file", label: "Used Lyra tool", input: { action: "grep" } }).title, "Searched code text");
+  const shell = { id: "a", name: "shell", status: "completed" };
+  assert.equal(step({ ...shell, output: { raw: { stillRunning: true } } }).status, "parked");
+  const final = step({ ...shell, status: "failed", output: { raw: { stillRunning: false, exitCode: 1 } } });
+  assert.equal(final.id, shell.id);
+  assert.equal(final.status, "failed");
+});
+
 test("真实步骤投影、同消息推理增量、历史按需加载和会话隔离", async () => {
   const { merge, split } = await import("./src/message-buffer.ts");
   let state = split([]),
@@ -712,11 +722,11 @@ test("连续工具跨消息合并，正文、用户和历史分页边界保留",
   const { groups, previous } = groupHistory(list, "assistant");
   assert.deepEqual(
     groups.map((g) => g.message.id),
-    ["3", "4", "5"],
+    ["4", "5"],
   );
   assert.deepEqual(
     groups[0].previous.map((m) => m.id),
-    ["1", "2"],
+    ["1", "2", "3"],
   );
   assert.deepEqual(
     previous.map((m) => m.id),
@@ -1128,3 +1138,25 @@ test("工具按首次出现位置保留，晚到的完成事件不移动子任�
   assert.equal(a.steps[0].agentId,"child")
   assert.equal(s.last.id,"b")
 })
+
+test("工作过程按顺序合并相邻同类工具，保留答复与澄清记录", async()=>{
+  const {workParts,groupHistory}=await import("./src/message-buffer.ts");
+  const {step}=require("./activity.cjs");
+  const question=step({id:"q",name:"clarification",input:{question:"Where?"},output:{answer:"Local"}});
+  assert.equal(question.preview,"Where?");
+  assert.equal(question.answer,"Local");
+  const action=id=>step({id,name:"shell",input:{action:"run",command:"echo "+id}});
+  const prev=[{id:"a",text:"start",steps:[action("a")]},{id:"b",text:"",steps:[action("b")]},{id:"c",text:"next",steps:[action("c"),question]}];
+  const final={id:"end",text:"done"};
+  const parts=workParts(prev,final,false);
+  assert.deepEqual(parts.map(p=>p.type==="steps"?p.steps.map(t=>t.id):p.message.text),["start",["a","b"],"next",["c"],["q"]]);
+  assert.equal(groupHistory([...prev,final]).groups[0].message.text,"done");
+});
+
+test("review and clarification stay in activity history", () => {
+  const { step } = require("./activity.cjs");
+  const review = step({name:"plan_finalize", reviewDecision:"approved", output:{content:"done",raw:{rendererHint:"plan",markdown:"# Design"}}});
+  assert.equal(review.preview, require("./locale.cjs").msg("planApproved"));
+  assert.equal(review.detail, "# Design");
+  assert.equal(step({name:"clarification",output:{answer:"yes"}}).answer,"yes");
+});
