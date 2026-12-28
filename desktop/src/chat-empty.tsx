@@ -130,7 +130,11 @@ export function BrandMark() {
     </EmptyMedia>
   );
 }
-export function ChatEmpty() {
+import { installGlass } from "./glass";
+export function ChatEmpty({sending}: {sending:boolean}) {
+  useEffect(() => {
+    if (!sending) return installGlass();
+  }, [sending]);
   useLocale();
   return (
     <Empty className="flex-none p-0">

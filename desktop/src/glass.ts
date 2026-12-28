@@ -1,4 +1,4 @@
-// One decorative surface per document. Changing pages never restarts it.
+// The new-chat component owns the background and all its resources.
 export function installGlass() {
   const root = document.documentElement;
   const host = document.createElement("div");
@@ -36,10 +36,11 @@ export function installGlass() {
   const observer = new MutationObserver(() => void update());
   observer.observe(root, { attributes: true, attributeFilter: ["data-backdrop"] });
   void update();
-  globalThis.addEventListener("pagehide", () => {
+  return () => {
     generation++;
     observer.disconnect();
     resize.disconnect();
     scene?.destroy();
-  }, { once: true });
+    host.remove();
+  };
 }

@@ -6,7 +6,6 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import "./theme.css";
 import "./native-glass.css";
-import { installGlass } from "./glass";
 import "./lagoon.css";
 import "./interaction.css";
 export function mount(element: React.ReactNode, nativeGlass = false) {
@@ -14,7 +13,6 @@ export function mount(element: React.ReactNode, nativeGlass = false) {
   const theme = matchMedia("(prefers-color-scheme: dark)");
   const update = () =>
     document.documentElement.classList.toggle("dark", theme.matches);
-  installGlass();
   theme.onchange = update;
   update();
   createRoot(document.getElementById("root")!).render(

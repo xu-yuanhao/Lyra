@@ -52,8 +52,8 @@ module.exports = async ({ chat, getSettings, app, home, call }) => {
 
         for(const color of [palette.hover,palette.selected])assert.equal(new Set(color.match(/\d+/g)).size,1);
         for(const win of [chat,w]){
-          if(mode.startsWith("neutral"))await until(()=>read(win,"!document.querySelector('[data-fluted-glass],[data-lagoon]')"));
-          if(mode.startsWith("lagoon"))await until(()=>read(win,"document.querySelector('[data-lagoon]')?.firstElementChild?.shadowRoot?.querySelector('.ao-canvas')?.getBoundingClientRect().width>=innerWidth-1"));
+          if(win===w||mode.startsWith("neutral"))await until(()=>read(win,"!document.querySelector('[data-fluted-glass],[data-lagoon]')"));
+          if(win===chat&&mode.startsWith("lagoon"))await until(()=>read(win,"document.querySelector('[data-lagoon]')?.firstElementChild?.shadowRoot?.querySelector('.ao-canvas')?.getBoundingClientRect().width>=innerWidth-1"));
         }
         const shortcut = "document.querySelector('[data-slot=sidebar-header] [data-slot=sidebar-menu-item]:last-child [data-slot=sidebar-menu-button]')";
         chat.setSize(1200,800);await until(()=>read(chat,"!!"+shortcut));await delay(350);const point=await read(chat,"(b=>({x:Math.round(b.left+18),y:Math.round(b.top+12)}))("+shortcut+".getBoundingClientRect())");
