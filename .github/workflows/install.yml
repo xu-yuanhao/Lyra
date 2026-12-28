@@ -124,3 +124,23 @@ jobs:
             desktop/packaging/out/*.rpm
             desktop/packaging/out/*.deb
             desktop/packaging/out/*.AppImage
+  stage-release:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: packages-*
+          merge-multiple: true
+          path: packages
+      - name: Stage verified files for review
+        working-directory: packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(find . -type f | wc -l)" -eq 6
+          sha256sum Lyra-* > SHA256SUMS.txt
+          gh release create v0.1.0 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title 'Lyra 0.1.0' --notes 'Desktop installers' Lyra-* SHA256SUMS.txt

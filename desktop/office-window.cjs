@@ -48,13 +48,9 @@ require.cache[require.resolve("./window-test.cjs")] = {
           ),
         "paste",
       );
-      assert.equal(
-        await input(
-          "document.querySelector('textarea').dispatchEvent(new ClipboardEvent('paste',{clipboardData:new DataTransfer(),bubbles:true,cancelable:true}))",
-        ),
-        true,
-      );
-      console.log("PNG pasted; text paste not intercepted");
+      await input("(()=>{const dt=new DataTransfer();dt.setData('text/plain','sample text');document.querySelector('form [contenteditable=true]').dispatchEvent(new ClipboardEvent('paste',{clipboardData:dt,bubbles:true,cancelable:true}))})()");
+      await until(()=>input("document.querySelector('form [contenteditable=true]').textContent.includes('sample text')"),"text paste");
+      console.log("PNG and text pasted");
       await input("window.chat.settings()");
       await until(
         () => getSettings() && !getSettings().webContents.isLoading(),
@@ -66,10 +62,11 @@ require.cache[require.resolve("./window-test.cjs")] = {
       workspace.open("files", root);
       for (const name of Object.keys(files)) {
         await click(name);
+        await until(()=>read("document.querySelector('[role=tab][aria-selected=true]')?.textContent.includes("+JSON.stringify(name)+")"),name+" selected");
         await until(
           () =>
             read(
-              "!!document.querySelector('canvas') && !document.querySelector('[data-slot=spinner]')",
+              "!![...document.querySelectorAll('main canvas')].some(e=>e.offsetWidth) && !document.querySelector('[data-slot=spinner]')",
             ),
           name,
         );
@@ -90,7 +87,7 @@ require.cache[require.resolve("./window-test.cjs")] = {
         await until(
           () =>
             read(
-              "!document.querySelector('#office-value') && !!document.querySelector('canvas')",
+              "!document.querySelector('#office-value') && !![...document.querySelectorAll('main canvas')].some(e=>e.offsetWidth)",
             ),
           "save",
         );

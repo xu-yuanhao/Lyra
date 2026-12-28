@@ -59,7 +59,7 @@ module.exports = async ({ chat, getSettings, app, home, call }) => {
         chat.setSize(1200,800);await until(()=>read(chat,"!!"+shortcut));await delay(350);const point=await read(chat,"(b=>({x:Math.round(b.left+18),y:Math.round(b.top+12)}))("+shortcut+".getBoundingClientRect())");
         chat.webContents.sendInputEvent({type:"mouseMove",...point});
         await until(()=>read(chat,"getComputedStyle("+shortcut+").backgroundColor==="+JSON.stringify(palette.hover)));
-        await delay(1100);
+        if(mode.startsWith("lagoon"))assert.equal(await read(chat,"getComputedStyle(document.querySelector('[data-slot=sidebar-inset]')).backgroundColor"),"rgba(0, 0, 0, 0)");await delay(1100);
         for(const [name,win] of [["chat",chat],["settings",w]]){
           require("fs").writeFileSync(require("path").join(require("os").tmpdir(),name+"-"+mode+".png"),(await win.webContents.capturePage()).resize({width:560}).toPNG());
         }

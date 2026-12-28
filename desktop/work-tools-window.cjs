@@ -198,10 +198,12 @@ require.cache[entry] = {
       assert.equal(await read('!!document.querySelector(' + JSON.stringify('[aria-label="Git 更改"]') + ')'),false);
       for(const name of ["sheet.xlsx","slides.pptx","notes.docx"]){
         await click(name)
-        await until(()=>read("!!document.querySelector('canvas') && !document.querySelector('[data-slot=spinner]')"),name)
+        await until(()=>read("document.querySelector('[role=tab][aria-selected=true]')?.textContent.includes("+JSON.stringify(name)+")"),name+" selected")
+        await until(()=>read("!![...document.querySelectorAll('main canvas')].some(e=>e.offsetWidth) && !document.querySelector('[data-slot=spinner]')"),name)
         await click("编辑文件")
         await until(()=>read("!!document.querySelector('#office-value')"),name+" edit")
         await click("取消")
+        await until(()=>read("!document.querySelector('#office-value')"),name+" closed")
       }
       await click("notes.sqlite")
       await has("DatabaseFixture")
