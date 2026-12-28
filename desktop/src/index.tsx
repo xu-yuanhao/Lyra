@@ -1019,7 +1019,7 @@ function Chat({ api }: { api: API }) {
               </Suspense>
             </div>
           ) : (
-            <ChatEmpty sending={!!sending} />
+            <ChatEmpty animate={!sending} />
           )}
           <div
             className={
