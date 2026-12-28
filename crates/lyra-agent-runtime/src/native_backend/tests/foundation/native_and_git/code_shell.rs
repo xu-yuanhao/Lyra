@@ -262,6 +262,26 @@ fn shell_run_cleans_up_background_descendant_pipe_leak() {
     assert_eq!(result.raw["success"].as_bool(), Some(false));
 }
 
+#[cfg(windows)]
+#[test]
+#[ignore = "requires Windows CIM service"]
+fn windows_shell_cim_queries() {
+    let temp = tempfile::tempdir().unwrap();
+    let created = LyraAgentBackend.call_agent_method(
+        "agent.session.create", json!({"workingDir":temp.path()})
+    ).unwrap();
+    let session = created["id"].as_str().unwrap();
+    for (id, script, expected) in [
+        ("disk", r#"Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | Select-Object DeviceID,@{n='SizeGB';e={[math]::Round($_.Size/1GB,1)}},@{n='FreeGB';e={[math]::Round($_.FreeSpace/1GB,1)}} | Format-Table -AutoSize"#, "FreeGB"),
+        ("os", r#"$os=Get-CimInstance Win32_OperatingSystem; $cs=Get-CimInstance Win32_ComputerSystem; [pscustomobject]@{OS=$os.Caption;TotalMemGB=[math]::Round($cs.TotalPhysicalMemory/1GB,1);FreeMemGB=[math]::Round($os.FreePhysicalMemory/1MB,1)} | Format-List"#, "Windows"),
+    ] {
+        let result = tool_shell_run(session, "turn-cim", id,
+            &json!({"shell":"powershell","command":script,"permissionGranted":true})).unwrap();
+        assert_eq!(result.raw["exitCode"], 0);
+        assert!(result.raw["stdout"].as_str().unwrap().contains(expected));
+    }
+}
+
 #[test]
 fn failed_exec_command_records_a_failed_activity() {
     let backend = LyraAgentBackend;
@@ -299,6 +319,15 @@ fn failed_exec_command_records_a_failed_activity() {
         .find(|tool| tool["id"] == "tool-failed-exec-command")
         .expect("failed tool activity");
     assert_eq!(tool["status"], "failed");
+    drop(state);
+    let path=crate::native_backend::state::runtime_root().join("logs/command-failures.jsonl");
+    let started=Instant::now();
+    loop {
+        let data=std::fs::read_to_string(&path).unwrap_or_default();
+        if data.lines().any(|line|line.contains(&session_id) && line.contains("tool-failed-exec-command") && line.contains("command_failed")) {break;}
+        assert!(started.elapsed()<Duration::from_secs(5),"missing async diagnostic");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]
@@ -367,7 +396,7 @@ fn native_shell_code_lsp_and_budget_guards_are_structured() {
         &json!({ "command": "sleep 1", "timeoutMs": 1 }),
     )
     .expect("timeout returns structured output");
-    assert_eq!(timed_out.raw["timedOut"], true);
+    assert_eq!(timed_out.raw["timedOut"], false);
     assert_eq!(timed_out.raw["stillRunning"], true);
     assert_eq!(timed_out.raw["predictionMissed"], true);
     assert!(timed_out.raw["pid"].as_u64().is_some_and(|pid| pid > 0));
@@ -714,25 +743,6 @@ fn design_reference_lists_brands_in_content_and_reads_case_insensitively() {
     )
     .expect("read design");
     assert_eq!(read.raw["brand"].as_str(), Some(brand));
-    assert_eq!(
-        read.raw["activeDesignContext"]["brand"].as_str(),
-        Some(brand)
-    );
-    assert!(
-        read.raw["activeDesignContext"]["documentHash"]
-            .as_str()
-            .is_some_and(|hash| hash.starts_with("sha256:"))
-    );
-    assert!(
-        read.raw["activeDesignContext"]["cssVariables"]
-            .as_str()
-            .is_some_and(|variables| variables.contains(":root"))
-    );
-    assert!(
-        read.raw["activeDesignContext"]["componentRules"]
-            .as_str()
-            .is_some_and(|rules| rules.contains("Components"))
-    );
     assert!(!read.content.trim().is_empty());
     assert!(read.raw["bytes"].as_u64().is_some_and(|bytes| bytes > 0));
 }
@@ -782,7 +792,7 @@ fn active_design_context_is_advisory_for_plans_and_css() {
 }
 
 #[test]
-fn latest_design_reference_replaces_the_previous_reference() {
+fn design_reads_do_not_activate_a_brand() {
     let workspace = tempfile::tempdir().expect("workspace");
     let created = LyraAgentBackend
         .call_agent_method(
@@ -803,12 +813,23 @@ fn latest_design_reference_replaces_the_previous_reference() {
         }),
     )
     .expect("latest reference replaces the previous one");
-    assert_eq!(latest.raw["activeDesignContext"]["brand"], "framer");
-    assert!(latest.raw["activeDesignContext"]["mixingExemptions"].is_null());
+    assert_eq!(latest.raw["brand"], "framer");
+    assert!(latest.raw.get("activeDesignContext").is_none());
+
 }
 
 #[test]
-fn exec_command_requires_a_predicted_timeout() {
+fn terminal_failures_keep_the_real_host_reason() {
+    let output = crate::native_backend::activity::format_terminal_output(
+        "write",
+        &json!({"ok":false,"status":"blocked","message":"Invalid session identifier"}),
+    );
+    assert!(output.contains("Invalid session identifier"));
+    assert!(!output.contains("unknown-session"));
+}
+
+#[test]
+fn exec_command_defaults_to_foreground_cap() {
     let backend = LyraAgentBackend;
     let temp = tempfile::tempdir().expect("tempdir");
     let created = backend
@@ -821,14 +842,15 @@ fn exec_command_requires_a_predicted_timeout() {
         )
         .expect("create session");
     let session_id = created["id"].as_str().expect("session id").to_string();
-    let error = tool_shell_run(
+    let result = tool_shell_run(
         &session_id,
         "turn-prediction",
         "tool-prediction",
         &json!({ "command": "true" }),
     )
-    .expect_err("missing timeout is a failed prediction");
-    assert_eq!(error.code, "prediction_required");
+    .expect("default wait");
+    assert_eq!(result.raw["predictedTimeoutMs"], 120_000);
+    assert_eq!(result.raw["commandStatus"], "succeeded");
 }
 
 #[test]
@@ -851,6 +873,8 @@ fn prediction_miss_returns_observation_and_notifies_on_later_exit() {
         let session = state.sessions.get_mut(&session_id).expect("session");
         session.snapshot["turnStatus"] = json!("running");
         session.snapshot["activeTurnId"] = json!(turn_id);
+        session.snapshot["tools"] = json!([{"id":"tool-prediction-miss","name":"shell",
+            "status":"completed","input":{"turnId":turn_id},"output":{"raw":{"stillRunning":true}}}]);
     }
     let result = tool_shell_run(
         &session_id,
@@ -859,30 +883,50 @@ fn prediction_miss_returns_observation_and_notifies_on_later_exit() {
         &json!({ "command": "sleep 1", "timeoutMs": 80 }),
     )
     .expect("prediction miss still returns");
-    assert_eq!(result.raw["timedOut"], true);
+    assert_eq!(result.raw["timedOut"], false);
     assert_eq!(result.raw["stillRunning"], true);
+    assert!(result.raw["success"].is_null());
     assert_eq!(result.raw["predictionMissed"], true);
     let pid = result.raw["pid"].as_u64().expect("pid") as u32;
     assert!(pid > 0);
     assert!(
-        unix_pid_exists(pid),
+        shell_pid_exists(pid),
         "process must keep running after the predicted wait"
     );
     let started = Instant::now();
-    while crate::native_backend::poke::queued_command_exit_notice_count(&session_id) == 0 {
+    while shell_receipts(&turn_id).0.is_empty() {
         assert!(
             started.elapsed() < Duration::from_secs(3),
             "expected an exit notice after the process finished"
         );
         std::thread::sleep(Duration::from_millis(40));
     }
+    {
+        let guard = state().lock().unwrap();
+        let raw = &guard.sessions[&session_id].snapshot["tools"][0]["output"]["raw"];
+        assert_eq!(raw["stillRunning"], false);
+        assert_eq!(raw["exitCode"], 0);
+    }
     assert!(
-        !unix_pid_exists(pid),
+        !shell_pid_exists(pid),
         "waiter should reap the process after it exits"
     );
 }
 
-fn unix_pid_exists(pid: u32) -> bool {
+#[cfg(windows)]
+fn shell_pid_exists(pid: u32) -> bool {
+    let output = std::process::Command::new("tasklist.exe")
+        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+        .output()
+        .expect("query process list");
+    assert!(output.status.success());
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .any(|line| line.split("\",\"").nth(1) == Some(pid.to_string().as_str()))
+}
+
+#[cfg(unix)]
+fn shell_pid_exists(pid: u32) -> bool {
     std::process::Command::new("kill")
         .args(["-0", &pid.to_string()])
         .stderr(std::process::Stdio::null())
@@ -912,10 +956,10 @@ fn ending_a_turn_stops_parked_foreground_commands() {
     )
     .unwrap();
     let pid = result.raw["pid"].as_u64().unwrap() as u32;
-    assert!(unix_pid_exists(pid));
+    assert!(shell_pid_exists(pid));
     crate::native_backend::session_runtime::clear_active_turn(session_id, &turn_id);
     let started = Instant::now();
-    while unix_pid_exists(pid) {
+    while shell_pid_exists(pid) {
         assert!(
             started.elapsed() < Duration::from_secs(3),
             "foreground command survived turn end"

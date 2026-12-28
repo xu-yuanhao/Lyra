@@ -42,6 +42,16 @@ pub(crate) fn estimate_messages_tokens(messages: &[Value]) -> usize {
 }
 
 pub(crate) fn estimate_message_tokens(message: &Value) -> usize {
+    if message["openaiResponsesShadow"] == true {
+        return 0;
+    }
+    if matches!(
+        message["type"].as_str(),
+        Some("function_call_output" | "function_call" | "reasoning" | "message")
+    ) && message.get("role").is_none()
+    {
+        return estimate_tokens(&message.to_string());
+    }
     let image_count = vision_image_count(message);
     let text_tokens = estimate_tokens(&conversation_visible_text(message));
     text_tokens.saturating_add(image_count.saturating_mul(VISION_TOKENS_PER_IMAGE))
@@ -63,6 +73,18 @@ pub(crate) fn estimate_tokens(text: &str) -> usize {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn provider_payloads_count_even_when_content_is_empty() {
+        let argument = "long code ".repeat(200);
+        for message in [
+            json!({"role":"assistant","content":"","tool_calls":[{"function":{"arguments":argument}}]}),
+            json!({"type":"function_call","arguments":argument}),
+            json!({"type":"function_call_output","output":argument}),
+        ] {
+            assert!(estimate_message_tokens(&message) > 100);
+        }
+    }
 
     #[test]
     fn cjk_is_not_under_counted() {
@@ -180,6 +202,21 @@ fn conversation_visible_text(message: &Value) -> String {
     {
         chunks.push(tool_call_id.to_string());
     }
+    // Count structured call payloads even when assistant content is empty.
+    if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
+        for call in calls {
+            if let Some(args) = call.pointer("/function/arguments").and_then(Value::as_str) {
+                chunks.push(args.to_owned());
+            }
+        }
+    }
+    if message["type"] == "function_call" || message["type"] == "function_call_output" {
+        for key in ["arguments", "output"] {
+            if let Some(text) = message.get(key).and_then(Value::as_str) {
+                chunks.push(text.to_owned());
+            }
+        }
+    }
     if let Some(content) = message.get("content") {
         chunks.push(visible_content_text(content));
     } else if let Some(text) = message.get("text").and_then(Value::as_str) {
@@ -262,4 +299,13 @@ fn content_part_is_image(part: &Value) -> bool {
         Some("image_url" | "image" | "input_image") => true,
         _ => part.get("image_url").is_some(),
     }
+}
+
+#[test]
+fn responses_replay_has_one_token_cost() {
+    let output = serde_json::json!({"type":"function_call_output","call_id":"x","output":"data".repeat(500)});
+    let shadow = serde_json::json!({"role":"tool","openaiResponsesShadow":true,"content":"data".repeat(500)});
+    let cost = estimate_message_tokens(&output);
+    assert!(cost > 100);
+    assert_eq!(estimate_messages_tokens(&[output, shadow]), cost);
 }

@@ -105,7 +105,7 @@ pub(crate) fn agent_spawn_model_tool(working_dir: Option<&str>) -> Value {
     let types = available_subagent_types(working_dir);
     function_tool(
         AGENT_SPAWN_MODEL_TOOL,
-        "Launch a new agent to handle a slice that would flood this conversation. Use for a large tree, a multi-doc repo, several open pages, independent parallel slices, or a second pair of eyes. Do not use for a known file path, a specific class name, or a search inside two or three files — call read/grep/glob directly. Two places in play does not force two workers, but a large tree or documentation site is not a lead-session survey: spawn for those slices (one worker or several by module/page/doc). The lead's own next job must be different — comparison, synthesis, bugs, a reference project, or a small remaining slice — not a second pass over a worker's tree or page. Each spawn must name a slice no live worker is covering. Each invocation starts fresh unless you pass a live subagent_id to resume; write a self-contained prompt (paths, constraints, expected output). Never write \"based on your findings\". Launch independent workers in one message. Depth is 1: a child cannot spawn another agent. The tool path is /tools/agent/spawn.",
+        "Parallelize independent work when gains outweigh coordination. Agree on shared contracts first; assign disjoint files and verify integration. Read narrow targets directly. Do not duplicate live work. Depth is 1. Tool path: /tools/agent/spawn.",
         json!({
             "type": "object",
             "properties": {
@@ -123,7 +123,7 @@ pub(crate) fn agent_spawn_model_tool(working_dir: Option<&str>) -> Value {
                 },
                 "run_in_background": {
                     "type": "boolean",
-                    "description": "Defaults to true: return the child id immediately and keep working in this conversation. Set false only when the next step is blocked on that one worker's report. You will be notified when a background worker finishes."
+                    "description": "Defaults to true: work in parallel and join before answering. False: wait immediately for this result."
                 },
                 "subagent_id": {
                     "type": "string",
@@ -496,7 +496,7 @@ pub(crate) async fn tool_agent(
                 "workingDir": working_dir,
             }),
             recommended_next_action: Some(format!(
-                "\"{description}\" is already running. Do not redo its files. Do not use ps, pgrep, git status, or its output file to decide whether it stopped. You will be notified when it finishes. Do not fabricate its result. If the remaining work overlaps those files, stop; otherwise do the non-overlapping slice. After it finishes, verify and todo_update any host todo it covered."
+                "{description} runs in parallel. Continue independent work. Results are joined automatically before the final answer."
             )),
         });
     }
@@ -512,7 +512,6 @@ pub(crate) async fn tool_agent(
     }
     let (raw_status, text) = last_child_outcome(&child_id);
     let status = parent_index_status(&raw_status).to_string();
-    emit_subagent_finished(session_id, turn_id, &child_id, &status, &text);
     Ok(NativeToolSuccess {
         content: if text.trim().is_empty() {
             format!("Agent {description} finished with status {status}.")
@@ -724,6 +723,14 @@ fn publish_parent_subagent_tool(child_id: &str, status: &str, text: &str) {
         let Ok(mut state) = state().lock() else {
             return;
         };
+        if status == "running"
+            && !state
+                .sessions
+                .get(child_id)
+                .is_some_and(child_session_is_live)
+        {
+            return;
+        }
         let Some(parent) = state.sessions.get_mut(&parent_id) else {
             return;
         };
@@ -891,20 +898,97 @@ pub(crate) fn append_worker_completion_envelope(
     Some(message)
 }
 
-fn poke_parent_after_background_subagent(
-    parent_id: &str,
-    child_id: &str,
-    status: &str,
-    text: &str,
-) {
-    let Some((_, _, description, background)) = parent_subagent_binding(child_id) else {
-        return;
-    };
-    if !background {
-        return;
+// Each live parent turn owns its joins. A worker may publish progress but
+// cannot launch a second turn to answer the same user message.
+type Report = tokio::sync::oneshot::Receiver<String>;
+#[derive(Default)]
+struct Mailbox {
+    workers: std::collections::HashSet<String>,
+    pending: Vec<Report>,
+}
+type Joins = std::collections::HashMap<String, Mailbox>;
+fn joins() -> &'static std::sync::Mutex<Joins> {
+    static ALL: std::sync::OnceLock<std::sync::Mutex<Joins>> = std::sync::OnceLock::new();
+    ALL.get_or_init(Default::default)
+}
+pub(crate) struct WorkerBatch<'a>(&'a str);
+impl<'a> WorkerBatch<'a> {
+    pub(crate) fn open(turn: &'a str) -> Self {
+        joins().lock().unwrap().entry(turn.to_owned()).or_default();
+        Self(turn)
     }
-    append_worker_completion_envelope(parent_id, child_id, &description, status, text);
-    poke_parent_roster(parent_id);
+    fn register(
+        turn: &str,
+        worker: &str,
+    ) -> Result<Option<tokio::sync::oneshot::Sender<String>>, ()> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let mut owners = joins().lock().unwrap();
+        let Some(mailbox) = owners.get_mut(turn) else {
+            return Ok(None);
+        };
+        if !mailbox.workers.insert(worker.to_owned()) {
+            return Err(());
+        }
+        mailbox.pending.push(rx);
+        Ok(Some(tx))
+    }
+    pub(crate) fn pending(&self) -> bool {
+        joins()
+            .lock()
+            .unwrap()
+            .get(self.0)
+            .map(|m| &m.pending)
+            .is_some_and(|v| !v.is_empty())
+    }
+    pub(crate) fn ready(&self) -> bool {
+        joins()
+            .lock()
+            .unwrap()
+            .get(self.0)
+            .map(|m| &m.pending)
+            .is_some_and(|v| !v.is_empty() && v.iter().all(|rx| !rx.is_empty()))
+    }
+
+    pub(crate) async fn collect(&self) -> Vec<String> {
+        let batch = joins()
+            .lock()
+            .unwrap()
+            .get_mut(self.0)
+            .map(|m| std::mem::take(&mut m.pending))
+            .unwrap_or_default();
+        let mut reports = Vec::with_capacity(batch.len());
+        for rx in batch {
+            reports.push(
+                rx.await
+                    .unwrap_or_else(|_| "Worker interrupted without a report.".into()),
+            );
+        }
+        reports
+    }
+}
+impl Drop for WorkerBatch<'_> {
+    fn drop(&mut self) {
+        joins().lock().unwrap().remove(self.0);
+    }
+}
+
+#[tokio::test]
+async fn parallel_worker_batch_is_owned_and_consumed_once() {
+    let batch = WorkerBatch::open("batch-test");
+    let first = WorkerBatch::register(batch.0, "first").unwrap().unwrap();
+    let last = WorkerBatch::register(batch.0, "last").unwrap().unwrap();
+    last.send("second".into()).unwrap();
+    assert!(batch.pending());
+    assert!(!batch.ready());
+    assert!(WorkerBatch::register("unrelated", "x").unwrap().is_none());
+    first.send("first".into()).unwrap();
+    assert!(batch.ready());
+    assert_eq!(batch.collect().await, ["first", "second"]);
+    assert!(batch.collect().await.is_empty());
+    assert!(WorkerBatch::register(batch.0, "first").is_err());
+    let late = WorkerBatch::register(batch.0, "late").unwrap().unwrap();
+    drop(batch);
+    assert!(late.send("cancelled".into()).is_err());
 }
 
 pub(crate) fn remember_child(
@@ -938,12 +1022,149 @@ fn track_background_child(parent_id: &str, parent_turn_id: &str, child_id: &str)
     let parent_id = parent_id.to_string();
     let parent_turn_id = parent_turn_id.to_string();
     let child_id = child_id.to_string();
+    let Ok(delivery) = WorkerBatch::register(&parent_turn_id, &child_id) else {
+        return;
+    };
     super::turn_engine::runtime().spawn(async move {
-        wait_until_session_idle(&child_id, None).await;
-        let (raw_status, text) = last_child_outcome(&child_id);
-        let status = parent_index_status(&raw_status).to_string();
-        emit_subagent_finished(&parent_id, &parent_turn_id, &child_id, &status, &text);
+        let (report, completed) = await_worker_report(&parent_id, &parent_turn_id, &child_id).await;
+        if let Some(tx) = delivery {
+            let _ = tx.send(report);
+        } else if completed {
+            poke_parent_roster(&parent_id);
+        }
     });
+}
+
+async fn await_worker_report(parent: &str, turn: &str, child: &str) -> (String, bool) {
+    let description = parent_subagent_binding(child)
+        .map(|b| b.2)
+        .unwrap_or_default();
+    wait_until_session_idle(child, None).await;
+    let (raw_status, text) = last_child_outcome(child);
+    let status = parent_index_status(&raw_status);
+    emit_subagent_finished(parent, turn, child, status, &text);
+    if status != "cancelled" {
+        append_worker_completion_envelope(parent, child, &description, status, &text);
+    }
+    (
+        format_worker_completion_envelope(child, &description, status, &text),
+        status != "cancelled",
+    )
+}
+
+// Foreground completion belongs to the child turn, even if its caller has gone away.
+pub(crate) fn finish_foreground_child(id: &str, turn: &str) {
+    let (parent, parent_turn) = {
+        let Ok(runtime) = state().lock() else { return };
+        let Some(child) = runtime.sessions.get(id) else {
+            return;
+        };
+        if child.snapshot.pointer("/subagent/background") != Some(&Value::Bool(false))
+            || child_session_is_live(child)
+            || child
+                .runtime_turns
+                .last()
+                .is_none_or(|t| t["runtimeTurnId"] != turn)
+        {
+            return;
+        }
+        let Some(parent) = parent_session_id_of(&child.snapshot) else {
+            return;
+        };
+        let Some(owner) = child
+            .snapshot
+            .pointer("/subagent/parentTurnId")
+            .and_then(Value::as_str)
+        else {
+            return;
+        };
+        (parent, owner.to_owned())
+    };
+    let (status, text) = last_child_outcome(id);
+    emit_subagent_finished(
+        &parent,
+        &parent_turn,
+        id,
+        parent_index_status(&status),
+        &text,
+    );
+}
+
+// Rebuild missed foreground completions from durable child turns without
+// replaying work or changing what the parent model actually received.
+pub(crate) fn reconcile_foreground_children(
+    root: &std::path::Path,
+    sessions: &mut HashMap<String, NativeSession>,
+) {
+    let mut pending = Vec::new();
+    for (id, child) in sessions.iter() {
+        if child_session_is_live(child)
+            || child.snapshot.pointer("/subagent/background") != Some(&Value::Bool(false))
+        {
+            continue;
+        }
+        let Some(turn) = child
+            .runtime_turns
+            .last()
+            .filter(|t| t["state"] == "completed")
+        else {
+            continue;
+        };
+        let Some(owner) = parent_session_id_of(&child.snapshot) else {
+            continue;
+        };
+        let Some(parent) = sessions.get(&owner) else {
+            continue;
+        };
+        let Some(call) = child
+            .snapshot
+            .pointer("/subagent/parentToolCallId")
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        let Some(index) = parent.snapshot["tools"]
+            .as_array()
+            .and_then(|tools| tools.iter().position(|t| t["id"] == call))
+        else {
+            continue;
+        };
+        let tool = &parent.snapshot["tools"][index];
+        if tool.pointer("/output/error/code").and_then(Value::as_str) == Some("tool_join_timeout")
+            || tool["status"] == "running"
+            || roster_claims_inflight(child_roster_status(parent, id))
+        {
+            pending.push((id.clone(), owner, index, turn["completedAtIso"].clone()));
+        }
+    }
+    for (id, owner, index, end) in pending {
+        let Some(child) = sessions.get_mut(&id) else {
+            continue;
+        };
+        if !child.dialog_loaded && super::fill_dialog(root, child).is_err() {
+            continue;
+        }
+        let report = child.snapshot["messages"]
+            .as_array()
+            .and_then(|messages| messages.iter().rev().find(|msg| msg["role"] == "assistant"))
+            .map(assistant_visible_text)
+            .unwrap_or_default();
+        let Some(parent) = sessions.get_mut(&owner) else {
+            continue;
+        };
+        mark_child_status_on_parent(parent, &id, "idle");
+        let tool = &mut parent.snapshot["tools"][index];
+        if tool["status"] == "running"
+            || tool.pointer("/output/error/code").and_then(Value::as_str)
+                == Some("tool_join_timeout")
+        {
+            let prior = tool["output"]["error"].clone();
+            tool["status"] = json!("completed");
+            tool["finishedAt"] = end;
+            tool["output"] = json!({"content":report,"raw":{"status":"idle","background":false,"subagentId":id,"previousError":prior}});
+            touch_session(parent);
+        }
+    }
 }
 
 fn emit_subagent_finished(
@@ -966,9 +1187,6 @@ fn emit_subagent_finished(
             "text": text,
         }),
     );
-    if status != "cancelled" {
-        poke_parent_after_background_subagent(parent_id, child_id, status, text);
-    }
 }
 
 fn child_roster_status<'a>(parent: &'a NativeSession, child_id: &str) -> Option<&'a str> {
@@ -1259,8 +1477,9 @@ pub(crate) fn poke_parent_roster(parent_id: &str) {
 
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) fn apply_startup_background_recovery(recovery: StartupBackgroundRecovery) {
-    for (parent_id, parent_turn_id, child_id) in &recovery.live_waiters {
-        track_background_child(parent_id, parent_turn_id, child_id);
+    let mut groups = HashMap::<String, HashMap<String, String>>::new();
+    for (parent, turn, child) in recovery.live_waiters {
+        groups.entry(parent).or_default().insert(child, turn);
     }
     let mut poke_parents: HashSet<String> = recovery.poke_parent_ids.into_iter().collect();
     for child_id in recovery.continue_child_ids {
@@ -1292,10 +1511,30 @@ pub(crate) fn apply_startup_background_recovery(recovery: StartupBackgroundRecov
                         })
                     })
                     .unwrap_or_default();
-                track_background_child(&parent_id, &parent_turn_id, &child_id);
+                groups
+                    .entry(parent_id.clone())
+                    .or_default()
+                    .insert(child_id.clone(), parent_turn_id);
             }
             poke_parents.insert(parent_id);
         }
+    }
+    // After restart no parent model loop owns the joins. Publish one wake per parent.
+    for (parent, children) in groups {
+        let mut notify = poke_parents.remove(&parent);
+        super::turn_engine::runtime().spawn(async move {
+            let mut tasks = tokio::task::JoinSet::new();
+            for (child, turn) in children {
+                let owner = parent.clone();
+                tasks.spawn(async move { await_worker_report(&owner, &turn, &child).await.1 });
+            }
+            while let Some(result) = tasks.join_next().await {
+                notify |= result.unwrap_or(true);
+            }
+            if notify {
+                poke_parent_roster(&parent);
+            }
+        });
     }
     let mut poke_parents: Vec<String> = poke_parents.into_iter().collect();
     poke_parents.sort();
@@ -1344,24 +1583,21 @@ pub(crate) async fn wait_until_session_idle(
 ) -> bool {
     let notify = session_idle_notify(session_id);
     loop {
-        let running = state()
-            .lock()
-            .ok()
-            .and_then(|state| state.sessions.get(session_id).cloned())
-            .is_some_and(|session| {
-                session.snapshot.get("turnStatus").and_then(Value::as_str) == Some("running")
-                    || session
-                        .snapshot
-                        .get("activeTurnId")
-                        .and_then(Value::as_str)
-                        .is_some()
-            });
+        // Subscribe before reading state so completion cannot race registration.
+        let idle = notify.notified();
+        tokio::pin!(idle);
+        idle.as_mut().enable();
+        let running = state().lock().ok().is_some_and(|state| {
+            state.sessions.get(session_id).is_some_and(|session| {
+                session.snapshot["turnStatus"] == "running"
+                    || session.snapshot["activeTurnId"].is_string()
+            })
+        });
         if !running {
             return false;
         }
         tokio::select! {
-            _ = notify.notified() => {}
-            _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+            _ = idle => {}
             _ = async {
                 match cancellation {
                     Some(token) => token.cancelled().await,

@@ -46,7 +46,7 @@ export function BrandMark() {
       if(!atlas){
         atlas=new Image();
         atlas.onload=draw;
-        atlas.src="./lyra-turn.webp";
+        atlas.src=import.meta.env.BASE_URL + "lyra-turn.webp";
       }
       moved = true;
       const next = origin + ((e.clientX - start) * 60) / canvas.clientWidth;
@@ -117,7 +117,7 @@ export function BrandMark() {
       <img
         alt="Lyra"
         draggable={false}
-        src="./lyra-satin.webp"
+        src={import.meta.env.BASE_URL + "lyra-satin.webp"}
         className="size-full"
       />
       <canvas
@@ -130,7 +130,11 @@ export function BrandMark() {
     </EmptyMedia>
   );
 }
-export function ChatEmpty() {
+import { installGlass } from "./glass";
+export function ChatEmpty({animate = false}: {animate?:boolean}) {
+  useEffect(() => {
+    if (animate) return installGlass();
+  }, [animate]);
   useLocale();
   return (
     <Empty className="flex-none p-0">

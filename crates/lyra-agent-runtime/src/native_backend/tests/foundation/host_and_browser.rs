@@ -1287,9 +1287,10 @@ fn registry_model_tools_have_dispatch_paths_and_unknown_tools_fail_structurally(
             service.can_dispatch_model_tool(required),
             "{required} dispatchable"
         );
-        assert!(
-            !provider_tool_names.iter().any(|name| name == required),
-            "{required} must stay out of provider-visible schema"
+        assert_eq!(
+            provider_tool_names.iter().any(|name| name == required),
+            matches!(required, "terminal_list" | "terminal_read"),
+            "{required} provider visibility"
         );
     }
     assert!(

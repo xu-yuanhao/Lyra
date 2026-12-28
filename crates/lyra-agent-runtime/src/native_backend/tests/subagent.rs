@@ -243,6 +243,7 @@ fn child_progress_mirrors_into_the_parent_agent_tool() {
             "background": true,
             "description": "Explore docs"
         });
+        child.snapshot["turnStatus"] = json!("running");
         child.snapshot["messages"] = json!([
             { "id": "m1", "role": "user", "text": "brief" },
             { "id": "m2", "role": "assistant", "text": "正在查看目录。" }
@@ -305,12 +306,12 @@ fn agent_spawn_tool_does_not_ritualize_one_hire_per_corpus() {
         "{description}"
     );
     assert!(
-        description.contains("Two places in play does not force two workers"),
+        description.contains("Read narrow targets directly"),
         "{description}"
     );
     assert!(!description.contains("/tools/agent/hire"), "{description}");
     assert!(
-        description.contains("not a lead-session survey"),
+        description.contains("Do not duplicate live work"),
         "{description}"
     );
 }
@@ -620,4 +621,65 @@ fn running_worker_owns_path_named_in_description() {
         Some("写 drafts/research-openai.md")
     );
     assert!(owned_by_running_worker(&snapshot, "AI公司调查报告.md").is_none());
+}
+
+#[test]
+fn completed_foreground_child_repairs_lost_join_once() {
+    let mut parent = new_session(None, None, "normal");
+    let mut child = new_session(None, None, SUBAGENT_SESSION_KIND);
+    child.dialog_loaded = true;
+    child.snapshot["parentSessionId"] = json!(parent.id);
+    child.snapshot["subagent"] = json!({"background":false,"parentToolCallId":"call"});
+    child
+        .runtime_turns
+        .push(json!({"state":"completed","completedAtIso":"end"}));
+    parent.snapshot["subagents"] = json!([{"id":child.id,"status":"running"}]);
+    parent.snapshot["tools"] =
+        json!([{"id":"call","status":"failed","output":{"error":{"code":"tool_join_timeout"}}}]);
+    let mut sessions = HashMap::from([(child.id.clone(), child), (parent.id.clone(), parent)]);
+    for _ in 0..2 {
+        crate::native_backend::subagent::reconcile_foreground_children(
+            std::path::Path::new("."),
+            &mut sessions,
+        );
+        let p = sessions
+            .values()
+            .find(|s| s.snapshot["tools"][0]["id"] == "call")
+            .unwrap();
+        assert_eq!(p.snapshot["subagents"][0]["status"], "idle");
+        assert_eq!(p.snapshot["tools"][0]["status"], "completed");
+        assert_eq!(
+            p.snapshot["tools"][0]["output"]["raw"]["previousError"]["code"],
+            "tool_join_timeout"
+        );
+    }
+}
+
+#[test]
+fn foreground_child_finishes_without_a_waiter_and_rejects_late_progress() {
+    let mut parent = new_session(None, None, "normal");
+    let mut child = new_session(None, None, SUBAGENT_SESSION_KIND);
+    let id = child.id.clone();
+    let owner = parent.id.clone();
+    child.snapshot["parentSessionId"] = json!(owner);
+    child.snapshot["subagent"] =
+        json!({"background":false,"parentToolCallId":"fg","parentTurnId":"pt"});
+    child.snapshot["messages"] = json!([{"role":"assistant","text":"report"}]);
+    child
+        .runtime_turns
+        .push(json!({"runtimeTurnId":"ct","state":"completed"}));
+    parent.snapshot["subagents"] = json!([{"id":id,"status":"running"}]);
+    parent.snapshot["tools"] = json!([{"id":"fg","name":"Agent","status":"running"}]);
+    {
+        let mut runtime = state().lock().unwrap();
+        runtime.sessions.insert(owner.clone(), parent);
+        runtime.sessions.insert(id.clone(), child);
+    }
+    crate::native_backend::subagent::finish_foreground_child(&id, "ct");
+    mirror_child_progress(&id, "late");
+    let runtime = state().lock().unwrap();
+    let snapshot = &runtime.sessions[&owner].snapshot;
+    assert_eq!(snapshot["subagents"][0]["status"], "idle");
+    assert_eq!(snapshot["tools"][0]["status"], "completed");
+    assert_eq!(snapshot["tools"][0]["output"]["content"], "report");
 }

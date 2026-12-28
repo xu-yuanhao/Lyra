@@ -2,8 +2,15 @@ import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { ScrollArea } from "@base-ui/react/scroll-area";
 import { TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
 import { Hint } from "./hint";
-import { X } from "lucide-react";
+import { RotateCw, X } from "lucide-react";
+export type TabRefresh = {
+  label: string;
+  loading?: boolean;
+  disabled?: boolean;
+  onRefresh: () => void;
+};
 export function TabStrip({
   label,
   modules,
@@ -19,6 +26,7 @@ export function TabStrip({
     hint?: string;
     dirty?: string;
     closeLabel: string;
+    refresh?: TabRefresh;
   }[];
   active: string;
   disabled?: boolean;
@@ -75,7 +83,33 @@ export function TabStrip({
         <ScrollArea.Content>
           <TabsList aria-label={label}>
             {modules.map((tab) => (
-              <div key={tab.id} className="flex max-w-48 shrink-0 items-center">
+              <div
+                key={tab.id}
+                className="group/tab flex max-w-48 shrink-0 items-center"
+              >
+                {tab.refresh && (
+                  <Hint label={tab.refresh.label}>
+                    <Button
+                      disabled={tab.refresh.disabled}
+                      size="icon-xs"
+                      variant="ghost"
+                      className="shrink-0"
+                      aria-label={tab.refresh.label}
+                      onClick={tab.refresh.onRefresh}
+                    >
+                      {tab.refresh.loading ? (
+                        <Spinner />
+                      ) : (
+                        <>
+                          <span className="flex items-center justify-center group-hover/tab:hidden group-focus-within/tab:hidden">
+                            {tab.icon}
+                          </span>
+                          <RotateCw className="hidden group-hover/tab:block group-focus-within/tab:block" />
+                        </>
+                      )}
+                    </Button>
+                  </Hint>
+                )}
                 <Hint label={tab.hint ?? tab.title}>
                   <TabsTrigger
                     value={tab.id}
@@ -85,7 +119,7 @@ export function TabStrip({
                       if (!disabled && e.button === 1) void onClose(tab.id);
                     }}
                   >
-                    {tab.icon}
+                    {!tab.refresh && tab.icon}
                     {tab.dirty && <span aria-label={tab.dirty}>●</span>}
                     <span className="truncate">{tab.title}</span>
                   </TabsTrigger>

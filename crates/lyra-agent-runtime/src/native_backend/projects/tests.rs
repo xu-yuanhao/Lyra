@@ -66,7 +66,7 @@ fn history_and_live_policy_are_project_isolated() {
     let history = backfill_registry(&temp.path().join("history")).unwrap();
     assert_eq!(history.projects.len(), 2);
     assert!(
-        history.projects.iter().any(|project| project.path == b),
+        history.projects.iter().any(|project| Path::new(&project.path) == Path::new(b).canonicalize().unwrap()),
         "old archived project must survive the 500-session boundary"
     );
     register_path(a).unwrap();

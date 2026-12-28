@@ -1,6 +1,5 @@
 ---
 source: crates/lyra-tool-fs-core/tests/tool_discovery_snapshots.rs
-assertion_line: 61
 expression: pretty(&snapshot)
 ---
 {
@@ -47,6 +46,6 @@ expression: pretty(&snapshot)
       "update the todo list",
       "search project memory"
     ],
-    "toolCount": 77
+    "toolCount": 76
   }
 }

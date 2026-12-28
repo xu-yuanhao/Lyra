@@ -559,6 +559,7 @@ fn cap_tool_input_strings(value: &mut Value, max_bytes: usize) {
 fn compact_tool_outputs(snapshot: &mut Value, output_preview_bytes: usize) {
     if let Some(tools) = snapshot.get_mut("tools").and_then(Value::as_array_mut) {
         for tool in tools {
+            let keep_answer = tool["name"] == "clarification";
             let artifact_refs = tool.get("artifactRefs").cloned().unwrap_or(Value::Null);
             let Some(output) = tool.get_mut("output") else {
                 continue;
@@ -566,7 +567,7 @@ fn compact_tool_outputs(snapshot: &mut Value, output_preview_bytes: usize) {
             let Ok(serialized) = serde_json::to_string(output) else {
                 continue;
             };
-            if serialized.len() <= output_preview_bytes {
+            if serialized.len() <= output_preview_bytes || (keep_answer && serialized.len() <= 8192) {
                 continue;
             }
             let mut preview_end = output_preview_bytes.min(serialized.len());
@@ -583,12 +584,62 @@ fn compact_tool_outputs(snapshot: &mut Value, output_preview_bytes: usize) {
     }
 }
 
+pub(super) fn mark_plan_review(snapshot: &mut Value, plan: &Value) {
+    if plan["activeVersionId"].is_string() && plan["activePlanId"].is_string()
+        && let Some(tools) = snapshot["tools"].as_array_mut()
+        && let Some(tool) = tools.iter_mut().rev().find(|t| {
+            t["name"] == "plan_finalize"
+                && t["output"]["raw"]["versionId"] == plan["activeVersionId"]
+                && t["output"]["raw"]["planId"] == plan["activePlanId"]
+        })
+    {
+        tool["reviewDecision"] = plan["review"]["status"].clone();
+    }
+}
+
+// Older sessions omitted the clarification block. Only attach it to its
+// original empty assistant slot, never to a subsequent turn.
+fn project_interactions(snapshot: &mut Value) {
+    let plan = snapshot["plan"].clone();
+    mark_plan_review(snapshot, &plan);
+    let Some(tools) = snapshot["tools"].as_array() else { return };
+    let prompts: Vec<_> = tools.iter().filter(|t| t["name"] == "clarification")
+        .filter_map(|t| Some((t["id"].as_str()?.to_owned(), t["startedAt"].as_str()?.to_owned())))
+        .collect();
+    if prompts.is_empty() { return; }
+    let Some(messages) = snapshot["messages"].as_array_mut() else { return };
+    let linked = tool_ids_for_messages(messages);
+    for (id, at) in prompts {
+        if linked.contains(&id) { continue; }
+        let end = messages.partition_point(|m| m["createdAtIso"].as_str().is_some_and(|v| v <= at.as_str()));
+        if let Some(m) = messages[..end].last_mut()
+            && m["role"] == "assistant" && m["text"] == ""
+            && let Some(blocks) = m["blocks"].as_array_mut()
+            && blocks.iter().all(|b| b["type"] == "text" && b["text"] == "")
+        {
+            blocks.push(json!({"type":"tool","toolId":id}));
+        }
+    }
+}
+
+#[test]
+fn interaction_history_preserves_answers() {
+    let mut s = json!({"messages":[{"createdAtIso":"1","role":"assistant","text":"","blocks":[]}],
+        "tools":[{"name":"clarification","startedAt":"2","id":"q","output":{"answer":"yes"}}]});
+    project_interactions(&mut s);
+    project_interactions(&mut s);
+    compact_tool_outputs(&mut s, 1);
+    assert_eq!(s["messages"][0]["blocks"], json!([{"type":"tool","toolId":"q"}]));
+    assert_eq!(s["tools"][0]["output"]["answer"], "yes");
+}
+
 fn project_session_window(
     snapshot: &mut Value,
     message_limit: usize,
     output_preview_bytes: usize,
     before_message_id: Option<&str>,
 ) {
+    project_interactions(snapshot);
     let mut page_tool_ids: Option<HashSet<String>> = None;
     if let Some(messages) = snapshot.get_mut("messages").and_then(Value::as_array_mut) {
         let total = messages.len();

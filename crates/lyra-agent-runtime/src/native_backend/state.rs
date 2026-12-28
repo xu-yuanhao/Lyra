@@ -337,6 +337,7 @@ impl NativeRuntimeState {
                 sessions.insert(session.id.clone(), session);
             }
         }
+        super::subagent::reconcile_foreground_children(&root, &mut sessions);
         let recovery = super::subagent::reap_dead_background_workers(
             &mut sessions,
             &startup_cancelled_background_children,

@@ -6,7 +6,6 @@ use std::path::Component;
 const DEFAULT_TOOL_RAW_CHARS: usize = 32_000;
 const BROWSER_MAP_TOOL_CONTENT_CHARS: usize = 8_000;
 const DESIGN_REFERENCE_CONTENT_CHARS: usize = 50_000;
-const DESIGN_QUALITY_CONTENT_CHARS: usize = 50_000;
 const SHELL_OUTPUT_CONTENT_CHARS: usize = 32_000;
 const SEARCH_OUTPUT_CONTENT_CHARS: usize = 32_000;
 
@@ -19,7 +18,6 @@ pub(crate) fn tool_content_char_budget(display_name: &str, action: &str) -> usiz
         // DESIGN.md files max ~44 KB; 50 K accommodates nearly all without
         // spilling to artifact.
         ("design", "read") => DESIGN_REFERENCE_CONTENT_CHARS,
-        ("design", "quality") => DESIGN_QUALITY_CONTENT_CHARS,
         // shell already pre-truncates at 20 KB bytes; 32 K chars gives
         // headroom for multibyte UTF-8.
         ("shell", "run") => SHELL_OUTPUT_CONTENT_CHARS,
@@ -87,7 +85,6 @@ pub(crate) fn budgeted_tool_output_with_budget(
     };
     let (raw, raw_artifact_ref, raw_truncated_reason) =
         budgeted_raw_output(session_id, turn_id, tool_call_id, raw);
-    let verification_required = raw.get("verificationRequired").cloned();
     let activity_kind = raw
         .get("activityKind")
         .and_then(Value::as_str)
@@ -107,7 +104,6 @@ pub(crate) fn budgeted_tool_output_with_budget(
         "recommendedNextAction": recommended_next_action,
         "activityKind": activity_kind,
         "rendererHint": renderer_hint,
-        "verificationRequired": verification_required,
     })
 }
 
@@ -160,6 +156,11 @@ pub(crate) fn preserve_raw_timeline_facts(raw: &Value, envelope: &mut Value) {
     for key in [
         "activityKind",
         "rendererHint",
+        "stillRunning",
+        "commandStatus",
+        "exitCode",
+        "timedOut",
+        "predictionMissed",
         "changedFiles",
         "diffArtifactRef",
         "beforeRef",
@@ -169,7 +170,6 @@ pub(crate) fn preserve_raw_timeline_facts(raw: &Value, envelope: &mut Value) {
         "imageArtifact",
         "screenshotArtifactRef",
         "policyDecision",
-        "verificationRequired",
     ] {
         if let Some(value) = raw.get(key) {
             object.insert(key.to_string(), value.clone());
@@ -443,7 +443,8 @@ fn resolve_session_absolute_path(
         return Err(NativeToolFailure::new(
             "path_not_found",
             message,
-            "Retry with an existing path; relative paths resolve against the workspace root named above, or pass an absolute path.",
+            super::shell::missing_path_hint(&root, original_input)
+                .unwrap_or_else(|| "Use glob to locate an existing path before retrying.".into()),
         ));
     };
     Ok((root, absolute))
@@ -629,7 +630,7 @@ pub(crate) fn filesystem_path_permission_candidates(
 /// Per-turn aggregate budget for all tool outputs combined.
 /// When total untruncated content exceeds this, the largest outputs are
 /// spilled to disk artifacts so the combined message stays within limits.
-const TURN_TOOL_OUTPUT_BUDGET_CHARS: usize = 200_000;
+pub(crate) const TURN_TOOL_OUTPUT_BUDGET_CHARS: usize = 200_000;
 
 /// Preview size for outputs spilled by the aggregate budget layer.
 /// Smaller than per-tool budgets — these are secondary spills.

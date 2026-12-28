@@ -5,7 +5,9 @@ pub(super) fn record_tool_usage_from_result(
     operation: &ToolOperationEnvelope,
     output: &Value,
 ) {
-    let ok = output.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    let Some(ok) = settled_execution(output) else {
+        return;
+    };
     let error_code = output
         .pointer("/error/code")
         .or_else(|| output.get("notRunReason"))
@@ -432,4 +434,44 @@ fn descriptor_mini_schema(manifest: &ToolManifest) -> Value {
             .and_then(Value::as_object)
             .is_some_and(|properties| properties.len() > 12),
     })
+}
+
+// A submission receipt, a join and an unfinished process have no exit result.
+fn settled_execution(output: &Value) -> Option<bool> {
+    let raw = &output["raw"];
+    if output["status"] == "cancelled"
+        || raw["stillRunning"] == true
+        || raw["dispatched"] == false
+        || raw["cancelledByTurn"] == true
+        || matches!(
+            raw["commandStatus"].as_str(),
+            Some("shared" | "running" | "cancelled")
+        )
+    {
+        return None;
+    }
+    Some(
+        output["ok"] == true
+            && raw["success"] != false
+            && raw["exitCode"].as_i64().is_none_or(|exit| exit == 0),
+    )
+}
+
+#[test]
+fn tool_statistics_require_an_outcome() {
+    for raw in [
+        json!({"stillRunning":true}),
+        json!({"commandStatus":"shared"}),
+        json!({"dispatched":false}),
+    ] {
+        assert_eq!(settled_execution(&json!({"ok":true,"raw":raw})), None);
+    }
+    assert_eq!(
+        settled_execution(&json!({"ok":true,"raw":{"exitCode":2}})),
+        Some(false)
+    );
+    assert_eq!(
+        settled_execution(&json!({"ok":true,"raw":{"exitCode":0}})),
+        Some(true)
+    );
 }

@@ -96,6 +96,7 @@ require.cache[require.resolve("./window-test.cjs")] = {
       await new Promise((resolve) => setTimeout(resolve, 1000));
       let answer = await run("write", {
         sessionId,
+        title: "null",
         data: "123",
         appendNewline: true,
       });
@@ -182,6 +183,20 @@ require.cache[require.resolve("./window-test.cjs")] = {
         "blocked",
       );
       console.log("workbench pane read and write protection passed");
+      const workspace = getSettings().webContents;
+      const stale = await workspace.executeJavaScript(`(async () => {
+        const command = window.settings.command;
+        const tab = (await command("state")).tabs.find(t => t.kind === "terminal");
+        const group = tab.groups.find(g => g.id === tab.selected);
+        const profiles = await command("shell-profiles", group.id);
+        await command("new-terminal",group.id,profiles[0].id);
+        const stale = await command("write",group.layout,"echo stale-input");
+        await command("select-group",group.id);
+        await command("write",group.layout,"echo current-input\\r");
+        return stale;
+      })()`);
+      assert.equal(stale,"inactive");
+      console.log("Queued input rejected on inactive group and resumed after selection");
       const pending = await host({
         method: "terminal.write",
         payload: {

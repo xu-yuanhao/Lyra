@@ -108,7 +108,6 @@ pub(crate) fn runtime_target_for_manifest(manifest: &ToolManifest) -> Option<Run
         "/tools/design/extract_reference" => {
             native("design_extract_reference", "design", "extract_reference")
         }
-        "/tools/design/quality" => native("design_quality", "design", "quality"),
         "/tools/agent/spawn" => native("agent_spawn", "agent", "spawn"),
         "/tools/browser/map" => host("lyraLumen.map", "lyra_lumen", "map"),
         "/tools/browser/read" => host("lyraLumen.read", "lyra_lumen", "read"),

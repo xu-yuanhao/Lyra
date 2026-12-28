@@ -105,27 +105,18 @@ pub(crate) fn plan_gate_model_tool(
     arguments: Value,
     started_at: &str,
 ) -> Option<Value> {
-    let gate_state = active_plan_gate_state(session_id)?;
-    let phase = gate_state.phase;
-    let mutation_tool = matches!(
+    if !matches!(
         tool_name,
         "apply_patch" | WRITE_FILE_MODEL_TOOL | EDIT_FILE_MODEL_TOOL
-    );
-    let blocked =
-        mutation_tool && matches!(phase.as_str(), PLAN_PHASE_PLANNING | PLAN_PHASE_REVIEWING);
-    if !blocked {
+    ) {
         return None;
     }
+    let error = validate_plan_mutation_for_session(session_id, tool_name).err()?;
     let output = tool_failure_output(
-        plan_gate_error_code(&phase),
-        &format!("Plan mode is in phase `{phase}`; mutation tool `{tool_name}` is blocked."),
-        plan_gate_recommended_action(&phase),
-        Some(json!({
-            "phase": phase,
-            "blockedTool": tool_name,
-            "activityKind": "plan",
-            "rendererHint": "plan",
-        })),
+        &error.code,
+        &error.message,
+        &error.recommended_next_action,
+        error.detail,
     );
     record_tool_activity(
         session_id,
@@ -149,64 +140,29 @@ pub(crate) fn validate_plan_mutation_for_session(
     session_id: &str,
     tool_name: &str,
 ) -> Result<(), NativeToolFailure> {
-    let Some(gate_state) = active_plan_gate_state(session_id) else {
+    let state = state().lock().map_err(|_| {
+        NativeToolFailure::new("plan_unavailable", "Cannot read plan state.", "Retry.")
+    })?;
+    let Some(session) = state.sessions.get(session_id) else {
         return Ok(());
     };
-    let phase = gate_state.phase;
-    let blocked = matches!(phase.as_str(), PLAN_PHASE_PLANNING | PLAN_PHASE_REVIEWING);
-    if blocked {
-        return Err(NativeToolFailure::new(
-            plan_gate_error_code(&phase),
-            format!("Plan mode is in phase `{phase}`; mutation tool `{tool_name}` is blocked."),
-            plan_gate_recommended_action(&phase),
-        )
-        .with_detail(json!({
-            "phase": phase,
-            "blockedTool": tool_name,
-            "activityKind": "plan",
-            "rendererHint": "plan",
-        })));
-    }
-    Ok(())
-}
-
-#[derive(Debug)]
-struct PlanGateState {
-    phase: String,
-}
-
-fn active_plan_gate_state(session_id: &str) -> Option<PlanGateState> {
-    let state = state().lock().ok()?;
-    let session = state.sessions.get(session_id)?;
     let phase = session
         .snapshot
         .pointer("/plan/phase")
-        .and_then(Value::as_str)
-        .map(str::to_string)?;
-    Some(PlanGateState { phase })
-}
-
-fn plan_gate_error_code(phase: &str) -> &'static str {
-    match phase {
-        PLAN_PHASE_EXECUTING_TODO => "todo_in_progress_required_before_execution",
-        PLAN_PHASE_REVIEWING => "plan_review_required_before_execution",
-        _ => "plan_required_before_execution",
-    }
-}
-
-fn plan_gate_recommended_action(phase: &str) -> &'static str {
-    match phase {
-        PLAN_PHASE_EXECUTING_TODO => {
-            "Mark the current approved todo as in_progress before changing project files. Inspection, search, and read-only shell stay allowed."
-        }
-        PLAN_PHASE_REVIEWING => {
-            "Wait for the user to approve, reject, or request revision before executing mutation tools."
-        }
-        PLAN_PHASE_PLANNING => {
-            "Inspect with read, search, shell, and browser. Write or finalize the Plan. Do not change project files until the Plan is approved."
-        }
-        _ => "Inspect freely, then write or finalize the Plan before changing project files.",
-    }
+        .and_then(Value::as_str);
+    let (code, action) = match phase {
+        Some(PLAN_PHASE_PLANNING) => (
+            "plan_required_before_execution",
+            "Inspect, write the plan and submit it for review.",
+        ),
+        Some(PLAN_PHASE_REVIEWING) => (
+            "plan_review_required_before_execution",
+            "Wait for the review decision.",
+        ),
+        _ => return Ok(()),
+    };
+    Err(NativeToolFailure::new(code,format!("Plan review blocks {tool_name}."),action)
+        .with_detail(json!({"phase":phase,"blockedTool":tool_name,"activityKind":"plan","rendererHint":"plan"})))
 }
 
 fn record_plan_activity(
@@ -259,6 +215,33 @@ fn plan_tool_label(tool_name: &str) -> &'static str {
     }
 }
 
+fn new_draft(
+    session: &NativeSession,
+    title: &str,
+    reason: Option<String>,
+    scope: Option<String>,
+) -> Value {
+    let plan_id = format!("plan-{}", Uuid::new_v4());
+    let version_id = format!("plan-version-{}", Uuid::new_v4());
+    let scope_info = plan_scope_from_session(session);
+    json!({
+        "activePlanId": plan_id,
+        "activeVersionId": version_id,
+        "projectKey": scope_info.project_key,
+        "title": title,
+        "phase": PLAN_PHASE_PLANNING,
+        "markdown": "",
+        "annotations": [],
+        "review": {
+            "status": "none",
+            "summary": Value::Null
+        },
+        "reason": reason,
+        "scope": scope,
+        "deliveryIntent": "production",
+    })
+}
+
 pub(crate) fn tool_plan_begin(session_id: &str, turn_id: &str, input: &Value) -> NativeToolResult {
     let title = string_field(input, "title")?;
     let reason = optional_string_field(input, "reason");
@@ -268,41 +251,12 @@ pub(crate) fn tool_plan_begin(session_id: &str, turn_id: &str, input: &Value) ->
             .snapshot
             .pointer("/plan/phase")
             .and_then(Value::as_str)
-            == Some(PLAN_PHASE_PLANNING)
+            .is_some_and(|phase| matches!(phase, PLAN_PHASE_PLANNING | PLAN_PHASE_REVIEWING))
         {
             return current_plan(session);
         }
-        let plan_id = format!("plan-{}", Uuid::new_v4());
-        let version_id = format!("plan-version-{}", Uuid::new_v4());
+        let plan = new_draft(session, &title, reason, scope);
         let scope_info = plan_scope_from_session(session);
-        let design_context = session
-            .snapshot
-            .get("activeDesignContext")
-            .filter(|context| context.is_object())
-            .map(|context| {
-                json!({
-                    "brand": context.get("brand").cloned().unwrap_or(Value::Null),
-                    "documentHash": context.get("documentHash").cloned().unwrap_or(Value::Null),
-                })
-            })
-            .unwrap_or(Value::Null);
-        let plan = json!({
-            "activePlanId": plan_id,
-            "activeVersionId": version_id,
-            "projectKey": scope_info.project_key,
-            "title": title,
-            "phase": PLAN_PHASE_PLANNING,
-            "markdown": "",
-            "annotations": [],
-            "review": {
-                "status": "none",
-                "summary": Value::Null
-            },
-            "reason": reason,
-            "scope": scope,
-            "designContext": design_context,
-            "deliveryIntent": "production",
-        });
         session.snapshot["plan"] = plan.clone();
         touch_session(session);
         persist_plan_snapshot(root, session_id, &scope_info, &plan)
@@ -312,7 +266,7 @@ pub(crate) fn tool_plan_begin(session_id: &str, turn_id: &str, input: &Value) ->
     emit_plan_events(&callback, session_id, turn_id, plan.clone(), None);
     Ok(NativeToolSuccess {
         content: format!(
-            "Started plan: {}",
+            "Draft started: {}. Read only until approval. Submit plan_write then plan_finalize.",
             plan.get("title").and_then(Value::as_str).unwrap_or("Plan")
         ),
         raw: plan_raw(
@@ -347,38 +301,30 @@ pub(crate) fn tool_plan_write(session_id: &str, turn_id: &str, input: &Value) ->
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let (callback, (plan, diff)) = update_session_plan(session_id, |session, root| {
-        let mut plan = match current_plan(session) {
-            Ok(plan) => plan,
-            Err(_) => {
-                let scope_info = plan_scope_from_session(session);
-                json!({
-                    "activePlanId": format!("plan-{}", Uuid::new_v4()),
-                    "activeVersionId": format!("plan-version-{}", Uuid::new_v4()),
-                    "projectKey": scope_info.project_key,
-                    "title": "Plan",
-                    "phase": PLAN_PHASE_PLANNING,
-                    "markdown": "",
-                    "annotations": [],
-                    "review": {
-                        "status": "none",
-                        "summary": Value::Null
-                    },
-                    "reason": "Agent started writing a plan without an explicit plan_begin call.",
-                    "scope": Value::Null,
-                    "designContext": session.snapshot.get("activeDesignContext").cloned().unwrap_or(Value::Null),
-                })
-            }
+        let mut plan = if session.snapshot["plan"].is_null() {
+            new_draft(session, "Plan", None, None)
+        } else {
+            current_plan(session)?
         };
+        require_draft(&plan)?;
         let old = plan
             .get("markdown")
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
-        let updated = if replace {
+        let mut updated = if replace {
             delta.clone()
         } else {
             format!("{old}{delta}")
         };
+        // Keep the source in the reviewed document. It follows edits, versioning
+        // and approval without a second copy of the plan or a hidden constraint.
+        if let Some(source) = input.get("uiSource").and_then(Value::as_str).map(str::trim)
+            && !source.is_empty()
+            && !updated.contains(source)
+        {
+            updated.push_str(&format!("\n\n**UI** · {source}"));
+        }
         let version_id = plan
             .get("activeVersionId")
             .and_then(Value::as_str)
@@ -425,12 +371,25 @@ pub(crate) fn tool_plan_finalize(
     let summary = optional_string_field(input, "summary");
     let (callback, plan) = update_session_plan(session_id, |session, root| {
         let mut plan = current_plan(session)?;
-        let markdown = plan
+        require_draft(&plan)?;
+        let mut markdown = plan
             .get("markdown")
             .and_then(Value::as_str)
             .unwrap_or_default()
             .trim()
             .to_string();
+        // A structured submission is a complete alternative to a Markdown draft.
+        // Keep the original review gate and validate todos in apply_plan_todo_input.
+        if markdown.is_empty()
+            && let Some(text) = summary.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            && let Some(items) = input["todos"].as_array().filter(|items| !items.is_empty())
+            && items.iter().all(|item| item["content"].as_str().is_some_and(|s| !s.trim().is_empty()))
+        {
+            let steps = items.iter().filter_map(|item| item["content"].as_str())
+                .map(|line| format!("- {}",line.trim())).collect::<Vec<_>>().join("\n");
+            markdown = format!("{text}\n\n{steps}");
+            plan["markdown"] = json!(markdown);
+        }
         if markdown.is_empty() {
             return Err(NativeToolFailure::new(
                 "empty_plan",
@@ -629,6 +588,17 @@ fn apply_plan_todo_input(
         }
     }
     Ok(())
+}
+
+fn require_draft(plan: &Value) -> Result<(), NativeToolFailure> {
+    if plan["phase"] == PLAN_PHASE_PLANNING {
+        return Ok(());
+    }
+    Err(NativeToolFailure::new(
+        "plan_not_editable",
+        "Only an active draft can be edited or submitted.",
+        "Wait for review or start a new draft.",
+    ))
 }
 
 fn current_plan(session: &NativeSession) -> Result<Value, NativeToolFailure> {

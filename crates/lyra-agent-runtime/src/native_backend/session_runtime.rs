@@ -78,6 +78,9 @@ pub(crate) fn enqueue_steer(session_id: &str, message: Value) {
             .or_default()
             .push(message);
     }
+    if let Some(turn_id) = active_turn_id(session_id) {
+        super::tools::wake_shell_waiter(&turn_id);
+    }
 }
 
 /// Drain every queued steer for the session, oldest first.
@@ -359,8 +362,17 @@ pub(crate) fn unregister_turn_cancellation(turn_id: &str) {
     }
 }
 
+// Serialize delivery with turn removal so late exits cannot resurrect a turn.
+pub(crate) fn deliver_terminal_receipt(session_id: &str, turn_id: &str, receipt: String) -> bool {
+    let Ok(active) = active_turns().lock() else { return false };
+    if active.get(session_id).map(String::as_str) != Some(turn_id) {
+        return false;
+    }
+    super::tools::push_terminal_receipt(turn_id, receipt);
+    true
+}
+
 pub(crate) fn clear_active_turn(session_id: &str, turn_id: &str) {
-    super::tools::finish_foreground_shells(turn_id);
     if let Ok(mut active) = active_turns().lock()
         && active
             .get(session_id)
@@ -368,6 +380,7 @@ pub(crate) fn clear_active_turn(session_id: &str, turn_id: &str) {
     {
         active.remove(session_id);
     }
+    super::tools::finish_foreground_shells(turn_id);
     if let Ok(mut activities) = turn_activities().lock() {
         activities.remove(turn_id);
     }

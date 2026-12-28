@@ -14,11 +14,8 @@ pub(super) fn description_for(
         ("design", "extract_reference") => {
             "Use when the agent needs live website visual style evidence for UI or website work: computed colors, typography, spacing, radius, shadows, section bounds, area ratios, components, and assets. This is the non-visual fallback for web design references; browser/see text fallback is not enough for visual style decisions."
         }
-        ("design", "quality") => {
-            "Use for native UI/UX quality review: inspect universal rules, audit frontend source, or audit rendered DOM and computed styles. Findings are contextual leads, not automatic violations."
-        }
         ("design", "read") => {
-            "Use when the agent needs real-world design tokens (colors, typography, spacing, patterns) for UI work. Call action=list, then action=read to load a DESIGN.md as advisory design evidence; the latest read becomes the current reference."
+            "Optional brand analyses for matching surfaces. Prefer project conventions and official components. Read a known brand directly."
         }
         ("filesystem", "read") if path.ends_with("/read_file") => {
             "Use when the agent needs to open, inspect, or quote a complete file from the workspace."
@@ -247,22 +244,7 @@ pub(super) fn aliases_for(domain: &str, operation: &str, title: &str) -> Vec<Str
                 "品牌设计",
                 "设计规范",
             ],
-            ("design", "quality") => vec![
-                "design quality",
-                "design audit",
-                "ui ux review",
-                "anti template",
-                "ai slop",
-                "frontend quality",
-                "accessibility review",
-                "设计审查",
-                "界面审查",
-                "去除 ai 味",
-                "模板化",
-                "设计质量",
-                "前端质量",
-                "可访问性审查",
-            ],
+
             ("browser", "read") => {
                 vec![
                     "read page",

@@ -35,20 +35,20 @@ fn project_instruction_files_reach_the_stable_system_prefix() {
     assert!(system_prompt.contains("Docs rule: keep pages short."));
     assert!(system_prompt.contains("Collaboration rule: verify claims before reporting."));
     assert!(
-        system_prompt.contains(&format!("--- {} ---", docs.join("AGENTS.md").display())),
+        system_prompt.contains(&format!("--- {} ---", docs.join("AGENTS.md").canonicalize().unwrap().display())),
         "each discovered file gets a path label"
     );
     assert!(system_prompt.contains(&format!(
         "--- {} ---",
-        project.path().join("AGENTS.md").display()
+        project.path().join("AGENTS.md").canonicalize().unwrap().display()
     )));
     let docs_label = system_prompt
-        .find(&format!("--- {} ---", docs.join("AGENTS.md").display()))
+        .find(&format!("--- {} ---", docs.join("AGENTS.md").canonicalize().unwrap().display()))
         .expect("docs label position");
     let root_label = system_prompt
         .find(&format!(
             "--- {} ---",
-            project.path().join("AGENTS.md").display()
+            project.path().join("AGENTS.md").canonicalize().unwrap().display()
         ))
         .expect("root label position");
     assert!(

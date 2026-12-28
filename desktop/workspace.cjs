@@ -107,7 +107,7 @@ function checked(raw) {
     throw Error(msg("invalidWebAddress"));
   return u.href;
 }
-function workspace(win, onSettings, call, home, preferences, vault) {
+function workspace(win, onSettings, call, home, preferences, vault, quote) {
   const { WebContentsView, session } = require("electron");
   const downloads = require("./downloads.cjs").downloads(call, home, win);
   const tabs = new Map();
@@ -375,7 +375,9 @@ function workspace(win, onSettings, call, home, preferences, vault) {
       if (!t.ready || typeof value !== "string" || value.length > 65536)
         throw Error(msg("invalidTerminalInput"));
       return t.ready.then(() =>
-        call("terminal.sessions.write", {
+        panes.get(t.id) !== t || active !== t.owner || tabs.get(active)?.selected !== t.group
+          ? "inactive"
+          : call("terminal.sessions.write", {
           sessionId: t.sessionId,
           data: value,
         }),
@@ -433,6 +435,7 @@ function workspace(win, onSettings, call, home, preferences, vault) {
       for (const pane of panes.values()) if (pane.owner === t.id) destroy(pane);
     }
     t.onRemoved?.();
+    t.agentClosed?.(t.sessionId);
     if (t.owner) panes.delete(t.id);
     if (t.ready)
       t.closing = t.ready
@@ -484,7 +487,7 @@ function workspace(win, onSettings, call, home, preferences, vault) {
     destroy(pane);
     emit();
   }
-  async function openAgentTerminal({owner, cwd, title, profile, splitFromSessionId, splitDirection}) {
+  async function openAgentTerminal({owner, onClosed, cwd, title, profile, splitFromSessionId, splitDirection}) {
     if(disposed || pendingClose)throw Error("Workspace unavailable");
     let tab=[...tabs.values()].find(t=>t.kind==="terminal"), pane;
     if(splitFromSessionId){
@@ -506,6 +509,7 @@ function workspace(win, onSettings, call, home, preferences, vault) {
       }
     }
     pane.sourceAgentSessionId=owner;
+    pane.agentClosed=onClosed;
     let timer;
     try{
       await new Promise((resolve,reject)=>{
@@ -528,7 +532,7 @@ function workspace(win, onSettings, call, home, preferences, vault) {
         call,
         home,
         () => !disposed && active === id && tabs.has(id),
-        () => win.webContents.send("directory-change", id), target,
+        () => win.webContents.send("directory-change", id), target, quote,
       );
       tabs.set(id, t);
       return activate(t);
@@ -551,7 +555,27 @@ function workspace(win, onSettings, call, home, preferences, vault) {
         title: require("node:path").basename(root) || root,
         restored,
         documents: restored,
-        register:key=>known.set(key,"file"),files: require("./project-files.cjs")(call, root, restored,known),
+        register:key=>known.set(key,"file"),files: require("./project-files.cjs")(call,root,restored,known,async(file,kind,{op,path:key,name})=>{
+          if(active!==t.id || tabs.get(active)!==t)throw Error(msg("folderChangedRefreshIt"));
+          const path=require("node:path"),fs=require("node:fs/promises"),{clipboard,shell}=require("electron");
+          const folder=kind==="folder"?file:path.dirname(file);
+          if(op==="quote")return quote({path:file,name:path.basename(file)||file,kind:kind==="folder"?"directory":"file"});
+          if(op==="copy")return clipboard.writeText(file);
+          if(op==="relative")return clipboard.writeText(key);
+          if(op==="reveal")return shell.showItemInFolder(file);
+          if(op==="manager"){open("manager",{folder});return}
+          if(op==="terminal"){open("terminal",folder);return}
+          if((op==="rename"||op==="trash")&&(!key||t.documents.some(x=>x===key||x.startsWith(key+"/"))))throw Error(msg("closeFileFirst"));
+          if(op==="trash"){await call("files.move_to_trash",{storageRoot:path.join(home,"file-manager"),paths:[file]});return}
+          if(typeof name!=="string"||!name.trim()||/[\/\\:\0]/.test(name)||[".",".."].includes(name)|| (process.platform==="win32"&&(/[<>?"|*]|[. ]$/.test(name)||/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(name))))throw Error(msg("invalidName"));
+          if(op==="rename"){
+            const dest=path.join(path.dirname(file),name);
+            try{await fs.lstat(dest);throw Error(msg("invalidName"))}catch(e){if(e.code!=="ENOENT")throw e}
+            await fs.rename(file,dest);
+          }else if(kind==="folder"&&["newFile","newFolder"].includes(op)){
+            await call(op==="newFile"?"files.create_file":"files.create_folder",{parentPath:file,name});
+          }else throw Error(msg("unsupportedOperation"));
+        }),
       };
       tabs.set(t.id, t);
       return activate(t);
@@ -713,6 +737,7 @@ function workspace(win, onSettings, call, home, preferences, vault) {
     });
     t.view = view;
     const w = view.webContents;
+    w.on("context-menu", (_, params) => browserMenu(t,params));
     const live = () => !disposed && t.view === view && !w.isDestroyed();
     // Fullscreen belongs to Chromium's document. The workspace always owns the viewport.
     const leave = () => {
@@ -904,7 +929,75 @@ function workspace(win, onSettings, call, home, preferences, vault) {
     t.controlEpoch=(t.controlEpoch||0)+1;
     emit();
   }
+  function browserMenu(t, params) {
+    const {Menu,clipboard}=require("electron");
+    const w=t.view?.webContents;
+    const url=w?.getURL() || t.url;
+    const title=w?.getTitle() || t.title;
+    const items=[];
+    const add=(key,fn,enabled=true)=>items.push({label:msg(key),enabled,click:()=>{
+      if(tabs.get(t.id)!==t || (w && (w.isDestroyed() || w.getURL()!==url))) return;
+      Promise.resolve().then(fn).catch(()=>{});
+    }});
+    const sep=()=>items.push({type:"separator"});
+    const safe=s=>{try{return checked(s)}catch{return ""}};
+    const copy=s=>clipboard.writeText(s);
+    const openUrl=s=>open("browser",s,null,t.env);
+    const selected=params?.inputFieldType==="password"?"":params?.selectionText?.trim();
+    const link=safe(params?.linkURL), src=safe(params?.srcURL);
+    const cite=(kind,text,extra={})=>quote({name:(text||title||url).slice(0,80),pageTitle:title,tabTitle:title,tabId:agent.citationId(t),pageUrl:url,excerptKind:kind,quotedText:text||title,...extra});
+    if(safe(url)&&agent.citationId(t)){
+      if(selected)add("quoteSelection",()=>cite("selection",selected,{frameUrl:safe(params.frameURL)}));
+      if(link)add("quoteLink",()=>cite("link",params.linkText||link,{linkUrl:link}));
+      if(src)add("quoteMedia",()=>cite("link",src,{srcUrl:src,mediaType:params.mediaType}));
+      add("quotePage",()=>cite("page",title));
+      sep();
+    }
+    if(params){
+      if(params.isEditable){
+        for(const [label,op,flag] of [["refUndo","undo","canUndo"],["refRedo","redo","canRedo"],["refCut","cut","canCut"],["copy","copy","canCopy"],["refPaste","paste","canPaste"]])
+          add(label,()=>w[op](),!!params.editFlags[flag]);
+      }else if(selected)add("copy",()=>w.copy());
+      add("refSelectAll",()=>w.selectAll());
+      if(selected&&!t.authorization)add("searchSelected",()=>openUrl(engines[preferences.engine] + encodeURIComponent(selected.slice(0,2000))));
+      if(link){
+        sep();add("newLinkTab",()=>openUrl(link));add("copyLinkUrl",()=>copy(link));add("saveLinkAs",()=>w.downloadURL(link));
+      }
+      if(params.hasImageContents)add("copyMedia",()=>w.copyImageAt(params.x,params.y));
+      if(src){add("copyMediaUrl",()=>copy(src));add("saveMedia",()=>w.downloadURL(src))}
+      sep();
+      add("back",()=>w.navigationHistory.goBack(),w.navigationHistory.canGoBack());
+      add("forward",()=>w.navigationHistory.goForward(),w.navigationHistory.canGoForward());
+      add("refPrint",()=>w.print());
+    }
+    if(w)add("refresh",()=>w.reload());
+    if(safe(url)&&!t.authorization){
+      add("copyPageUrl",()=>copy(url));
+      add(marks.has(url)?"unmarkPage":"markPage",()=>command("mark",t.id));
+    }
+    if(!params){
+      if(!t.authorization)add("tabDuplicate",()=>openUrl(safe(url)||undefined));
+      if(w)add(w.isAudioMuted()?"tabUnmute":"tabMute",()=>w.setAudioMuted(!w.isAudioMuted()));
+      const pages=[...tabs.values()].filter(x=>x.kind==="browser");
+      const others=pages.filter(x=>x!==t&&!x.authorization),right=pages.slice(pages.indexOf(t)+1).filter(x=>!x.authorization);
+      sep();add("close",()=>close(t));
+      add("tabOthers",()=>others.forEach(close),!!others.length);
+      add("tabAfter",()=>right.forEach(close),!!right.length);
+    }
+    Menu.buildFromTemplate(items).popup({window:win});
+  }
   function command(action, id, value) {
+    if(action==="quote-page"){
+      const page=tabs.get(id);
+      if(page?.kind!=="browser"||!agent.citationId(page)||!page.url||page.url!==value)throw Error(msg("invalidWebAddress"));
+      return quote({name:page.title||page.url,tabTitle:page.title,tabId:agent.citationId(page),pageUrl:checked(page.url),pageTitle:page.title,quotedText:page.title});
+    }
+    if(action==="browser-menu" && tabs.get(id)?.kind==="browser")return browserMenu(tabs.get(id));
+    if(action==="quote-pane"){
+      const pane=panes.get(id),group=tabs.get(active)?.groups?.find(g=>g.id===pane?.group);
+      if(!group||!pane?.sessionId||typeof value!=="string")throw Error(msg("terminalSessionMissing"));
+      return quote({name:group.title,tabTitle:group.title,pageTitle:group.title,tabId:pane.sessionId,pageUrl:"lyra://terminal/"+pane.sessionId,sourceKind:"terminal-tab",quotedText:value.slice(-4096)});
+    }
     if (action === "download-settings") {
       if (
         tabs.get(active)?.kind !== "settings" ||
@@ -932,6 +1025,12 @@ function workspace(win, onSettings, call, home, preferences, vault) {
         );
     }
     if (action === "engine") return preferences.change(value).then(emit);
+    if (action === "builder-frame") {
+      const builder = require("./builder.cjs"), t=tabs.get(id), origin=tabs.get(active);
+      if(!builder.eligible(origin)||!builder.eligible(t)||origin.env!==t.env||win.isMinimized()||t.capturing)return;
+      t.capturing=true;
+      return builder.snapshot(t,win,()=>active===id).finally(()=>{t.capturing=false});
+    }
     if (action === "backdrop" || action === "capture-page") {
       const t = tabs.get(id);
       if (t?.authorization && action === "capture-page")
@@ -950,7 +1049,7 @@ function workspace(win, onSettings, call, home, preferences, vault) {
     if (action === "overlay") {
       const tab = tabs.get(id);
       if (tab?.kind === "browser" && tab.view && (active === id || value === 0))
-        tab.view.setVisible(value !== 1);
+        {tab.overlayHidden=value===1;tab.view.setVisible(!tab.overlayHidden);}
       return;
     }
     if (action === "manager") return open("manager");
@@ -1007,12 +1106,13 @@ function workspace(win, onSettings, call, home, preferences, vault) {
     }
     if (["split", "close-pane", "write", "resize"].includes(action)) {
       const pane = panes.get(id);
-      // xterm may deliver a final resize after a pane was removed or hidden.
-      if(action==="resize" && (!pane || pane.owner!==active || tabs.get(active)?.selected!==pane.group))return;
-      if (!pane || pane.owner !== active)
-        throw Error(msg("terminalIsInactive"));
       const tab = tabs.get(active);
-      if (tab.selected !== pane.group) throw Error(msg("terminalIsInactive"));
+      // Queued xterm events belong to the previous surface. Never retarget input.
+      if (!pane || pane.owner !== active || tab?.selected !== pane.group) {
+        if (action === "resize") return;
+        if (action === "write") return "inactive";
+        throw Error(msg("terminalIsInactive"));
+      }
       const parent = tab.groups.find((g) => g.id === pane.group);
       if (action === "close-pane") {
         return removePane(pane);
@@ -1071,6 +1171,14 @@ function workspace(win, onSettings, call, home, preferences, vault) {
     }
     if (t.kind === "files" && action === "end-language")
       return t.files(action, value);
+    if(t.kind==="files" && t.id===active && action==="quote-git"){
+      if(!["show","diff"].includes(value?.op))throw Error(msg("unsupportedOperation"));
+      return t.files("git-tools",value).then(diff=>{
+        if(tabs.get(active)!==t)throw Error(msg("folderChangedRefreshIt"));
+        const name="Git · "+(value.op==="show"?value.hash:value.scope+" "+value.path);
+        quote({name,path:t.root,kind:"directory",preview:name+"\n"+String(diff).slice(0,2048)});
+      });
+    }
     if (t.kind === "files" && t.id === active) return t.files(action, value);
     if (t.id !== active || t.kind !== "browser") return;
     if (action === "library-open")
@@ -1141,23 +1249,27 @@ function workspace(win, onSettings, call, home, preferences, vault) {
       case "manual-start":
       case "manual-end":
       case "clear-site": return (async()=>{
-        if (!w || t.authorization || !/^https?:/.test(w.getURL()) || w.getURL() !== value)
+        const target = typeof value === "object" && value ? value.url : value;
+        const confirmed = typeof value === "object" && value ? value.confirmed === true : false;
+        if (!w || t.authorization || !/^https?:/.test(w.getURL()) || w.getURL() !== target)
           throw Error(msg("siteChanged"));
         if(action !== "clear-site"){
           if(action==="manual-end")return agent.releaseManual(t);
           manualControl(t,true);
           return;
         }
-        const origin = new URL(value).origin;
-        const {response} = await require("electron").dialog.showMessageBox(win,{
-          type:"warning", title:msg("clearSite"), message:origin, detail:msg("clearSiteDetail"),
-          buttons:[msg("cancel"),msg("clearSite")],defaultId:0,cancelId:0,noLink:true
-        });
-        if(response!==1)return;
-        if(t.id!==active||w.isDestroyed()||t.view?.webContents!==w||w.getURL()!==value)
+        const origin = new URL(target).origin;
+        if(!confirmed){
+          const {response} = await require("electron").dialog.showMessageBox(win,{
+            type:"warning", title:msg("clearSite"), message:origin, detail:msg("clearSiteDetail"),
+            buttons:[msg("cancel"),msg("clearSite")],defaultId:0,cancelId:0,noLink:true
+          });
+          if(response!==1)return;
+        }
+        if(t.id!==active||w.isDestroyed()||t.view?.webContents!==w||w.getURL()!==target)
           throw Error(msg("siteChanged"));
         await w.session.clearStorageData({origin,storages:["cookies","localstorage","indexdb","cachestorage","serviceworkers"]});
-        if(!w.isDestroyed() && w.getURL()===value) w.reload();
+        if(!w.isDestroyed() && w.getURL()===target) w.reload();
         return;
       })();
       case "environment":

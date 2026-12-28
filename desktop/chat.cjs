@@ -85,15 +85,16 @@ function visible(m) {
   if (
     !m ||
     !["user", "assistant"].includes(m.role) ||
-    m.uiHidden ||
+    m.uiHidden || m.metadata?.uiHidden === true ||
     typeof m.text !== "string"
   )
     return;
-  const files = (m.metadata?.fileAttachments ?? m.fileAttachments)?.map(
-    ({ id, name }) => ({ id, name }),
-  );
+  const refs = [...(m.metadata?.fileAttachments ?? m.fileAttachments ?? []),
+    ...(m.metadata?.pageCitations ?? []), ...(m.metadata?.transcriptCitations ?? [])];
+  const files = refs.length ? refs.map(f => ({id:f.id,...(f.pageUrl?{kind:"page-cite"}:f.messageId?{kind:"cite"}:{}),name:f.name || f.preview || f.pageTitle || f.quotedText})) : undefined;
   return {
     id: m.id,
+    ...(m.turnId || m.metadata?.turnId ? {turnId:m.turnId || m.metadata.turnId} : {}),
     role: m.role,
     ...(m.role === "user" && m.rollback?.available === true
       ? { checkpoint: true }
@@ -105,7 +106,7 @@ function visible(m) {
       : {}),
   };
 }
-function chatService(call, providers, notify, notified = () => false, onRemoved = () => {}) {
+function chatService(call, providers, notify, notified = () => false, onRemoved = () => {}, ptys = () => []) {
   let confirmation;
   async function preview(sessionId, messageId) {
     if (
@@ -222,7 +223,39 @@ function chatService(call, providers, notify, notified = () => false, onRemoved 
   }
   const sources = new Map();
   let sourceMessage;
+  // Only live events establish liveness. A historical "parked" record can
+  // belong to an earlier process and must not resurrect it after restart.
+  const shells = new Map();
+  function terminals(id) {
+    return [...(shells.get(id)?.values() ?? []), ...ptys(id)];
+  }
+  function terminalsChanged(id) {
+    if (selected && selected === id) notify({ sessionId: id, terminals: terminals(id) });
+  }
   function event(e) {
+    if (e.sessionId && e.tool?.name === "shell" && e.tool.id &&
+        ["toolStarted", "toolUpdated", "toolFinished"].includes(e.kind)) {
+      const row = step(e.tool);
+      const group = shells.get(e.sessionId) ?? new Map();
+      if (e.kind === "toolStarted" || row.status === "running" || row.status === "parked") {
+        group.set(row.id, {...row, lazy:false, turn:e.turnId});
+        shells.set(e.sessionId, group);
+      } else group.delete(row.id);
+      if (!group.size) shells.delete(e.sessionId);
+      terminalsChanged(e.sessionId);
+    }
+    if (e.kind === "turnFinished" || (e.kind === "turnStateChanged" && e.state === "cancelled")) {
+      const group = shells.get(e.sessionId);
+      if (group) {
+        for (const row of group.values()) if (row.turn === e.turnId &&
+            (row.status !== "parked" || e.status === "cancelled" || e.state === "cancelled")) group.delete(row.id);
+        if (!group.size) shells.delete(e.sessionId);
+        terminalsChanged(e.sessionId);
+      }
+    }
+    if(e.sessionId && ["turnStarted","turnFinished","turnInterrupted","turnCompleted"].includes(e.kind)){
+      notify({sessionId:e.sessionId,rowState:e.kind==="turnStarted"?"running":e.kind==="turnInterrupted"?"interrupted":e.status||"completed"});
+    }
     if (e.sessionId !== selected || !selected) return;
     if (e.kind === "turnStarted") {
       sources.clear();
@@ -440,6 +473,7 @@ function chatService(call, providers, notify, notified = () => false, onRemoved 
           sessions.add(s.id);
           return {
             id: s.id,
+            running:s.status==="running" || !!s.activeTurnId,
             canBind:
               !s.archived &&
               s.status !== "running" &&
@@ -497,6 +531,7 @@ function chatService(call, providers, notify, notified = () => false, onRemoved 
     return {
       id: s.id,
       ...(temp ? { temporaryParent: temp.parent } : {}),
+      terminals: terminals(id),
       progress: progress(s),
       tokens:
         Number.isSafeInteger(s.tokenEstimate) && s.tokenEstimate >= 0
@@ -552,7 +587,7 @@ function chatService(call, providers, notify, notified = () => false, onRemoved 
       sessionId,
       rev,
       token,
-      files: new Map((r.attachments ?? []).map((f) => [f.id, f])),
+      files: new Map([...(r.attachments??[]),...(r.pageCitations??[]),...(r.transcriptCitations??[])].map((f) => [f.id, f])),
       checkpoint: {
         messageId,
         revision: r.revision,
@@ -686,7 +721,7 @@ function chatService(call, providers, notify, notified = () => false, onRemoved 
       if (rev !== revision) throw Error(msg("switchedChats"));
       if (!id) {
         const s = await call("agent.session.create", {
-          title: Array.from(text.trim().replace(/\s+/g, " "))
+          title: Array.from(text.replace(/⟦(?:file|page-cite|cite):([^⟧]+)⟧/g, (token,id)=>fileCitations.find(f=>f.id===id)?.name||token).trim().replace(/\s+/g, " "))
             .slice(0, 36)
             .join(""),
           workingDir: projects.get(project),
@@ -699,7 +734,9 @@ function chatService(call, providers, notify, notified = () => false, onRemoved 
         text,
         onlyIfIdle: true,
         ...(editCheckpoint ? { editCheckpoint } : {}),
-        fileCitations,
+        fileCitations: fileCitations.filter(ref => ref.path),
+        pageCitations: fileCitations.filter(ref => ref.pageUrl),
+        citations: fileCitations.filter(ref => ref.messageId),
       });
       if (r.sent === false) throw Error(msg("responseStillGenerating"));
       if (rev === revision) select(id);
@@ -716,6 +753,7 @@ function chatService(call, providers, notify, notified = () => false, onRemoved 
     return page(id);
   }
   return {
+    terminalsChanged,
     preview,
     restore,
     async agentDetail(parent,id,beforeMessageId){

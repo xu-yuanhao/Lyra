@@ -105,7 +105,7 @@ pub(crate) fn tool_web_fetch_with_browser_for_session(
         options.mode = lyra_agent_reader::ExtractionMode::Full;
     }
 
-    let fetch_provider = lyra_agent_reader::ReqwestFetchProvider::new();
+    let fetch_provider = super::ui_sources::Sources::default();
     let request = lyra_agent_reader::ReaderRequest {
         input: lyra_agent_reader::ReaderInput::Url(parsed_url.to_string()),
         options,
@@ -298,7 +298,10 @@ pub(crate) fn tool_web_fetch_with_browser_for_session(
     let raw = web_fetch_raw_summary(session_id, turn_id, tool_call_id, &raw);
 
     Ok(NativeToolSuccess {
-        content: web_fetch_model_content(&reader, max_chars),
+        content: match fetch_provider.preview() {
+            Some(source) => clip_chars_head_tail(&source, max_chars, "[Preview clipped]"),
+            None => web_fetch_model_content(&reader, max_chars),
+        },
         raw,
         recommended_next_action: reader.recommended_next_action,
     })

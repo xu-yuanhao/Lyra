@@ -112,7 +112,8 @@ type Profile = {
 };
 type Catalog = { templates: Profile[]; list: Profile[]; current?: Profile };
 const getThemes = () =>
-  ({ light: msg("light"), dark: msg("dark"), system: msg("system") }) as const;
+  ({ light: msg("glassLight"), dark: msg("glassDark"), lagoon: msg("lagoon"), lagoonDark:msg("lagoonDark"),
+    neutralLight: msg("neutralLight"), neutralDark: msg("neutralDark"), system: msg("system") }) as const;
 type Theme = keyof ReturnType<typeof getThemes>;
 import { Preferences, type PreferencesAPI } from "./preferences";
 import { Brain, Blocks, Plug, ChartLine } from "lucide-react";
@@ -132,6 +133,7 @@ export type API = ExtraAPI &
   PreferencesAPI & {
     dotImports: DotImportsAPI;
     dotUsage: DotUsageApi;
+    languagePreference(): Promise<string>;
     setLanguage(value: string): Promise<void>;
     theme(): Promise<Theme>;
     protectedValues(request: {
@@ -1138,7 +1140,8 @@ function Credentials({ api }: { api: API }) {
   );
 }
 function General({ api }: { api: API }) {
-  const language = useLocale();
+  useLocale();
+  const [language,setLanguage] = useState("system");
   const themes = getThemes();
   const [value, set] = useState<Theme>();
   const [busy, wait] = useState(false);
@@ -1156,6 +1159,7 @@ function General({ api }: { api: API }) {
   }
   useEffect(() => {
     void apply();
+    void api.languagePreference().then(setLanguage).catch(e=>fail(errorText(e)));
   }, [api]);
   return (
     <FieldSet>
@@ -1164,7 +1168,7 @@ function General({ api }: { api: API }) {
         <Field orientation="responsive">
           <FieldLabel htmlFor="language">{msg("language")}</FieldLabel>
           <Select
-            items={{ zh: msg("languageZh"), en: msg("languageEn") }}
+            items={{ system: msg("system"), zh: msg("languageZh"), en: msg("languageEn") }}
             value={language}
             disabled={busy}
             onValueChange={async (next) => {
@@ -1173,6 +1177,7 @@ function General({ api }: { api: API }) {
               fail("");
               try {
                 await api.setLanguage(next);
+                setLanguage(next);
               } catch (e) {
                 fail(errorText(e));
               } finally {
@@ -1185,6 +1190,7 @@ function General({ api }: { api: API }) {
             </SelectTrigger>
             <SelectContent alignItemWithTrigger={false}>
               <SelectGroup>
+                <SelectItem value="system">{msg("system")}</SelectItem>
                 <SelectItem value="zh">{msg("languageZh")}</SelectItem>
                 <SelectItem value="en">{msg("languageEn")}</SelectItem>
               </SelectGroup>

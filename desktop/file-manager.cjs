@@ -27,7 +27,7 @@ function serialize(fn) {
   preferences = result.catch(() => {});
   return result;
 }
-module.exports = function manager(call, home, active, notify, initial) {
+module.exports = function manager(call, home, active, notify, initial, quote) {
   const root = { storageRoot: path.join(home, "file-manager") };
   let transfer;
   let places,
@@ -390,6 +390,8 @@ module.exports = function manager(call, home, active, notify, initial) {
           }));
           break;
         }
+        case "quote":
+        case "copy-path":
         case "copy":
         case "cut":
         case "open":
@@ -421,6 +423,11 @@ module.exports = function manager(call, home, active, notify, initial) {
           if (stat.isSymbolicLink())
             throw Error(msg("symbolicLinksAndJunctionsAreNot"));
           if (!active()) bad();
+          if(action==="quote" || action==="copy-path"){
+            if(action==="quote")quote({path:file,name:entry.name,kind:stat.isDirectory()?"directory":"file"});
+            else require("electron").clipboard.writeText(file);
+            break;
+          }
           if (action === "copy" || action === "cut") {
             if (
               query ||

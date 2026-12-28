@@ -85,6 +85,7 @@ async function gesture(w, tabId, step, points, check, arm) {
   const host = {
     assertSharedControlCanContinue: check,
     markSyntheticInput: check,
+    preview: (point,down) => require("./builder.cjs").action(w,step.runtimeCancellation?.sessionId,{point,down,tool:"arrow"}),
     openDebuggerSessionForTarget: () => session(w),
   };
   await dispatchVisualGesture(host, {
@@ -114,7 +115,8 @@ function viewportStamp(arm) {
     globalThis.__lyraWatch?.stop();
     const watch = (globalThis.__lyraWatch = { dirty: false });
     const observer = new MutationObserver((records) => {
-      if (records.every((r) => r.target === globalThis.__lyraSurface?.layer))
+      if (records.every((r) => r.target === globalThis.__lyraSurface?.layer ||
+        (r.type==="childList" && [...r.addedNodes,...r.removedNodes].every(n=>globalThis.__lyraCanvases?.has(n)))))
         return;
       watch.stop();
     });

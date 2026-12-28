@@ -2,6 +2,14 @@ use minijinja::{AutoEscape, Environment, UndefinedBehavior};
 use serde_json::Value;
 
 const TEMPLATES: &[(&str, &str)] = &[
+    (
+        "workbench_scene.md.j2",
+        include_str!("prompts/workbench_scene.md.j2"),
+    ),
+    (
+        "desktop_browser_scene.md.j2",
+        include_str!("prompts/desktop_browser_scene.md.j2"),
+    ),
     ("kernel.md.j2", include_str!("prompts/kernel.md.j2")),
     (
         "interaction_contract.md.j2",

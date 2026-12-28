@@ -1,7 +1,23 @@
 const { randomUUID } = require("node:crypto");
 const { stripVTControlCharacters } = require("node:util");
 
-exports.create = (call, panes, open, closePane) => {
+exports.create = (call, panes, open, closePane, changed = () => {}) => {
+  // Observe PTY events without consuming the agent's read cursor.
+  const active = new Map(), timers = new Map();
+  function publish(owner) {
+    clearTimeout(timers.get(owner));
+    timers.delete(owner);
+    changed(owner);
+  }
+  function forget(id) {
+    const entry = active.get(id);
+    if (entry && active.delete(id)) publish(entry.owner);
+  }
+  function watch(owner, id, title, command, background) {
+    active.set(id, { owner, id, title, command: command.slice(0, 2048),
+      status: background ? "parked" : "running", paths: [], detail: "" });
+    publish(owner);
+  }
   const { discover } = require("./shell-profiles.cjs");
   const path = require("node:path");
   const cursors = new Map();
@@ -23,6 +39,7 @@ exports.create = (call, panes, open, closePane) => {
       await job.start;
       await invoke("close", job.sessionId);
       jobs.delete(job.sessionId);
+      forget(job.sessionId);
     } finally {
       job.closing = false;
     }
@@ -56,7 +73,14 @@ exports.create = (call, panes, open, closePane) => {
       "title",
       "cwd",
     ])
-      if (p[key] === "") delete p[key];
+      if (p[key] == null || p[key] === "" ||
+          (key === "title" && p.sessionId && typeof p.title === "string" &&
+           p.title.trim().toLowerCase() === "null")) delete p[key];
+    for (const key of ["appendNewline", "backgroundCommand", "close", "createNew"]) {
+      if (p[key] == null) continue;
+      if (p[key] === "true" || p[key] === "false") p[key] = p[key] === "true";
+      if (typeof p[key] !== "boolean") return blocked(key + " must be a boolean.");
+    }
     if (
       p.sessionId === "" &&
       (p.createNew === true ||
@@ -87,10 +111,11 @@ exports.create = (call, panes, open, closePane) => {
     if (writing && (typeof data !== "string" || data.length > 65536))
       return blocked("Invalid terminal input.");
     if (writing && p.close === true) {
-      if (!job || data || p.appendNewline)
+      if (!job || (data && data !== "\x03") || p.appendNewline)
         return blocked("Closing requires sessionId and empty chars.");
       if (job.type === "ui") await closePane(owner, id);
       else await close(job);
+      forget(id);
       return {
         target: { type: job.type },
         sessionId: id,
@@ -135,7 +160,7 @@ exports.create = (call, panes, open, closePane) => {
     }
     let launched = false;
     if (!job) {
-      if (!ui && (!data.trim() || mine.length >= 12))
+      if (!ui && !data.trim())
         return blocked(
           "Provide a command or close an unused private terminal first (limit 12).",
         );
@@ -188,17 +213,27 @@ exports.create = (call, panes, open, closePane) => {
           return blocked("Turn cancelled.");
         }
       } else {
-        const sessionId = randomUUID();
         launched = p.backgroundCommand === true;
+        // Owner queues serialize registration. Rejoin a still-live command without writing it again.
+        const key = launched && p.runtimeCancellation.turnId
+          ? JSON.stringify([p.runtimeCancellation.turnId, cwd, p.shellProfile, data]) : null;
+        const prior = key && mine.find(j => j.key === key && !j.ended && !j.closing);
+        if (prior) return {
+          target: { type: "private", sessionId: prior.sessionId },
+          running: true, shared: true, output: "",
+        };
+        if (mine.length >= 12) return blocked("Close an unused private terminal first (limit 12).");
+        const sessionId = randomUUID();
         job = {
           sessionId,
           owner,
           type: "private",
           title: "PTY " + sessionId.slice(0, 8),
           turn: p.runtimeCancellation.turnId,
-          notify: launched,
+          notify: launched, key,
         };
         jobs.set(sessionId, job);
+        watch(owner, sessionId, job.title, data, launched);
         try {
           job.start = invoke("create", sessionId, {
             cwd,
@@ -213,12 +248,15 @@ exports.create = (call, panes, open, closePane) => {
           await job.start;
         } catch (e) {
           jobs.delete(sessionId);
+          forget(sessionId);
           throw e;
         }
       }
     }
     if (stopped()) return blocked("Turn cancelled.");
     const sessionId = job.sessionId;
+    if (writing && job.type === "ui" && !job.readOnly && !active.has(sessionId))
+      watch(owner, sessionId, job.title, "", false);
     if (writing && !launched && (data || p.appendNewline)) {
       if (job.ended)
         return blocked(
@@ -273,6 +311,11 @@ exports.create = (call, panes, open, closePane) => {
     };
   }
   return {
+    snapshot(owner) {
+      return [...active.values()].filter(row => row.owner === owner)
+        .map(({owner, ...row}) => ({...row, kind:"pty"}));
+    },
+    forget,
     accepts: (method) =>
       ["terminal.list", "terminal.read", "terminal.write"].includes(method),
     run({ method, payload: p }) {
@@ -291,6 +334,7 @@ exports.create = (call, panes, open, closePane) => {
     },
     async release(owner) {
       await queues.get(owner);
+      for (const row of active.values()) if (row.owner === owner) forget(row.id);
       await Promise.allSettled(
         [...jobs.values()].filter((j) => j.owner === owner).map(close),
       );
@@ -315,6 +359,12 @@ exports.create = (call, panes, open, closePane) => {
       }
     },
     event(e) {
+      const row = active.get(e.sessionId);
+      if (row && e.kind === "exit") forget(e.sessionId);
+      if (row && e.kind === "data" && typeof e.data === "string") {
+        row.detail = (row.detail + e.data).slice(-8192);
+        if (!timers.has(row.owner)) timers.set(row.owner, setTimeout(() => publish(row.owner), 200));
+      }
       if (e.kind === "data" || e.kind === "exit")
         for (const done of waiting.get(e.sessionId) ?? []) done();
       const j = jobs.get(e.sessionId);
@@ -327,6 +377,7 @@ exports.create = (call, panes, open, closePane) => {
         void call("agent.action.poke", {
           sessionId: j.owner,
           reason: "terminal_command_completed",
+          runtimeTurnId: j.turn,
           terminal: {
             sessionId: j.sessionId,
             commandId: j.sessionId,

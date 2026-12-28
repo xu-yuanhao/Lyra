@@ -1,7 +1,23 @@
 import { msg, useLocale } from "./locale";
+import { errorText } from "./shared";
 import { find } from "linkifyjs";
-import { createContext, useContext, useState } from "react";
-import { defaultRemarkPlugins } from "streamdown";
+import {
+  createContext,
+  isValidElement,
+  useContext,
+  useState,
+  type ComponentProps,
+} from "react";
+import {
+  CodeBlockContainer,
+  CodeBlockCopyButton,
+  CodeBlockDownloadButton,
+  CodeBlockHeader,
+  defaultComponents,
+  defaultRemarkPlugins,
+  useIsCodeFenceIncomplete,
+} from "streamdown";
+import { useSourceLines } from "./use-source-lines";
 import {
   HoverCard,
   HoverCardTrigger,
@@ -24,10 +40,14 @@ export const OpenLink = createContext<{
 } | null>(null);
 function Options({
   path,
+  hints,
   url,
+  inline,
   onMenu,
   children,
 }: {
+  inline?: boolean;
+  hints?: string[];
   path?: string;
   url?: string;
   onMenu?: (v: boolean) => void;
@@ -40,9 +60,9 @@ function Options({
   function choose(target: string) {
     void (
       path
-        ? api.openFileTarget(path, target, project, session)
+        ? api.openFileTarget(path, target, project, session, hints)
         : api.openLink(url!, target)
-    ).catch((e) => fail(String(e)));
+    ).catch((e) => fail(errorText(e)));
   }
   return (
     <DropdownMenu
@@ -58,11 +78,11 @@ function Options({
       <DropdownMenuTrigger
         openOnHover={!!path}
         aria-label={path || url}
-        render={<Button variant="secondary" size="xs" className="max-w-full" />}
+        render={inline?<Button variant="link" className="inline h-auto max-w-full p-0 text-start whitespace-normal wrap-anywhere text-inherit"/>:<Button variant="secondary" size="xs" className="max-w-full" />}
       >
-        <span className="truncate">{children}</span>
+        {inline?children:<span className="truncate">{children}</span>}
       </DropdownMenuTrigger>
-      <DropdownMenuContent>
+      <DropdownMenuContent className="w-48 max-w-[85vw]">
         {path ? (
           <>
             <DropdownMenuItem onClick={() => choose("manager")}>
@@ -144,9 +164,17 @@ function repairLiteral(this: unknown) {
 }
 function fileReferences() {
   return (root: Node) => {
+    const hints = new Set<string>();
+    function collect(node: Node) {
+      if (node.type === "inlineCode" && node.value && hints.size < 8 &&
+          /^(?:[a-z]:[\\/]|\/(?!\/))/i.test(node.value) && node.value.length <= 512)
+        hints.add(node.value);
+      node.children?.forEach(collect);
+    }
+    collect(root);
     const link = (raw: string, children: Node[]): Node => ({
       type: "link",
-      url: "#lyra-file=" + encodeURIComponent(raw),
+      url: "#lyra-file=" + encodeURIComponent(raw) + [...hints].map(h => "&dir=" + encodeURIComponent(h)).join(""),
       children,
     });
     const pathPattern =
@@ -200,6 +228,11 @@ function fileReferences() {
       for (const m of value.matchAll(pathPattern)) {
         const raw = m[0].replace(/[.!:]+$/, "");
         if (!raw || raw.startsWith("//") || raw.includes("://")) continue;
+        // Ordinary prose uses slashes for alternatives. Require a file
+        // suffix for unmarked relative paths. Explicit links and code retain directories.
+        if (n.type === "text" && /[/\\]/.test(raw) &&
+            !/^(?:[a-z]:[\\/]|\.{1,2}[\\/]|~\/)/i.test(raw) &&
+            !/[\\/][^\\/]+\.[a-z0-9_-]{1,16}(?::\d+){0,2}$/i.test(raw)) continue;
         if (m.index > start)
           result.push({ type: n.type, value: value.slice(start, m.index) });
         result.push(link(raw, [{ type: n.type, value: raw }]));
@@ -229,6 +262,7 @@ export function Citation({ source }: { source: Source }) {
   const host = hostname(source.url);
   const open = useContext(OpenLink);
 
+
   return (
     <HoverCard open={!menu && preview} onOpenChange={setPreview}>
       <HoverCardTrigger
@@ -247,21 +281,12 @@ export function Citation({ source }: { source: Source }) {
           {host}
         </Options>
       </HoverCardTrigger>
-      <HoverCardContent className="flex w-64 flex-col gap-1 wrap-anywhere">
-        <div className="font-medium">{source.title}</div>
-        <p className="text-muted-foreground">{source.description}</p>
-        <a
-          href={source.url}
-          onClick={(event) => {
-            event.preventDefault();
-            void open?.api
-              .openLink(source.url)
-              .catch((e) => open.fail(String(e)));
-          }}
-          target="_blank"
-          rel="noreferrer"
-          className="text-xs text-muted-foreground underline-offset-4 hover:underline"
-        >
+      <HoverCardContent className="flex w-64 max-w-[85vw] max-h-[min(14rem,45vh)] flex-col gap-1 overflow-hidden wrap-anywhere">
+        <div className="line-clamp-2 shrink-0 font-medium">{source.title}</div>
+        <p className="line-clamp-4 min-h-0 overflow-hidden text-muted-foreground">{source.description?.replace(/<\/?(?:sup|sub|em|strong|b|i|br)\s*\/?>/gi," ")}</p>
+        <a href={source.url} target="_blank" rel="noreferrer"
+          onClick={event=>{event.preventDefault();void open?.api.openLink(source.url).catch(e=>open.fail(errorText(e)))}}
+          className="shrink-0 truncate text-xs text-muted-foreground underline-offset-4 hover:underline">
           {host}
           <span className="sr-only"> {msg("opensInANewLyraTab")}</span>
         </a>
@@ -287,7 +312,7 @@ function Reference({
   if (open && href?.startsWith("#lyra-file=")) {
     try {
       return (
-        <Options path={decodeURIComponent(href.slice(11))}>{children}</Options>
+        <Options path={decodeURIComponent(href.slice(11).split("&dir=")[0])} hints={href.split("&dir=").slice(1).map(decodeURIComponent)}>{children}</Options>
       );
     } catch {
       return <>{children}</>;
@@ -343,11 +368,97 @@ function OutputTable({ children }: React.ComponentProps<"table">) {
     </div>
   );
 }
-export const richComponents = { a: Reference, table: OutputTable };
+type CodeProps = ComponentProps<"code"> & {
+  node?: unknown;
+  "data-block"?: string;
+};
+
+// Render Streamdown fenced code blocks inside the official shadcn ScrollArea.
+function OutputCode({ node, className, children, ...props }: CodeProps) {
+  const isBlock = "data-block" in props;
+  const language = className?.match(/language-([^\s]+)/)?.at(1) ?? "";
+  if (!isBlock || language === "mermaid") {
+    const DefaultCode = defaultComponents.code;
+    return DefaultCode ? (
+      <DefaultCode node={node as never} className={className} {...props}>
+        {children}
+      </DefaultCode>
+    ) : (
+      <code className={className} {...props}>
+        {children}
+      </code>
+    );
+  }
+  const raw =
+    isValidElement<{ children?: unknown }>(children) &&
+    typeof children.props.children === "string"
+      ? children.props.children
+      : typeof children === "string"
+        ? children
+        : "";
+  return <HighlightedCode raw={raw} language={language} className={className} />;
+}
+
+function HighlightedCode({
+  raw,
+  language,
+  className,
+}: {
+  raw: string;
+  language: string;
+  className?: string;
+}) {
+  const isIncomplete = useIsCodeFenceIncomplete();
+  const lines = useSourceLines(raw, language);
+  return (
+    <CodeBlockContainer
+      dir="ltr"
+      isIncomplete={isIncomplete}
+      language={language}
+      className={className}
+    >
+      <CodeBlockHeader language={language} />
+      <div className="pointer-events-none absolute top-2 right-2 z-10 flex items-center">
+        <div
+          className="pointer-events-auto flex shrink-0 items-center gap-2 rounded-md border border-sidebar bg-sidebar/80 px-1.5 py-1 supports-[backdrop-filter]:bg-sidebar/70 supports-[backdrop-filter]:backdrop-blur"
+          data-streamdown="code-block-actions"
+        >
+          <CodeBlockDownloadButton code={raw} language={language} />
+          <CodeBlockCopyButton code={raw} />
+        </div>
+      </div>
+      <ScrollArea className="rounded-md border border-border bg-background">
+        <div
+          className="w-max min-w-full p-4 text-sm"
+          data-language={language}
+          data-streamdown="code-block-body"
+        >
+          <pre className="font-mono leading-relaxed">
+            <code>
+              {lines.map((line, index) => (
+                <span key={index} className="block">
+                  {line}
+                </span>
+              ))}
+            </code>
+          </pre>
+        </div>
+        <ScrollBar orientation="horizontal" />
+      </ScrollArea>
+    </CodeBlockContainer>
+  );
+}
+
+export const richComponents = {
+  a: Reference,
+  table: OutputTable,
+  code: OutputCode,
+};
 
 // Preserve the user's plain text without treating it as generated Markdown.
 export function UserText({ text }: { text: string }) {
   useLocale();
+  const open=useContext(OpenLink);
   const parts: React.ReactNode[] = [];
   let offset = 0;
   const code = /(```[\s\S]*?(?:```|$)|`[^`\n]*`)/g;
@@ -359,13 +470,18 @@ export function UserText({ text }: { text: string }) {
     }
     let cursor = 0;
     for (const link of find(segment, "url", { defaultProtocol: "https" })) {
+      const url=URL.parse(link.href);
+      if(!open||!url||!["https:","http:"].includes(url.protocol)||url.username||url.password)continue;
+      // Preserve the exact text in user messages. Linkify includes adjacent
+      // Han prose in ASCII paths; stop before it, without shortening the label.
+      const label=link.value.replace(/^((?:https?:\/\/)?[a-z0-9.-]+\/[\x21-\x7e]+)\p{Script=Han}.*$/iu,"$1");
+      const href=label===link.value?link.href:find(label,"url",{defaultProtocol:"https"})[0]?.href;
+      if(!href)continue;
       parts.push(
-        segment.slice(cursor, link.start),
-        <Reference key={offset + link.start} href={link.href}>
-          {link.value}
-        </Reference>,
+        segment.slice(cursor,link.start),
+        <Options key={offset+link.start} url={href} inline>{label}</Options>,
       );
-      cursor = link.end;
+      cursor=link.start+label.length;
     }
     parts.push(segment.slice(cursor));
     offset += segment.length;

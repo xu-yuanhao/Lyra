@@ -62,7 +62,43 @@ async function browse(url, name) {
     });
   });
 }
-async function locate(raw, root) {
+// Rust canonicalize returns extended drive paths on Windows; Node's realpath
+// can return normal drive paths. Compare both in the same namespace.
+function localPath(value) {
+  return process.platform === "win32" ? value.replace(/^\\\\\?\\(?=[a-z]:\\)/i,"") : value;
+}
+async function locate(raw, root, hints = []) {
+  root = localPath(root);
+  const { msg } = require("./locale.cjs");
+  try {
+    return await resolveTarget(raw, root);
+  } catch (error) {
+    if (["ENOENT","ENOTDIR"].includes(error.code)) {
+      // Only use explicit directories from this message. Never search the disk
+      // or silently choose between two identically named files.
+      if (Array.isArray(hints) && typeof raw === "string" && !path.isAbsolute(raw) &&
+          !raw.split(/[\\/]/).includes("..")) {
+        const candidates = new Map();
+        for (const hint of new Set(hints.slice(0,8))) {
+          if (typeof hint !== "string" || !path.isAbsolute(hint)) continue;
+          const dir = await resolveTarget(hint, root).catch(() => null);
+          if (!dir || dir.key) continue;
+          const relative = path.relative(root, dir.folder);
+          if (relative.startsWith("..") || path.isAbsolute(relative)) continue;
+          const match = await resolveTarget(raw, dir.folder).catch(() => null);
+          if (!match) continue;
+          const key = path.relative(root, match.file);
+          if (!key.startsWith("..") && !path.isAbsolute(key))
+            candidates.set(match.file, match.key ? {...match,root,key:key.split(path.sep).join("/")} : match);
+        }
+        if (candidates.size === 1) return candidates.values().next().value;
+      }
+      throw Error(msg("targetMissing"));
+    }
+    throw Error(msg(["EPERM","EACCES"].includes(error.code) ? "accessDenied" : "fileUnavailable"));
+  }
+}
+async function resolveTarget(raw, root) {
   if (
     typeof raw !== "string" ||
     !raw ||
@@ -70,12 +106,13 @@ async function locate(raw, root) {
     /^(?:[\\/]{2}|[a-z]+:\/\/)|[\x00-\x1f]/i.test(raw)
   )
     throw Error("Invalid path");
+  if (process.platform === "win32") raw = raw.replace(/^\/(?=[a-z]:[\\/])/i, "");
   if (/^~[\\/]/.test(raw))
     raw = path.join(require("node:os").homedir(), raw.slice(2));
-  const input = raw.replace(/(?:#L\d+(?:C\d+)?|:\d+(?::\d+)?)$/, "");
+  const input = raw.replace(/(?:#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?|:\d+(?::\d+)?)$/, "");
   if (input.replace(/^[a-z]:[\\/]/i, "").includes(":"))
     throw Error("Invalid path");
-  const file = await fs.realpath(path.resolve(root, input));
+  const file = localPath(await fs.realpath(path.resolve(root, input)));
   const stat = await fs.stat(file);
   if (stat.isDirectory()) return { file, folder: file, root: file };
   if (!stat.isFile()) throw Error("Invalid file");

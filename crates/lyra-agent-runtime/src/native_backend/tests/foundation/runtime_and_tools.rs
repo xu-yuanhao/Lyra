@@ -208,7 +208,7 @@ fn native_backend_rejects_rebinding_a_session_already_bound_to_a_project() {
         .expect("read session");
     assert_eq!(
         read["workingDir"].as_str(),
-        Some(first.path().display().to_string().as_str())
+        Some(first.path().canonicalize().unwrap().display().to_string().as_str())
     );
 }
 
@@ -1272,13 +1272,8 @@ fn model_request_injects_lyra_identity_and_tools() {
     let system_prompt = request.messages[0]["content"]
         .as_str()
         .expect("system prompt");
-    assert!(system_prompt.contains("Work on this real computer"));
-    assert!(system_prompt.contains("Translate the request into observable success criteria"));
-    assert!(system_prompt.contains("Fix bugs at the shared root cause"));
-    assert!(
-        system_prompt
-            .contains("Ordinary text questions are only for non-blocking or final communication")
-    );
+    assert!(system_prompt.contains("You are Lyra, a general-purpose AI agent."));
+    assert!(system_prompt.contains("Verify assumptions against evidence."));
     let names = request
         .tools
         .iter()
@@ -1493,7 +1488,6 @@ fn provider_visible_tool_schema_snapshot_is_curated_runtime_surface() {
                         || name == "web_fetch"
                         || name == "design_reference"
                         || name == "design_extract_reference"
-                        || name == "design_quality"
                         || name == "browser_navigate"
                         || name == "browser_read"
                         || name == "browser_map"
@@ -1541,9 +1535,9 @@ fn provider_visible_tool_schema_snapshot_is_curated_runtime_surface() {
         );
         assert!(
             read_file
-                .pointer("/function/parameters/properties/endLine/description")
+                .pointer("/function/parameters/properties/offset/description")
                 .and_then(Value::as_str)
-                .is_some_and(|description| description.contains("startLine"))
+                .is_some_and(|description| description.contains("1-based"))
         );
         let tools=assemble_provider_tools(&json!({"discoveredToolNames":["plan_begin","plan_write","plan_finalize","plan_revise"]}),None,None);
         let plan_begin = tools
@@ -1755,7 +1749,7 @@ fn model_tool_execution_records_workbench_activity() {
     assert_eq!(read["tools"][0]["status"], "completed");
 }
 #[test]
-fn terminal_read_tool_fs_path_is_removed() {
+fn terminal_read_tool_fs_routes_to_owned_terminal() {
     let backend = LyraAgentBackend;
     let created = backend
         .call_agent_method(
@@ -1793,16 +1787,9 @@ fn terminal_read_tool_fs_path_is_removed() {
             json!({ "sessionId": "terminal-session-1" }),
         ),
     );
-    assert_eq!(
-        output.pointer("/error/code").and_then(Value::as_str),
-        Some("tool_not_found")
-    );
-    assert!(
-        captured_payload
-            .lock()
-            .expect("captured payload lock")
-            .is_none()
-    );
+    assert!(output.get("error").is_none_or(Value::is_null),"{output}");
+    let captured = captured_payload.lock().expect("captured payload");
+    assert_eq!(captured.as_ref().unwrap()["sessionId"], "terminal-session-1");
 }
 #[test]
 fn terminal_activity_summary_includes_full_output_path_for_projected_memory() {

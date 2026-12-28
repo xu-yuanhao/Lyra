@@ -10,6 +10,7 @@ export type Capability = {
 export type ProjectSetup = { skills: Capability[]; mcp: Capability[] };
 export type Collection = "all" | "active" | "saved" | "archived";
 export type Row = {
+  running?:boolean;
   canBind?:boolean;
   archived: boolean;
   saved: boolean;
@@ -17,10 +18,14 @@ export type Row = {
   id: string;
   title: string;
 };
-export type FileRef = { id: string; name: string };
+export type FileRef = { id: string; name: string; kind?: "page-cite"|"cite"|"file" };
 export type Source = { url: string; title: string; description: string };
 export type Task = { title: string; status: string };
 export type Step = Task & {
+  shell?:string;
+  preview?: string;
+  kind?: string;
+  answer?: string;
   agentId?: string;
   id: string;
   lazy?: boolean;
@@ -44,6 +49,7 @@ export type Gate = {
   busy: boolean;
 };
 export type MessageData = {
+  turnId?: string;
   checkpoint?: boolean;
   reasoning?: string;
   leadingSteps?:number;
@@ -57,6 +63,7 @@ export type MessageData = {
 export type Page = {
   temporaryParent?: string;
   tokens?: number;
+  terminals?: Step[];
   progress?: Progress;
   id: string;
   messages: MessageData[];
@@ -70,6 +77,7 @@ export type Inbox = {
   revision: number;
   unread: number;
   rows: {
+    outcome?:string;
     proactiveId?: string;
     openReady?: boolean;
     id: string;
@@ -82,10 +90,13 @@ export type Inbox = {
   }[];
 };
 export type Update = {
+  reference?: FileRef;
+  rowState?: string;
   inbox?: Inbox;
   openSession?: string;
   step?: Step;
   reasoningDelta?: string;
+  terminals?: Step[];
   progress?: Progress;
   projectsChanged?:boolean; gatesChanged?: boolean;
   sources?: Source[];
@@ -119,8 +130,12 @@ export type RecoveryPreview = {
   allowFiles: boolean;
 };
 export type API = {
- adminSession(action:"status"|"enable"|"clear",password?:string):Promise<{active:boolean;native:boolean}>;
- policy(mode?:"approval"|"full_auto"|"autonomous"):Promise<"approval"|"full_auto"|"autonomous"|"custom">;
+  seenCompletions():string[];
+  saveSeenCompletions(ids:string[]):void;
+  readDraft(key: string): string;
+  saveDraft(key: string, value: string): void;
+ adminSession(action:"status"|"enable"|"clear",password?:string,confirmed?:boolean):Promise<{active:boolean;native:boolean}>;
+ policy(mode?:"approval"|"full_auto"|"autonomous",confirmed?:boolean):Promise<"approval"|"full_auto"|"autonomous"|"custom">;
   deleteSession: import("./dot-session-delete").DotSessionDeleteApi;
   temporary(parent: string): Promise<string>;
   projectSetup(
@@ -156,7 +171,7 @@ export type API = {
   ): Promise<void>;
   openLink(url: string,target?:string): Promise<void>;
   browsers():Promise<string[]>;
-  openFileTarget(path:string,target:string,project:string,session:string):Promise<void>;
+  openFileTarget(path:string,target:string,project:string,session:string,hints?:string[]):Promise<void>;
   terminal(project?: string): Promise<void>;
   manager(): Promise<void>;
   projectTool(
@@ -168,6 +183,9 @@ export type API = {
   browser(): Promise<void>;
   settings(): Promise<void>;
   pasteImage(bytes: Uint8Array): Promise<FileRef[]>;
+  dropReference(token:string):Promise<void>;
+  dropFiles(files:File[]):Promise<FileRef[]|null>;
+  quoteMessage(id:string,role:string,text:string,selection:boolean):Promise<void>;
   pickFiles(): Promise<FileRef[]>;
   releaseFiles(ids: string[]): Promise<void>;
   effort(value: string): Promise<Models>;

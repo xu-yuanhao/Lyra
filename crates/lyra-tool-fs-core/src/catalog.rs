@@ -212,13 +212,8 @@ fn examples_for(domain: &str, operation: &str, title: &str) -> Vec<String> {
             "根据参考网站提取颜色、字体、间距、面积占比和素材证据。",
         ],
         ("design", "read") => vec![
-            "List curated DESIGN.md references, then read the closest matching brand.",
-            "先列出内置设计参考，再读取匹配的 DESIGN.md。",
-        ],
-        ("design", "quality") => vec![
-            "Audit a frontend source directory for contextual UI/UX quality leads.",
-            "Audit a rendered page for overflow, hierarchy, motion, material, and accessibility issues.",
-            "审查前端源码和实际渲染页面中的模板化、布局、动效与可访问性问题。",
+            "Read an optional brand analysis for a matching surface.",
+            "按需查阅同类产品的品牌分析。",
         ],
         ("browser", "read") => vec![
             "Read the visible browser page text.",
@@ -522,7 +517,7 @@ fn input_schema_for(path: &str, domain: &str, operation: &str) -> Value {
                 (
                     "brand",
                     string(
-                        "Brand name to read (required when action=read). Call action=list first to see available brands.",
+                        "Brand name to read (required when action=read). List only if unknown.",
                     ),
                 ),
             ],
@@ -584,96 +579,6 @@ fn input_schema_for(path: &str, domain: &str, operation: &str) -> Value {
                 ),
             ],
             &["url"],
-        ),
-        ("design", "quality") => object_schema(
-            [
-                (
-                    "action",
-                    json!({
-                        "type": "string",
-                        "enum": ["list_rules", "read_rule", "audit_source", "audit_rendered"],
-                        "default": "list_rules",
-                        "description": "Inspect the native rule catalog or audit frontend source/rendered DOM."
-                    }),
-                ),
-                ("ruleId", string("Rule id required by action=read_rule.")),
-                (
-                    "path",
-                    string("Workspace-relative source path. Defaults to the workspace root."),
-                ),
-                (
-                    "includeGlobs",
-                    string_array("Optional source include globs."),
-                ),
-                (
-                    "excludeGlobs",
-                    string_array("Optional source exclude globs."),
-                ),
-                (
-                    "categories",
-                    string_array("Optional rule category filters."),
-                ),
-                ("ruleIds", string_array("Optional exact rule id filters.")),
-                (
-                    "surfaceKind",
-                    json!({
-                        "type": "string",
-                        "enum": ["auto", "product_ui", "marketing", "docs", "editorial"],
-                        "default": "auto",
-                        "description": "Calibrate rule applicability and contextual confidence for the target surface."
-                    }),
-                ),
-                (
-                    "url",
-                    string("Rendered page URL required by action=audit_rendered."),
-                ),
-                (
-                    "targetSelector",
-                    string("Optional CSS selector limiting rendered inspection."),
-                ),
-                (
-                    "viewport",
-                    json!({
-                        "type": "object",
-                        "properties": {
-                            "width": { "type": "integer", "minimum": 240 },
-                            "height": { "type": "integer", "minimum": 240 },
-                            "deviceScaleFactor": { "type": "number", "minimum": 0.5, "maximum": 4 }
-                        },
-                        "required": ["width", "height"],
-                        "additionalProperties": false
-                    }),
-                ),
-                (
-                    "maxFiles",
-                    json!({ "type": "integer", "minimum": 1, "maximum": 10000, "default": 2000 }),
-                ),
-                (
-                    "maxElements",
-                    json!({ "type": "integer", "minimum": 50, "maximum": 3000, "default": 1200 }),
-                ),
-                (
-                    "maxFindings",
-                    json!({ "type": "integer", "minimum": 1, "maximum": 1000, "default": 100 }),
-                ),
-                (
-                    "includeScreenshot",
-                    json!({ "type": "boolean", "default": false }),
-                ),
-                (
-                    "trustedLocal",
-                    json!({
-                        "type": "boolean",
-                        "default": false,
-                        "description": "Allow an explicitly trusted local file: URL for audit_rendered."
-                    }),
-                ),
-                (
-                    "timeoutMs",
-                    json!({ "type": "integer", "minimum": 250, "maximum": 120000, "default": 20000 }),
-                ),
-            ],
-            &[],
         ),
         ("filesystem", "list") => object_schema(
             [

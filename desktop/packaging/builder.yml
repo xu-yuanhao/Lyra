@@ -1,0 +1,40 @@
+appId: com.lyra.desktop
+productName: Lyra
+electronVersion: 43.6.0
+asar: false
+npmRebuild: false
+directories:
+  output: ../out
+  buildResources: ../assets
+extraResources:
+  - from: ../native
+    to: .
+artifactName: Lyra-${version}-${os}-${arch}.${ext}
+icon: ../assets/icon.png
+win:
+  target: nsis
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  perMachine: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  deleteAppDataOnUninstall: false
+  runAfterFinish: false
+  installerLanguages: [en_US, zh_CN]
+  license: LICENSE
+mac:
+  target: dmg
+  category: public.app-category.productivity
+  identity: null
+dmg:
+  window:
+    width: 540
+    height: 360
+  contents:
+    - {x: 135, y: 170}
+    - {x: 405, y: 170, type: link, path: /Applications}
+linux:
+  category: Utility
+  target: [AppImage, deb, rpm]
+  executableName: lyra

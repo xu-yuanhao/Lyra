@@ -1,6 +1,26 @@
 use super::*;
 
 #[test]
+fn write_conflict_preserves_original_and_accepts_a_fresh_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let target = temp.path().join("healthcheck.ps1");
+    fs::write(&target, "original").unwrap();
+    let created = LyraAgentBackend
+        .call_agent_method("agent.session.create", json!({"workingDir":temp.path()}))
+        .unwrap();
+    let id = created["id"].as_str().unwrap();
+    let turn = start_test_runtime_turn(id);
+    let mut input = json!({"path":"healthcheck.ps1","content":"new","overwrite":false});
+    let err = tool_file_write(id, &turn, "conflict", &input).unwrap_err();
+    assert_eq!(err.code, "file_exists");
+    assert_eq!(err.detail.unwrap()["changed"], false);
+    assert_eq!(fs::read_to_string(target).unwrap(), "original");
+    input["path"] = json!("fresh.ps1");
+    tool_file_write(id, &turn, "fresh", &input).unwrap();
+    assert_eq!(fs::read_to_string(temp.path().join("fresh.ps1")).unwrap(), "new");
+}
+
+#[test]
 fn file_read_can_continue_past_the_default_byte_window_and_reports_eof() {
     let temp = tempfile::tempdir().unwrap();
     let text = (1..=12_000)
@@ -85,6 +105,15 @@ fn native_file_tools_enforce_policy_budgets_edits_and_patch_artifacts() {
     let session_id = created["id"].as_str().expect("session id").to_string();
     let turn_id = start_test_runtime_turn(&session_id);
     let cancellation = CancellationToken::new();
+    let missed = tools::tool_file_multiedit(
+        &session_id, &turn_id, "missing-anchor",
+        &json!({"path":"first.txt","edits":[
+            {"oldString":"one","newString":"first"},
+            {"oldString":"absent","newString":"second"}
+        ]}),
+    ).err().unwrap();
+    assert!(missed.message.contains("first.txt edit 2/2"));
+    assert_eq!(fs::read_to_string(temp.path().join("first.txt")).unwrap(), "one");
     let tool_fs_list = execute_model_tool_sync(
         &session_id,
         &turn_id,
@@ -593,6 +622,35 @@ fn grep_accepts_a_file_path_without_enotdir() {
 }
 
 #[test]
+fn glob_explicit_paths_and_discovery_have_separate_boundaries() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for name in ["root.rs", "src/lib.rs", ".config/info", ".git/HEAD", ".git/refs/main", "out/tmp.rs"] {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "").unwrap();
+    }
+    fs::write(root.join(".gitignore"), "out/\n").unwrap();
+    let created = LyraAgentBackend.call_agent_method(
+        "agent.session.create", json!({"workingDir":root})
+    ).unwrap();
+    let find = |base: &str, pattern: &str, hidden: bool| {
+        tool_file_glob(created["id"].as_str().unwrap(),
+            &json!({"root":base,"pattern":pattern,"includeHidden":hidden})).unwrap().content
+    };
+    assert_eq!(find(".", "*", false), "root.rs");
+    assert_eq!(find(".", "**/*.rs", false), "root.rs\nsrc/lib.rs");
+    assert_eq!(find("src", "*.rs", false), "src/lib.rs");
+    assert_eq!(find(".", ".git/*", false), ".git/HEAD");
+    assert_eq!(find(".git", "*", false), ".git/HEAD");
+    assert_eq!(find(".", ".git/**/*", false), ".git/HEAD\n.git/refs/main");
+    let broad = find(".", "**/*", true);
+    assert!(broad.contains(".config/info"));
+    assert!(!broad.contains(".git/HEAD"));
+    assert!(!broad.contains("out/tmp.rs"));
+}
+
+#[test]
 fn glob_recursive_prefix_matches_root_level_files() {
     // glob-0.3 Pattern::matches cannot match `**/` against zero directories,
     // so `**/*.rs` used to silently miss files at the workspace root.
@@ -607,6 +665,10 @@ fn glob_recursive_prefix_matches_root_level_files() {
         )
         .unwrap();
     let session_id = created["id"].as_str().unwrap();
+    let top = tool_file_glob(session_id, &json!({"pattern":"*","includeHidden":true})).unwrap();
+    assert_eq!(top.content, "root.rs");
+    let multi = tool_file_glob(session_id, &json!({"pattern":"**/*.{rs,txt}","limit":1})).unwrap();
+    assert_eq!(multi.raw["matches"].as_array().unwrap().len(), 1);
     let result = tool_file_glob(session_id, &json!({ "pattern": "**/*.rs" })).unwrap();
     let paths: Vec<String> = result.raw["matches"]
         .as_array()

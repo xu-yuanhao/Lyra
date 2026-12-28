@@ -58,7 +58,6 @@ mod artifacts;
 mod browser_adapter;
 mod browser_concurrency;
 mod clarification_adapter;
-mod design_quality;
 mod design_reference;
 mod dispatcher;
 mod file;
@@ -86,6 +85,7 @@ mod todo;
 pub(crate) mod tool_fs;
 pub(crate) mod tool_search;
 mod user_action;
+mod ui_sources;
 mod web;
 mod web_jobs;
 mod web_summary;
@@ -93,7 +93,7 @@ mod workbench_adapter;
 
 pub(crate) use self::{
     artifact::*, artifacts::*, browser_adapter::*, browser_concurrency::*,
-    clarification_adapter::*, design_quality::*, design_reference::*, dispatcher::*, file::*,
+    clarification_adapter::*, design_reference::*, dispatcher::*, file::*,
     host_executor::*, lsp::*, mcp_adapter::*, media::*, memory_adapter::*, native_executor::*,
     native_helpers::*, page_snapshot::*, permission_policy::*, plan::*, quality_gate::*, search::*,
     shell::*, shell_kind::*, skill_adapter::*, streaming_diff_preview::*,

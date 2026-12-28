@@ -2,7 +2,7 @@ use super::*;
 
 const MEMORY_AGENT_EVENT_PROMPT: &str = r#"You are Lyra's background memory maintenance agent.
 
-Inspect the verified runtime event and return compact JSON describing durable memory candidates only when the event contains reusable facts. Ignore transient command output, secrets, and one-off task chatter.
+Inspect the verified runtime event and return compact JSON describing durable memory candidates only when the event contains reusable facts. Global is for durable user facts and cross-project preferences. Keep repository decisions and conventions project-scoped. Omit secrets, task progress, completion reports and tool output.
 
 Return only:
 {
@@ -161,7 +161,14 @@ pub(crate) fn memory_candidate_from_agent_json(
         return None;
     }
     let category = normalize_memory_category(string_field(candidate, "category").as_deref());
-    let scope = normalize_memory_scope(string_field(candidate, "scope").as_deref());
+    // Automatic extraction must never promote a project fact by omission.
+    // Manual choices go through memory_scope::write_scope separately.
+    let scope = match (category.as_str(), string_field(candidate, "scope").as_deref()) {
+        ("project", _) | (_, Some("project")) => "project",
+        (_, Some("global")) => "global",
+        ("user_profile", None) => "global",
+        _ => return None,
+    }.to_owned();
     let confidence = candidate
         .get("confidence")
         .and_then(Value::as_f64)
@@ -245,13 +252,6 @@ fn normalize_memory_category(value: Option<&str>) -> String {
             value.unwrap_or("other").to_string()
         }
         _ => "other".to_string(),
-    }
-}
-
-fn normalize_memory_scope(value: Option<&str>) -> String {
-    match value {
-        Some("project") => "project".to_string(),
-        _ => "global".to_string(),
     }
 }
 

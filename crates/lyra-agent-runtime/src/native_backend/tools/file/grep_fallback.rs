@@ -28,14 +28,14 @@ pub(super) fn fallback_file_grep(
     };
     let glob_matcher = glob.map(|raw| glob::Pattern::new(raw).ok());
     let search_file = absolute_root.is_file();
-    let mut files = Vec::new();
-    if search_file {
-        files.push(absolute_root.to_path_buf());
-    } else if let Err(error) =
-        collect_workspace_files(absolute_root, absolute_root, true, 5_000, &mut files)
-    {
-        return Err(error);
-    }
+    let files = ignore::WalkBuilder::new(absolute_root)
+        .follow_links(false)
+        .filter_entry(|e| e.depth()==0 || !matches!(e.file_name().to_str(), Some("target" | "node_modules" | ".git")))
+        .build()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
+        .map(|e| e.into_path())
+        .take(5000);
     let display_root = if search_file {
         absolute_root.parent().unwrap_or(absolute_root)
     } else {

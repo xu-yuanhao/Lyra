@@ -1,7 +1,7 @@
 const { execFileSync } = require("node:child_process");
 const path = require("node:path");
 const cwd = path.join(__dirname, "../vendor/genoffice/native/xlsx-engine");
-execFileSync(
+if (!process.env.LYRA_PREBUILT_XLSX) execFileSync(
   "cargo",
   ["build", "--locked", "--release", "--target-dir", "target"],
   { cwd, stdio: "inherit", windowsHide: true },

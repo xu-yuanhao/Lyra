@@ -9,16 +9,28 @@ function step(t) {
         (v) =>
           typeof v === "string" && /\n\s*at .+:\d+:\d+/.test(v.slice(0, 8192)),
       )) ||
+    (out?.raw?.rendererHint === "plan" && text(out.raw.markdown)) ||
     text(out?.content) ||
     text(out?.error?.message) ||
     text(out?.stderr) ||
     text(out?.raw?.stderr);
+  const input = t.input ?? {};
+  const answer = t.name === "clarification" ? text(out?.answer) : "";
+  // Only project displayable fields. Never serialize the full argument object.
+  const preview = [t.reviewDecision === "approved" && msg("planApproved"),input.command,input.question,input.path,input.filePath,input.query,
+    input.pattern,input.url,input.description,input.title,input.target,input.name,
+    input.symbol,input.selector,input.optionLabel,input.relativePath,input.directory,input.glob,
+    input.targetRef,input.tabId,
+    t.changes?.[0]?.path,detail,input.action].map(text).find(v=>v.trim());
   return {
     id: t.id,
+    kind: t.name === "clarification" ? "clarification" : [t.name,input.action,t.label].map(text).join("/"),
+    preview: (preview || "").slice(0,240).replace(/\s+/g," ").trim(),
+    ...(answer ? {answer} : {}),
     agentId: text(out?.raw?.subagentId) || undefined,
     lazy: !!t.output?.truncated,
     title: (
-      text(t.label) ||
+      (t.name === "file" && t.input?.action === "grep" ? "Searched code text" : text(t.label)) ||
       text(t.manifestTitle) ||
       text(t.name) ||
       msg("tool")
@@ -33,7 +45,9 @@ function step(t) {
           ),
         ]
       : [],
-    status: t.status,
+    status: t.name === "shell" && out?.raw?.stillRunning === true && out.raw.commandStatus !== "shared" && t.status === "completed"
+      ? "parked" : t.status === "completed" && ["diagnostics","shared"].includes(out?.raw?.commandStatus) ? out.raw.commandStatus : t.status,
+    shell: text(t.input?.shell),
     command: text(t.input?.command).slice(0, 2048),
     detail: detail.length > 8192 ? detail.slice(0, 8192) + "…" : detail,
   };

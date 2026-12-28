@@ -1,4 +1,13 @@
 const { contextBridge, ipcRenderer } = require("electron");
+let themeName=process.argv.find(s=>s.startsWith("--lyra-theme="))?.split("=")[1];
+const applyTheme=()=>{
+  const root=document.documentElement;
+  if(!root)return;
+  root.classList.toggle("lagoon",themeName==="lagoon"||themeName==="lagoonDark");
+  root.dataset.backdrop=root.classList.contains("lagoon")?themeName:["neutralLight","neutralDark"].includes(themeName)?"none":"glass";
+};
+ipcRenderer.on("lyra-theme",(_,value)=>{themeName=value;applyTheme()});
+document.addEventListener("DOMContentLoaded",applyTheme,{once:true});
 const observers=new Map();
 ipcRenderer.on("observe-files", async ({ports},[id,options])=>{
   const port=ports[0];
@@ -19,6 +28,7 @@ contextBridge.exposeInMainWorld("settings", {
  projectSetup:(...args)=>ipcRenderer.invoke("configureProject",...args),
   onTransfer(fn){const listener=()=>fn();ipcRenderer.on("download-change",listener);return ()=>ipcRenderer.off("download-change",listener)},
   office:(ticket,change)=>ipcRenderer.invoke("office",ticket,change),
+  startReference:(token,action,id,value)=>ipcRenderer.invoke("workspace","start-reference",token,{action,id,value}),
   command: (action, id, value) =>
     ipcRenderer.invoke("workspace", action, id, value),
   terminal: (id, listener) => {
@@ -45,6 +55,7 @@ contextBridge.exposeInMainWorld("settings", {
       ipcRenderer.off("focus-address", address);
     };
   },
+  languagePreference: () => ipcRenderer.invoke("languagePreference"),
   setLanguage: (value) => ipcRenderer.invoke("language", value),
   mcp: (action, data) => ipcRenderer.invoke("mcp", action, data),
   skills: (action,data)=>ipcRenderer.invoke("skills",action,data),
@@ -70,6 +81,10 @@ contextBridge.exposeInMainWorld("settings", {
   save: (input) => ipcRenderer.invoke("save", input),
 });
 
+contextBridge.exposeInMainWorld(
+  "nativeGlass",
+  process.argv.includes("--lyra-native-glass"),
+);
 contextBridge.exposeInMainWorld("languageBridge", {
   initial: process.argv.includes("--lyra-en") ? "en" : "zh",
   subscribe(listener) {

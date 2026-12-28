@@ -96,6 +96,7 @@ const dispatchVisualGesture = async (host, input) => {
       clickCount,
       modifiers,
     });
+    host.preview?.(point,pressed && type !== "mouseReleased");
   };
   try {
     await send("mouseMoved");

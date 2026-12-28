@@ -1,0 +1,16 @@
+html.lagoon:not(.dark) {
+  --background: #fcfdfa;
+  --foreground: #17231e;
+  --card: #ffffff;
+  --card-foreground: var(--foreground);
+  --popover: #fffffc;
+  --popover-foreground: var(--foreground);
+  --muted: #f0f3ed;
+  --muted-foreground: #566561;
+  --border: #d7dfd7;
+  --input: #cdd8d1;
+  --sidebar: #f2f6f0;
+  --sidebar-foreground: #22352f;
+  --sidebar-border: var(--border);
+}
+[data-lagoon] { mask-image: radial-gradient(ellipse 58% 42% at 50% 50%, transparent 25%, #0002 55%, black 100%); }

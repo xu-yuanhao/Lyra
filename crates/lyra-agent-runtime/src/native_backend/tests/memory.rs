@@ -1397,6 +1397,11 @@ fn system_recall_excludes_foreign_assignment_even_for_identical_query() {
     )
     .expect("select recall");
 
+    let fresh = select_system_recall_for_injection(
+        temp.path(), Some("fresh-assignment"), query, Some(lyra_dir), &[],
+    ).unwrap();
+    assert!(fresh.iter().all(|entry| entry.item.source_kind != "session_message"));
+
     let hermes = recall.iter().find(|record| {
         record
             .item
@@ -1521,4 +1526,24 @@ fn model_request_does_not_clone_tool_activity_into_session_memory() {
     let serialized = serde_json::to_string(&request.messages).expect("serialize request");
     assert!(!serialized.contains("CLONE_MARKER_WEB_FETCH_BODY"));
     assert!(!serialized.contains("recentToolEvidence"));
+}
+
+#[test]
+fn automatic_memory_scope_preserves_project_boundaries() {
+    let scope = |category: &str, label: Option<&str>| {
+        memory_candidate_from_agent_json(
+            &json!({"fact": "Use the agreed conventions", "category": category, "scope": label}),
+            None,
+            None,
+        )
+        .map(|item| item.scope)
+    };
+    for label in [None, Some("global"), Some("project"), Some("typo")] {
+        assert_eq!(scope("project", label).as_deref(), Some("project"));
+    }
+    assert_eq!(scope("preference", Some("project")).as_deref(), Some("project"));
+    assert_eq!(scope("preference", Some("global")).as_deref(), Some("global"));
+    assert_eq!(scope("user_profile", None).as_deref(), Some("global"));
+    assert!(scope("instruction", None).is_none());
+    assert!(scope("other", Some("typo")).is_none());
 }

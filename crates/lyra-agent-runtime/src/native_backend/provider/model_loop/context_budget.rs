@@ -29,15 +29,34 @@ impl ContextBudget {
     }
 }
 
-pub(super) fn compact(
+pub(super) async fn compact(
     session_id: &str,
     turn_id: &str,
     request: &ModelRequest,
     messages: &mut Vec<Value>,
+    worker: bool,
+    cancellation: &CancellationToken,
+    observations: &mut ModelLoopObservations,
 ) -> bool {
-    let budget = ContextBudget::for_request(request);
+    let mut budget = ContextBudget::for_request(request);
+    // Long tool loops grow with the generated arguments too. Leave ordinary
+    // long documents alone. Compact in batches to retain stable cache prefixes.
+    if messages
+        .iter()
+        .filter(|m| {
+            m["openaiResponsesShadow"] != true
+                && (m["role"] == "tool" || m["type"] == "function_call_output")
+        })
+        .take(32)
+        .count()
+        == 32
+    {
+        budget.micro = budget.micro.min(96_000);
+        budget.midturn = budget.midturn.min(120_000);
+    }
     let before = estimate_messages_tokens(messages);
-    if before <= budget.micro {
+    let (limit, keep) = history_policy(worker);
+    if before <= budget.micro && !over_budget(messages, limit) {
         return false;
     }
     let mut archive = |items: &[Value]| -> Option<String> {
@@ -55,13 +74,71 @@ pub(super) fn compact(
         )?;
         reference["path"].as_str().map(str::to_string)
     };
-    let mut cleared = micro_compact_messages(messages, KEEP_RECENT_TOOL_RESULTS, &mut archive);
+    let mut cleared = micro_compact_messages(messages, keep, &mut archive);
     if estimate_messages_tokens(messages) > budget.midturn {
         // A single recent result can exceed a small model's entire window.
         // Keep its call/result identity and a useful excerpt plus a real archive.
         cleared += micro_compact_messages(messages, 0, &mut archive);
     }
     let midturn = midturn_compact_messages(messages, budget.midturn, &mut archive);
+    if midturn.is_some() {
+        if let Some(index) = messages
+            .iter()
+            .position(|m| m["lyraPendingSummary"] == true)
+        {
+            let mut marker = messages[index].take();
+            let input = marker["lyraSource"].take();
+            let prompt = [
+                json!({"role":"system","content":crate::native_backend::memory_compress::HANDOFF}),
+                json!({"role":"user","content":input}),
+            ];
+            // Internal model calls must never own a chat stream or commit assistant blocks.
+            let step = format!("context-compress-{}", uuid::Uuid::new_v4());
+            let progress = |status, after| {
+                crate::native_backend::activity::record_compression_step(
+                    session_id,
+                    turn_id,
+                    &step,
+                    status,
+                    Some(before),
+                    after,
+                )
+            };
+            progress("running", None);
+            let answer = call_model_once_non_streaming_checked_async(
+                session_id,
+                turn_id,
+                &request.provider,
+                &request.model,
+                &prompt,
+                &[],
+                &ModelToolChoice::None,
+                cancellation,
+            )
+            .await;
+            let summary = answer
+                .ok()
+                .and_then(|reply| {
+                    observations.observe(&reply);
+                    reply.content.filter(|t| !t.trim().is_empty())
+                })
+                .unwrap_or_else(|| {
+                    tool_protocol::clip_chars_head_tail(
+                        input.as_str().unwrap_or_default(),
+                        4096,
+                        "...",
+                    )
+                    .to_string()
+                });
+            marker["content"] = json!(format!(
+                "{}\n{}",
+                marker["content"].as_str().unwrap_or_default(),
+                summary
+            ));
+            messages[index] = json!({"role":"system","content":marker["content"]});
+            progress("completed", Some(estimate_messages_tokens(messages)));
+        }
+    }
     if cleared > 0 || midturn.is_some() {
         emit_context_trimmed(
             session_id,
@@ -76,10 +153,65 @@ pub(super) fn compact(
     false
 }
 
+// A provider round may contain only one result. Apply the same aggregate
+// budget across rounds without shrinking the model's usable document window.
+fn history_policy(worker: bool) -> (usize, usize) {
+    let divisor = if worker { 4 } else { 2 };
+    (
+        tools::TURN_TOOL_OUTPUT_BUDGET_CHARS / divisor,
+        KEEP_RECENT_TOOL_RESULTS / divisor,
+    )
+}
+
+fn over_budget(messages: &[Value], mut remaining: usize) -> bool {
+    for message in messages
+        .iter()
+        .rev()
+        .filter(|m| m["openaiResponsesShadow"] != true)
+    {
+        for id in tool_exchange_ids(message, true) {
+            if result_was_archived(message, id) {
+                continue;
+            }
+            let Some(value) = result_content(message, id) else {
+                continue;
+            };
+            let bytes = value
+                .as_str()
+                .map_or_else(|| value.to_string().len(), str::len);
+            if bytes > remaining {
+                return true;
+            }
+            remaining -= bytes;
+        }
+    }
+    false
+}
+
+// The transcript and workspace snapshots keep the full diff. The caller
+// already supplied its contents. Never abbreviate an error or diagnostic.
+pub(super) fn compact_write_receipt(name: &str, text: &mut String) {
+    if matches!(
+        name,
+        "write_file" | "edit_file" | "file_write" | "file_edit"
+    ) && (text.starts_with("Wrote ") || text.starts_with("Applied "))
+        && let Some((receipt, diff)) = text.split_once("\n--- ")
+        && !receipt.contains('\n')
+        && diff.contains("\n+++ ")
+        && diff.contains("\n@@ ")
+    {
+        text.truncate(receipt.len());
+    }
+}
+
 fn is_compactable_tool_name(name: &str) -> bool {
     matches!(
         name,
-        "read_file"
+        tools::EXEC_COMMAND_MODEL_TOOL
+            | tools::WRITE_STDIN_MODEL_TOOL
+            | "write_file"
+            | "edit_file"
+            | "read_file"
             | "file_read"
             | "file_list"
             | "glob"
@@ -129,28 +261,28 @@ fn micro_compact_messages(
         }
     }
     let mut ids = Vec::new();
-    for message in messages.iter() {
+    let mut positions = HashMap::<String, Vec<usize>>::new();
+    for (index, message) in messages.iter().enumerate() {
         for id in tool_exchange_ids(message, true) {
             if names
                 .get(id)
                 .is_some_and(|name| is_compactable_tool_name(name))
-                && !ids.iter().any(|seen| seen == id)
             {
-                ids.push(id.to_string());
+                let list = positions.entry(id.to_string()).or_default();
+                if list.is_empty() {
+                    ids.push(id.to_string());
+                }
+                if list.last() != Some(&index) {
+                    list.push(index);
+                }
             }
         }
     }
     let mut cleared = 0;
     for id in ids.iter().take(ids.len().saturating_sub(keep_recent)) {
-        let indices = messages
-            .iter()
-            .enumerate()
-            .filter_map(|(i, message)| {
-                tool_exchange_ids(message, true)
-                    .contains(&id.as_str())
-                    .then_some(i)
-            })
-            .collect::<Vec<_>>();
+        let Some(indices) = positions.remove(id) else {
+            continue;
+        };
         if indices
             .iter()
             .all(|&i| result_was_archived(&messages[i], id))
@@ -167,8 +299,12 @@ fn micro_compact_messages(
         }
         let originals = indices
             .iter()
+            .filter(|&&i| messages[i]["openaiResponsesShadow"] != true)
             .map(|&i| messages[i].clone())
             .collect::<Vec<_>>();
+        if originals.is_empty() {
+            continue;
+        }
         let Some(path) = archive(&originals) else {
             continue;
         };
@@ -258,44 +394,54 @@ fn midturn_compact_messages(
     if end <= start {
         return None;
     }
-    let path = archive(&messages[start..end])?;
-    let briefs = messages[start..end]
+    let records = messages[start..end]
         .iter()
-        .map(|message| {
-            let role = message["role"]
-                .as_str()
-                .or_else(|| message["type"].as_str())
-                .unwrap_or("message");
-            let text = message
-                .get("content")
-                .or_else(|| message.get("output"))
-                .unwrap_or(message)
-                .to_string();
-            format!("{role}: {}", text.chars().take(200).collect::<String>())
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let summary = json!({"role":"system", "content": format!(
-        "Earlier provider context is archived at {path}. Read this artifact with read_file for original messages; these are provider records, not session message IDs. Brief excerpts:\n{briefs}"
-    )});
+        .filter(|m| m["openaiResponsesShadow"] != true)
+        .cloned()
+        .collect::<Vec<_>>();
+    let path = archive(&records)?;
+    let goal = messages.iter().rposition(|m| {
+        m["role"] == "user"
+            && m["lyraCommandReceipt"] != true
+            && !m["content"]
+                .as_array()
+                .is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "tool_result"))
+    });
+    // Like Pi, update the last handoff with the new transcript. The request
+    // often lives in the protected prefix, outside the archived exchanges.
+    let mut evidence = String::new();
+    if let Some(index) = goal {
+        let request = &messages[index]["content"];
+        let text = request
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| request.to_string());
+        evidence.push_str(&format!(
+            "User request: {}\n",
+            tool_protocol::clip_chars_head_tail(&text, 4096, "…")
+        ));
+    }
+    let per_item = (threshold.saturating_mul(2) / records.len().max(1)).clamp(96, 4096);
+    for (index, m) in records.iter().enumerate() {
+        if index == 0
+            && m["role"] == "system"
+            && let Some(previous) = m["content"].as_str()
+        {
+            evidence.push_str(&format!("Previous summary to update:\n{previous}\n"));
+            continue;
+        }
+        // Serialize the exchange once, retaining tool arguments alongside text.
+        let record = m.to_string();
+        evidence.push_str(&tool_protocol::clip_chars_head_tail(&record, per_item, "…"));
+        evidence.push('\n');
+    }
     let mut compacted = messages[..start].to_vec();
-    compacted.push(summary);
-    // Keep the current user's full instruction even when a long tool loop is
-    // split at an assistant exchange inside that user turn.
-    if let Some(user) = messages
-        .iter()
-        .enumerate()
-        .rev()
-        .find(|(_, message)| {
-            message["role"] == "user"
-                && !message["content"]
-                    .as_array()
-                    .is_some_and(|blocks| blocks.iter().any(|block| block["type"] == "tool_result"))
-        })
-        .filter(|(index, _)| *index >= start && *index < end)
-        .map(|(_, message)| message)
-    {
-        compacted.push(user.clone());
+    compacted.push(
+        json!({"role":"system","lyraPendingSummary":true,"lyraSource":evidence,
+        "content":format!("Prior work (archive: {path}).")}),
+    );
+    if let Some(index) = goal.filter(|i| (start..end).contains(i)) {
+        compacted.push(messages[index].clone());
     }
     compacted.extend_from_slice(&messages[end..]);
     let after = estimate_messages_tokens(&compacted);
@@ -401,6 +547,114 @@ fn openai_replay_call_id(message: &Value) -> Option<&str> {
 #[cfg(test)]
 mod replay_atomic_tests {
     use super::*;
+
+    #[test]
+    #[ignore = "local session replay, never executes recorded commands"]
+    fn replay_write_receipts() {
+        let file = std::env::var("LYRA_RECEIPT_TRACE").unwrap();
+        let rounds: Vec<Vec<(String, String, bool)>> =
+            serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        let mut before = 0;
+        let mut after = 0;
+        let mut count = 0;
+        for round in rounds {
+            for (name, mut content, success) in round {
+                let original = content.len();
+                if success {
+                    compact_write_receipt(&name, &mut content);
+                }
+                if original > content.len() {
+                    count += 1;
+                    before += original;
+                    after += content.len();
+                }
+            }
+        }
+        println!("Changed {count} receipts: {before} -> {after} bytes");
+    }
+
+    #[test]
+    fn receipt_omits_only_successful_diff_echoes() {
+        let mut diff = "Wrote x\n--- x\n+++ x\n@@ -0,0 +1 @@\n+abc".to_string();
+        compact_write_receipt("read_file", &mut diff);
+        assert!(diff.contains("+abc"));
+        compact_write_receipt("write_file", &mut diff);
+        assert_eq!(diff, "Wrote x");
+    }
+
+    #[test]
+    #[ignore = "provide a local LYRA_TRACE_FIXTURE of inert tool results"]
+    fn replay_tool_history() {
+        let path = std::env::var("LYRA_TRACE_FIXTURE").unwrap();
+        let turns: Vec<(bool, Vec<usize>, Vec<(String, String)>)> =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let mut cache = HashMap::<String, usize>::new();
+        for (worker, rounds, calls) in turns {
+            for (limit, keep) in [
+                (
+                    tools::TURN_TOOL_OUTPUT_BUDGET_CHARS,
+                    KEEP_RECENT_TOOL_RESULTS,
+                ),
+                history_policy(worker),
+            ] {
+                let mut messages = vec![];
+                let mut offset = 0;
+                let mut total = 0;
+                let mut elapsed = std::time::Duration::ZERO;
+                let mut archived = 0;
+                for count in &rounds {
+                    let start = std::time::Instant::now();
+                    if over_budget(&messages, limit) {
+                        archived += micro_compact_messages(&mut messages, keep, &mut |_| {
+                            Some("local-artifact".into())
+                        });
+                    }
+                    elapsed += start.elapsed();
+                    for m in &messages {
+                        if m["role"] == "tool" {
+                            let s = m["content"].as_str().unwrap();
+                            total += *cache
+                                .entry(s.to_owned())
+                                .or_insert_with(|| estimate_tokens(s));
+                        }
+                    }
+                    for _ in 0..*count {
+                        let Some((name, content)) = calls.get(offset) else {
+                            break;
+                        };
+                        let id = offset.to_string();
+                        messages.push(json!({"role":"assistant","tool_calls":[{"id":id,"function":{"name":name}}]}));
+                        messages.push(json!({"role":"tool","tool_call_id":id,"content":content}));
+                        offset += 1;
+                    }
+                }
+                println!(
+                    "REPLAY {worker} {limit} {offset} {total} {archived} {}",
+                    elapsed.as_micros()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn shell_history_spills_only_older_results_across_rounds() {
+        let mut messages = Vec::new();
+        for i in 0..12 {
+            let id = format!("shell-{i}");
+            messages.push(json!({"role":"assistant","tool_calls":[{"id":id,"function":{"name":"exec_command"}}]}));
+            messages.push(json!({"role":"tool","tool_call_id":id,"content":"x".repeat(18000)}));
+        }
+        assert!(over_budget(&messages, tools::TURN_TOOL_OUTPUT_BUDGET_CHARS));
+        let cleared = micro_compact_messages(&mut messages, KEEP_RECENT_TOOL_RESULTS, &mut |_| {
+            Some("archive".to_string())
+        });
+        assert_eq!(cleared, 2);
+        assert!(!over_budget(
+            &messages,
+            tools::TURN_TOOL_OUTPUT_BUDGET_CHARS
+        ));
+        assert_eq!(messages[23]["content"].as_str().unwrap().len(), 18000);
+    }
 
     #[test]
     fn actual_midturn_compaction_keeps_a_complete_chat_tool_exchange() {
@@ -596,6 +850,28 @@ mod budget_tests {
 #[cfg(test)]
 mod archive_contract_tests {
     use super::*;
+    #[test]
+    fn handoff_carries_task_previous_findings_and_chat_call_arguments() {
+        let mut messages = vec![
+            json!({"role":"system","content":"private instructions"}),
+            json!({"role":"user","content":"review the player"}),
+            json!({"role":"system","content":format!("{}already reviewed playback","x".repeat(6000))}),
+            json!({"role":"assistant","content":"","tool_calls":[{"id":"r","function":{"name":"read_file","arguments":json!({"path":"audio.cpp","startLine":41}).to_string()}}]}),
+            json!({"role":"tool","tool_call_id":"r","content":"a".repeat(12000)}),
+            json!({"role":"assistant","content":"latest"}),
+        ];
+        midturn_compact_messages(&mut messages, 1000, &mut |_| Some("archive".into())).unwrap();
+        let source = messages[2]["lyraSource"].as_str().unwrap();
+        for part in [
+            "review the player",
+            "already reviewed playback",
+            "audio.cpp",
+            "startLine",
+        ] {
+            assert!(source.contains(part), "{part}");
+        }
+        assert!(!source.contains("private instructions"));
+    }
     #[test]
     fn midturn_references_an_actual_readable_archive_without_fake_session_ids() {
         let temp = tempfile::tempdir().unwrap();

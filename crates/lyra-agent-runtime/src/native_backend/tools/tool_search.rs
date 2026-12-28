@@ -229,6 +229,22 @@ fn include_deferred_manifest(manifest: &ToolManifest, enabled_media: &HashSet<St
 
 fn provider_schema_from_manifest(manifest: &ToolManifest) -> Value {
     let name = deferred_tool_name(manifest);
+    // Responses strict mode emits every optional field, including nulls.
+    // Keep reader tuning in the native API, away from routine URL reads.
+    if name == "web_fetch" {
+        return function_tool(
+            &name,
+            "Read one HTTP(S) URL as Markdown. Prefer the official example source over setup docs.",
+            json!({
+                "type":"object",
+                "properties":{
+                    "url":manifest.input_schema["properties"]["url"],
+                    "maxChars":manifest.input_schema["properties"]["maxChars"]
+                },
+                "required":["url"]
+            }),
+        );
+    }
     let description = if manifest.summary.is_empty() {
         manifest.description.as_str()
     } else {
@@ -323,7 +339,7 @@ fn tool_search_description(tools: &[DeferredTool], max_tokens: usize) -> String 
     };
     match listing {
         Some(listing) => format!(
-            "{TOOL_SEARCH_PROMPT_HEAD} Search before planning, todos, design, history, advanced browser actions or integrations. Deferred tools: {TOOL_SEARCH_PROMPT_TAIL}\n\n{listing}"
+            "{TOOL_SEARCH_PROMPT_HEAD} Search before planning, todos, history, advanced browser actions or integrations. Deferred tools: {TOOL_SEARCH_PROMPT_TAIL}\n\n{listing}"
         ),
         None => format!("{TOOL_SEARCH_PROMPT_HEAD}{TOOL_SEARCH_PROMPT_TAIL}"),
     }
@@ -468,6 +484,14 @@ pub(crate) fn assemble_provider_tools(
                 tools.push(entry.schema.clone());
             }
         }
+    }
+    #[cfg(windows)]
+    if let Some(root) = snapshot["workingDir"].as_str()
+        && let Some((distro,_)) = crate::native_backend::windows_command::wsl_location(std::path::Path::new(root))
+        && let Some(exec) = tools.iter_mut().find(|t|t["function"]["name"]=="exec_command")
+    {
+        exec["function"]["description"] = json!(format!("Bash in WSL ({distro}), already in the project. Use Linux commands directly. Finite jobs report exit automatically; never repeat running work."));
+        exec["function"]["parameters"]["properties"]["workdir"]["description"] = json!("Omit for project root. Accepts relative or absolute Linux paths.");
     }
     tools
 }
@@ -979,6 +1003,18 @@ mod tests {
     }
 
     #[test]
+    fn web_fetch_exposes_a_small_request_without_mutating_the_reader_contract() {
+        let tool = eager_named_schema("web_fetch").unwrap();
+        let params = &tool["function"]["parameters"];
+        assert_eq!(params["required"], json!(["url"]));
+        assert_eq!(params["properties"]["url"]["type"], "string");
+        assert_eq!(params["properties"]["maxChars"]["type"], "integer");
+        assert_eq!(params["properties"].as_object().unwrap().len(), 2);
+        let entry = lookup_deferred_tool("web_fetch", None, None).unwrap();
+        assert!(entry.manifest.unwrap().input_schema["properties"]["engine"].is_object());
+    }
+
+    #[test]
     fn lookup_finds_eager_web_tools_that_tool_search_hides() {
         assert!(lookup_deferred_tool("web_search", None, None).is_some());
         assert!(lookup_deferred_tool("web_fetch", None, None).is_some());
@@ -1051,7 +1087,6 @@ mod tests {
             "todo_update",
             "todo_finish",
             "design_reference",
-            "design_quality",
             "design_extract_reference",
             "lyra_session_read_message",
             "browser_upload",

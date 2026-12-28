@@ -191,6 +191,7 @@ pub(crate) fn project_plan_revise(payload: Value) -> AgentRuntimeResult<Value> {
             parent_version_id.as_deref(),
             checked,
         )?;
+        super::sessions::mark_plan_review(&mut session.snapshot, &plan);
         session.snapshot["plan"] = plan.clone();
         touch_session(session);
         let snapshot = session.snapshot.clone();
@@ -333,6 +334,7 @@ pub(crate) fn plan_review_respond(payload: Value) -> AgentRuntimeResult<Value> {
             _ => unreachable!("validated plan review action"),
         };
         let scope = plan_scope_from_session(session);
+        super::sessions::mark_plan_review(&mut session.snapshot, &plan);
         session.snapshot["plan"] = plan.clone();
         touch_session(session);
         persist_plan_snapshot(&root, &session_id, &scope, &plan)?;

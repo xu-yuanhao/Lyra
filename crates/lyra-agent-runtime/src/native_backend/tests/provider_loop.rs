@@ -1643,7 +1643,7 @@ fn model_loop_continues_and_concatenates_max_tokens_text() {
     assert!(
         second_messages.iter().any(|message| {
             message.get("role").and_then(Value::as_str) == Some("user")
-                && test_message_text(message).contains("Continue the same response")
+                && test_message_text(message).contains("Resume exactly at the cutoff")
         }),
         "second request missing continuation prompt: {}",
         requests[1]
@@ -3129,7 +3129,7 @@ fn plan_contract_rejects_prose_only_completion_and_requires_tools() {
         provider: provider.clone(),
         model: "test-model".to_string(),
         messages: vec![json!({ "role": "user", "content": "Plan a product site" })],
-        tools: model_tools(),
+        tools: model_tools().into_iter().chain(plan_model_tools()).collect(),
         tool_choice: ModelToolChoice::Auto,
         host_dispatcher: None,
         capabilities: model_capabilities(&provider, "test-model"),
@@ -3192,6 +3192,27 @@ fn plan_finalize_stops_same_tool_batch_before_mutation() {
                     }
                 })
             };
+            // A malformed submission must end its batch too. The next round
+            // can correct the plan, but the queued mutation must never run.
+            let failed = json!({"choices": [{
+                "message": {"role": "assistant", "content": "", "tool_calls": [
+                    tool_call("empty-plan", PLAN_FINALIZE_MODEL_TOOL, json!({})),
+                    tool_call("premature-write", "write_file", json!({
+                        "path": target_path.display().to_string(),
+                        "content": "premature", "overwrite": true
+                    }))
+                ]},
+                "finish_reason": "tool_calls"
+            }]}).to_string();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                failed.len(), failed
+            ).unwrap();
+            drop(stream);
+            let (mut stream, _) = listener.accept().expect("corrected plan request");
+            let _ = read_http_json_body(&mut stream);
+            assert!(!target_path.exists());
             let body = json!({
                 "choices": [{
                     "message": {
@@ -3260,7 +3281,7 @@ fn plan_finalize_stops_same_tool_batch_before_mutation() {
         provider: provider.clone(),
         model: "test-model".to_string(),
         messages: vec![json!({ "role": "user", "content": "make a runtime change" })],
-        tools: model_tools(),
+        tools: model_tools().into_iter().chain(plan_model_tools()).collect(),
         tool_choice: ModelToolChoice::Auto,
         host_dispatcher: None,
         capabilities: model_capabilities(&provider, "test-model"),
@@ -4280,6 +4301,7 @@ fn transient_provider_retry_replays_the_same_request_and_has_a_finite_budget() {
                         Err(error) => panic!("missing retry request: {error}"),
                     }
                 };
+                stream.set_nonblocking(false).unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(5)))
                     .unwrap();

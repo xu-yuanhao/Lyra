@@ -1,0 +1,22 @@
+body { isolation: isolate; }
+:is([data-fluted-glass], [data-lagoon]) {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  z-index: -1;
+  pointer-events: none;
+}
+[data-fluted-glass] {
+  opacity: .65;
+  filter: saturate(1.4);
+  mask-image: radial-gradient(ellipse 54% 48% at 58% 50%, #0004 20%, black 90%);
+}
+html.dark [data-fluted-glass] { opacity: .52; filter: brightness(.72) saturate(1.55); }
+html:has(body > :is([data-fluted-glass],[data-lagoon])) :is([data-slot="sidebar-wrapper"], [data-slot="sidebar-inset"]) {
+  background-color: transparent;
+}
+html:has(body > :is([data-fluted-glass],[data-lagoon])) [data-slot="sidebar-inner"] {
+  background-color: color-mix(in srgb, var(--sidebar) 84%, transparent);
+}
+html:has(body > :is([data-fluted-glass],[data-lagoon])) [data-composer] { background-color: color-mix(in srgb, var(--muted) 95%, transparent);
+  border-color: var(--input); }

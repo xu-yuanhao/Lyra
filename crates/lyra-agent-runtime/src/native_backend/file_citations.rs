@@ -95,6 +95,12 @@ pub(crate) fn format_file_cite_xml(citation: &Value) -> Option<String> {
         .get("preview")
         .and_then(Value::as_str)
         .unwrap_or(name);
+    let [id, path, name, preview] = [id, path, name, preview].map(|v| {
+        v.replace('&', "&amp;")
+            .replace('"', "&quot;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    });
     Some(format!(
         "<lyra-file-cite id=\"{id}\" path=\"{path}\" name=\"{name}\" preview=\"{preview}\" />"
     ))

@@ -291,7 +291,7 @@ mod tests {
 
         let found = discover_instruction_files(sub.to_str().expect("utf8"));
         assert_eq!(found.len(), 2);
-        assert!(found[0].path.ends_with("sub/AGENTS.md"));
+        assert!(Path::new(&found[0].path).ends_with("sub/AGENTS.md"));
         assert_eq!(found[0].content, "sub rules");
         assert!(found[1].path.ends_with("AGENTS.md"));
         assert_eq!(found[1].content, "root rules");
@@ -317,7 +317,7 @@ mod tests {
 
         let found = discover_instruction_files(sub.to_str().expect("utf8"));
         assert_eq!(found.len(), 1);
-        assert!(found[0].path.ends_with("sub/AGENTS.md"));
+        assert!(Path::new(&found[0].path).ends_with("sub/AGENTS.md"));
     }
 
     #[test]
@@ -361,7 +361,7 @@ mod tests {
 
         let found = discover_instruction_files(sub.to_str().expect("utf8"));
         assert_eq!(found.len(), 1);
-        assert!(found[0].path.ends_with("sub/AGENTS.md"));
+        assert!(Path::new(&found[0].path).ends_with("sub/AGENTS.md"));
     }
 
     #[cfg(unix)]
@@ -396,7 +396,7 @@ mod tests {
 
         let found = discover_instruction_files(sub.to_str().expect("utf8"));
         assert_eq!(found.len(), 1);
-        assert!(found[0].path.ends_with("sub/AGENTS.md"));
+        assert!(Path::new(&found[0].path).ends_with("sub/AGENTS.md"));
         assert_eq!(found[0].content, "alpha\r\nbeta\r\n");
     }
 }

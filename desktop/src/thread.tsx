@@ -1,3 +1,6 @@
+import {MoreRows} from "./more-rows";
+import {messageDrag} from "./reference-drag";
+import {InlineReference,marker,pattern} from "./inline-reference";
 import { Spinner } from "@/components/ui/spinner";
 import { msg, useLocale } from "./locale";
 import { createContext, useContext } from "react";
@@ -12,13 +15,19 @@ import {
 import { ScrollArea as Area } from "@base-ui/react/scroll-area";
 import { ScrollBar } from "@/components/ui/scroll-area";
 import { Checkpoint, CheckpointActions } from "./checkpoint";
-import { Artifact, Activity, AgentContext, Pending, References } from "./activity";
+import {
+  Artifact,
+  Activity,
+  DetailScope,
+  AgentContext,
+  Pending,
+  References,
+} from "./activity";
 import { split, merge, groupHistory, upsert } from "./message-buffer";
 import { motion, useReducedMotion } from "motion/react";
 import { useCallback, useMemo, memo, useEffect, useState, useRef } from "react";
 import {
   MessageScroller,
-  MessageScrollerButton,
   MessageScrollerContent,
   MessageScrollerItem,
   MessageScrollerProvider,
@@ -31,11 +40,6 @@ import {
 } from "@/components/ui/message";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import {
-  Attachment,
-  AttachmentContent,
-  AttachmentTitle,
-} from "@/components/ui/attachment";
-import {
   Tooltip,
   TooltipTrigger,
   TooltipContent,
@@ -47,6 +51,7 @@ import { Pencil, RotateCcw, Copy, Check } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { API, MessageData, Page } from "./api";
 import { errorText } from "./shared";
+import { Quote } from "lucide-react";
 function MessageAction({
   label,
   children,
@@ -146,7 +151,20 @@ const Row = memo(
     disabled?: boolean;
   }) => {
     useLocale();
+    const agent=useContext(AgentContext);
     const user = message.role === "user";
+    // A late tool receipt can follow the final text in a separate record.
+    const answer =
+      !user && !streaming && !message.text.trim()
+        ? (previous.findLast((m) => m.text.trim()) ?? message)
+        : message;
+    const work =
+      answer === message
+        ? previous
+        : [
+            ...previous.map((m) => (m === answer ? { ...m, text: "" } : m)),
+            message,
+          ];
     const sources = message.sources?.length
       ? message.sources
       : previous.findLast((m) => m.sources?.length)?.sources;
@@ -157,52 +175,68 @@ const Row = memo(
         <Message align={user ? "end" : "start"}>
           <MessageContent
             data-message-body=""
+            onContextMenu={event=>{
+              const selection=document.getSelection();
+              if(streaming || !selection?.toString().trim() || !event.currentTarget.contains(selection.anchorNode) || !event.currentTarget.contains(selection.focusNode))return;
+              const body=(selection.anchorNode?.parentElement)?.closest("[data-copyable]");
+              if(!body?.contains(selection.focusNode))return;
+              event.preventDefault();
+              void agent?.api.quoteMessage(answer.id,answer.role,selection.toString(),true);
+            }}
             className={user ? "my-2" : "gap-2"}
           >
             {user ? (
               <>
-                {message.files?.map((file) => (
-                  <Attachment key={file.id} size="sm">
-                    <AttachmentContent>
-                      <AttachmentTitle>{file.name}</AttachmentTitle>
-                    </AttachmentContent>
-                  </Attachment>
-                ))}
                 <Bubble align="end" variant="muted">
-                  <BubbleContent data-copyable="" className="whitespace-pre-wrap">
-                    <UserText text={message.text} />
+                  <BubbleContent
+                    data-copyable=""
+                    className="whitespace-pre-wrap"
+                  >
+                    {message.files?.filter(f=>!message.text.includes(marker(f))).map(f=><InlineReference file={f} key={f.id}/>)}
+                    {(message.files?.length?message.text.split(pattern):[message.text]).map((part,i)=>{
+                      const file=i%2?message.files?.find(f=>f.id===part):undefined;
+                      return file?<InlineReference key={i} file={file}/>:<UserText key={i} text={part}/>;
+                    })}
                   </BubbleContent>
                 </Bubble>
               </>
             ) : (
               <Sources.Provider value={sources ?? []}>
                 <Activity
-                  previous={previous}
-                  message={message}
+                  previous={work}
+                  message={
+                    answer === message
+                      ? message
+                      : { ...answer, reasoning: undefined, steps: undefined }
+                  }
                   streaming={streaming}
                 >
-                {!!message.text.trim() && (
-                  <MessageResponse
-                    data-copyable=""
-                    components={richComponents}
-                    remarkPlugins={remarks}
-                    mode={streaming ? "streaming" : "static"}
-                    isAnimating={streaming}
-                    animated={streaming}
-                    skipHtml
-                  >
-                    {message.text}
-                  </MessageResponse>
-                )}
+                  {!!answer.text.trim() && (
+                    <MessageResponse
+                      data-copyable=""
+                      components={richComponents}
+                      remarkPlugins={remarks}
+                      mode={streaming ? "streaming" : "static"}
+                      isAnimating={streaming}
+                      animated={streaming}
+                      skipHtml
+                    >
+                      {answer.text}
+                    </MessageResponse>
+                  )}
                 </Activity>
                 <References sources={sources} />
               </Sources.Provider>
             )}
             {!streaming &&
               (user || retry) &&
-              (!!message.text.trim() || retry) && (
+              (!!answer.text.trim() || retry) && (
                 <MessageFooter className={user ? undefined : "px-0"}>
-                  {!!message.text.trim() && <CopyAction text={message.text} />}
+                  {!!answer.text.trim() && <CopyAction text={answer.text} />}
+                  {!!answer.text.trim() && <MessageAction {...messageDrag(answer.id,answer.role,answer.text)} label={msg("quoteChat")} disabled={disabled}
+                    onClick={() => {
+                      void agent?.api.quoteMessage(answer.id,answer.role,answer.text,false);
+                    }}><Quote /></MessageAction>}
                   {user && message.checkpoint && (
                     <EditButton message={message} />
                   )}
@@ -225,7 +259,6 @@ const Row = memo(
       return (
         <MotionMessageScrollerItem
           messageId={id}
-          scrollAnchor
           variants={slideUp}
           initial={animate ? "initial" : false}
           animate="animate"
@@ -246,6 +279,7 @@ const Row = memo(
   },
 );
 export default function Thread({
+  gateSlot,
   onEdit,
   editing,
   initialUser,
@@ -257,6 +291,7 @@ export default function Thread({
   retry,
   disabled,
 }: {
+  gateSlot: HTMLDivElement | null;
   onEdit: (message: MessageData) => void;
   editing: boolean;
   initialUser?: string;
@@ -270,9 +305,62 @@ export default function Thread({
 }) {
   useLocale();
   const [agents, setAgents] = useState(page.progress?.agents);
-  useEffect(() => setAgents(page.progress?.agents), [page.progress?.agents,page.id]);
-  const agentContext = useMemo(()=>({api,parent:page.id,agents}),[api,page.id,agents]);
-  const [pinned,pin]=useState<HTMLDivElement|null>(null);
+  useEffect(
+    () => setAgents(page.progress?.agents),
+    [page.progress?.agents, page.id],
+  );
+  const agentContext = useMemo(
+    () => ({ api, parent: page.id, agents }),
+    [api, page.id, agents],
+  );
+  const viewport = useRef<HTMLDivElement>(null);
+  const [following, follow] = useState(true);
+  const pinned = useRef(true);
+  const atEnd = (node: HTMLElement) => node.scrollHeight - node.scrollTop - node.clientHeight <= 3;
+  const pause = useCallback(() => {
+    pinned.current = false;
+    const node = viewport.current;
+    follow(!!node && atEnd(node));
+  }, []);
+  const resume = useCallback(() => {
+    const node = viewport.current;
+    pinned.current = true;
+    follow(true);
+    if (node) node.scrollTop = node.scrollHeight;
+  }, []);
+  useEffect(() => {
+    const node = viewport.current;
+    if (!node) return;
+    const syncEnd = () => {
+      if (pinned.current) return;
+      const bottom = atEnd(node);
+      if (bottom) pinned.current = true;
+      follow(bottom);
+    };
+    node.addEventListener("scroll", syncEnd, { passive: true });
+    const observer = new ResizeObserver(() => {
+      if (pinned.current) node.scrollTop = node.scrollHeight;
+      else syncEnd();
+    });
+    observer.observe(node);
+    if (node.firstElementChild) observer.observe(node.firstElementChild);
+    const manual = (e: Event) => {
+      if (e.target instanceof Element && e.target.closest("[data-tool-detail]")) return;
+      if (node.scrollHeight <= node.clientHeight || (e instanceof WheelEvent && e.deltaY >= 0)) {
+        syncEnd();
+        return;
+      }
+      pause();
+    };
+    node.addEventListener("wheel", manual, { passive: true });
+    node.addEventListener("touchmove", manual, { passive: true });
+    return () => {
+      observer.disconnect();
+      node.removeEventListener("scroll", syncEnd);
+      node.removeEventListener("wheel", manual);
+      node.removeEventListener("touchmove", manual);
+    };
+  }, [pause]);
   const [rows, set] = useState(() => split(page.messages)),
     [cursor, advance] = useState(page.before),
     [loading, wait] = useState(false);
@@ -286,8 +374,9 @@ export default function Thread({
       groupHistory(
         tailUser ? [...rows.history, tailUser] : rows.history,
         tailUser ? undefined : "assistant",
+        rows.last?.turnId,
       ),
-    [rows.history, tailUser],
+    [rows.history, tailUser, rows.last?.turnId],
   );
   const retryUser =
     tailUser &&
@@ -324,9 +413,19 @@ export default function Thread({
   useEffect(
     () =>
       api.subscribe((e) => {
-        const changes=e.progress?.agents;
-        if(e.sessionId===page.id && changes?.length)
-          setAgents(old=>changes.reduce((rows,t)=>upsert(rows,{...t,title:t.title||rows.find(r=>r.id===t.id)?.title||""}),old??[]));
+        const changes = e.progress?.agents;
+        if (e.sessionId === page.id && changes?.length)
+          setAgents((old) =>
+            changes.reduce(
+              (rows, t) =>
+                upsert(rows, {
+                  ...t,
+                  title:
+                    t.title || rows.find((r) => r.id === t.id)?.title || "",
+                }),
+              old ?? [],
+            ),
+          );
         if (
           e.sessionId === page.id &&
           (e.message || e.delta || e.reasoningDelta || e.step)
@@ -351,6 +450,7 @@ export default function Thread({
     });
   }, [page.messages, initialUser]);
   async function more() {
+    pause();
     wait(true);
     try {
       const prev = await api.page(page.id, cursor);
@@ -384,88 +484,131 @@ export default function Thread({
           fail,
         }}
       >
-        <div className="flex size-full min-h-0 flex-col">
-        <AgentContext.Provider value={agentContext}>
-        <Artifact.Provider
-          value={useCallback(
-            (id: string) => api.artifact(page.id, id),
-            [api, page.id],
-          )}
-        >
-          <OpenLink.Provider value={{api,project:page.project,session:page.id,fail}}>
-            <MessageScrollerProvider autoScroll>
-              <MessageScroller role="log" className="flex-1">
-                <Area.Root className="relative min-h-0 flex-1">
-                  <Area.Viewport data-scroll-viewport=""
-                    render={
-                      <MessageScrollerViewport className="overflow-x-hidden!" />
-                    }
+        <div className="relative flex size-full min-h-0 flex-col">
+          <DetailScope>
+            <AgentContext.Provider value={agentContext}>
+              <Artifact.Provider
+                value={useCallback(
+                  (id: string) => api.artifact(page.id, id),
+                  [api, page.id],
+                )}
+              >
+                <OpenLink.Provider
+                  value={{ api, project: page.project, session: page.id, fail }}
+                >
+                  <MessageScrollerProvider
+                    autoScroll={false}
+                    defaultScrollPosition="end"
                   >
-                    <Area.Content
-                      render={
-                        <MessageScrollerContent
-                          aria-busy={page.running || pending}
-                          className="mx-auto w-full max-w-3xl gap-2 px-4 py-0 min-w-0! wrap-anywhere md:px-8"
-                        />
-                      }
-                    >
-                      <div ref={anchor} hidden={!cursor}>
-                        {cursor && (
-                          <Button
-                            variant="ghost"
-                            disabled={loading}
-                            onClick={more}
+                    <MessageScroller role="log" className="flex-1">
+                      <Area.Root className="relative min-h-0 flex-1">
+                        <Area.Viewport
+                          ref={viewport}
+                          data-scroll-viewport=""
+                          onKeyDown={(e) => {
+                            if (
+                              [
+                                "PageUp",
+                                "PageDown",
+                                "ArrowUp",
+                                "ArrowDown",
+                                "Home",
+                                "End",
+                              ].includes(e.key)
+                            )
+                              pause();
+                          }}
+                          onClickCapture={(e) => {
+                            if (
+                              (e.target as Element).closest(
+                                "[data-slot=trace-collapsible-trigger]",
+                              )
+                            ) {
+                              pause();
+                              requestAnimationFrame(() => {
+                                if (viewport.current && atEnd(viewport.current)) resume();
+                              });
+                            }
+                          }}
+                          render={
+                            <MessageScrollerViewport className="overflow-x-hidden! scroll-fade-y! mask-(--scroll-fade-block)! scroll-fade-t-3 scroll-fade-b-4" />
+                          }
+                        >
+                          <Area.Content
+                            render={
+                              <MessageScrollerContent
+                                aria-busy={page.running || pending}
+                                className="mx-auto w-full max-w-3xl gap-2 px-4 pt-0 pb-12 min-w-0! wrap-anywhere md:px-8"
+                              />
+                            }
                           >
-                            {msg("loadEarlierMessages")}
-                          </Button>
-                        )}
-                      </div>
-                      {!rows.last &&
-                        !page.running &&
-                        !cursor &&
-                        !page.progress?.plan &&
-                        !page.progress?.todos?.length &&
-                        !page.progress?.agents?.length && (
-                          <div className="flex flex-1 items-center justify-center">
-                            <ChatEmpty />
-                          </div>
-                        )}
-                      {history}
-                      {rows.last?.role === "assistant" && (
-                        <Row
-                          key={grouped.previous[0]?.id ?? rows.last.id}
-                          previous={grouped.previous}
-                          message={rows.last}
-                          streaming={page.running}
-                          retry={page.running || (!rows.last.text.trim() && (page.progress?.plan || rows.last.steps?.length && page.status!=="failed" && page.status!=="cancelled")) ? undefined : retry}
-                          disabled={disabled}
-                        />
-                      )}
-                      {page.running &&
-                        (!rows.last ||
-                          tailUser ||
-                          (!rows.last.text &&
-                            !rows.last.reasoning &&
-                            !rows.last.steps?.length)) && (
-                          <Spinner
-                            role="status"
-                            aria-label={msg("waitingForReply")}
-                          />
-                        )}
-
-                    <Pending key={page.id} api={api} page={page} fail={fail} target={pinned}/>
-                    </Area.Content>
-                  </Area.Viewport>
-                  <ScrollBar />
-                  <Area.Corner />
-                </Area.Root>
-                <MessageScrollerButton aria-label={msg("scrollToBottom")} />
-              </MessageScroller>
-            </MessageScrollerProvider>
-          </OpenLink.Provider>
-        </Artifact.Provider>
-        </AgentContext.Provider>
-        <div ref={pin} className="mx-auto w-full min-w-0 max-w-3xl px-4 md:px-8"/></div>
+                            <div ref={anchor} hidden={!cursor}>
+                              {cursor && (
+                                <MoreRows cursor={cursor} busy={loading} load={more} />
+                              )}
+                            </div>
+                            {!rows.last &&
+                              !page.running &&
+                              !cursor &&
+                              !page.progress?.plan &&
+                              !page.progress?.todos?.length &&
+                              !page.progress?.agents?.length && (
+                                <div className="flex flex-1 items-center justify-center">
+                                  <ChatEmpty />
+                                </div>
+                              )}
+                            {history}
+                            {rows.last?.role === "assistant" && (
+                              <Row
+                                key={grouped.previous[0]?.id ?? rows.last.id}
+                                previous={grouped.previous}
+                                message={rows.last}
+                                streaming={page.running}
+                                retry={
+                                  page.running ||
+                                  (!rows.last.text.trim() &&
+                                    (page.progress?.plan ||
+                                      (rows.last.steps?.length &&
+                                        page.status !== "failed" &&
+                                        page.status !== "cancelled")))
+                                    ? undefined
+                                    : retry
+                                }
+                                disabled={disabled}
+                              />
+                            )}
+                            {page.running &&
+                              (!rows.last ||
+                                tailUser ||
+                                (!rows.last.text &&
+                                  !rows.last.reasoning &&
+                                  !rows.last.steps?.length)) && (
+                                <Spinner
+                                  role="status"
+                                  aria-label={msg("waitingForReply")}
+                                />
+                              )}
+                          </Area.Content>
+                        </Area.Viewport>
+                        <ScrollBar onPointerDown={pause} />
+                        <Area.Corner />
+                      </Area.Root>
+                    </MessageScroller>
+                  </MessageScrollerProvider>
+                  <Pending
+                    key={page.id}
+                    api={api}
+                    page={page}
+                    fail={fail}
+                    target={gateSlot}
+                    following={following}
+                    resume={resume}
+                  />
+                </OpenLink.Provider>
+              </Artifact.Provider>
+            </AgentContext.Provider>
+          </DetailScope>
+        </div>
       </CheckpointActions.Provider>
     </EditAction.Provider>
   );

@@ -234,6 +234,7 @@ function surface(op, p, visible, svg) {
           !shown(n) ||
           n.disabled ||
           n.type === "password" ||
+          n.autocomplete === "one-time-code" ||
           n.closest('[inert],[aria-disabled="true"]')
         )
           continue;
@@ -296,21 +297,32 @@ function surface(op, p, visible, svg) {
       viewport: p.scope !== "full",
       limit: Math.min(12000, p.maxChars || 5000),
     });
-    return {
-      needsUser:
-        op === "map" &&
+    const protectedFields = op !== "map" ? [] :
         Array.from(
           document.querySelectorAll(
             'input[type=password],input[autocomplete="one-time-code"]',
           ),
-        ).some((n) => {
+        ).filter((n) => {
           if (!shown(n) || n.disabled || n.readOnly) return false;
           const r = n.getBoundingClientRect();
           return (
             document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) ===
             n
           );
-        }),
+        });
+    // A mixed login page can offer independent navigation without submitting credentials.
+    const alternatives = protectedFields.length ? controls.filter(({targetRef,label})=>{
+      const n=state.nodes.get(targetRef)?.n;
+      if(!label||!n?.matches("button,a[href],[role=button],input[type=submit]"))return false;
+      if(n.type==="submit" && n.form && protectedFields.some(field=>field.form===n.form))return false;
+      if(n.type==="submit" && n.form && protectedFields.some(field=>field.form) &&
+         !n.form.querySelector('input:not([type=hidden],[type=submit])') && n.form.hasAttribute("action"))return true;
+      return /(?:oauth|sso|openid|federated|sign[ -]?in with|continue with|使用.+登录)/i.test(
+        [label,n.getAttribute("href"),n.form?.getAttribute("action"),n.getAttribute("formaction")].join(" "));
+    }).map(c=>c.targetRef) : [];
+    return {
+      needsUser: protectedFields.length>0 && !alternatives.length,
+      loginOptions: alternatives,
       title: document.title.slice(0, 140),
       controls,
       content:
@@ -808,7 +820,8 @@ exports.run = async (w, op, p, tabId, valid) => {
         const query = String(p.query || "")
           .trim()
           .toLowerCase();
-        result.controls = result.controls
+        const candidates=result.controls;
+        result.controls = candidates
           .filter(
             (c) =>
               (!p.explainRef || c.targetRef === p.explainRef) &&
@@ -816,6 +829,9 @@ exports.run = async (w, op, p, tabId, valid) => {
                 (c.role + " " + c.label).toLowerCase().includes(query)),
           )
           .slice(0, Math.min(80, p.limit || 60));
+        if(query&&!p.explainRef&&!result.controls.length&&result.loginOptions?.length){
+          result.controls=candidates.filter(c=>result.loginOptions.includes(c.targetRef)).slice(0,Math.min(80,p.limit||60));
+        }
         if (p.explainRef && !result.controls.length)
           throw Error("Reference expired. Map again.");
         for (const c of result.controls) {
@@ -939,6 +955,8 @@ exports.run = async (w, op, p, tabId, valid) => {
           (result.partial
             ? "\nPartial snapshot. Read a specific frameId for detail."
             : "");
+        if(result.loginOptions?.length) result.mapAppendix += "\nUse the requested sign-in option if visible. For passwords or verification, hand control to the user in the browser. Never request secrets in chat.";
+        delete result.loginOptions;
         result.content = result.mapAppendix;
       }
       return { ...result, tabId };
@@ -1011,6 +1029,7 @@ exports.run = async (w, op, p, tabId, valid) => {
           check();
           await invoke("verify-focus", p.targetRef, p.position);
           await connection.sendCommand("Input.insertText", { text: p.text });
+          require("./builder.cjs").action(w,p.runtimeCancellation?.sessionId,{tool:"ibeam"});
         } finally {
           await connection.close();
         }

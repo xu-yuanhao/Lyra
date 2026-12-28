@@ -1,5 +1,4 @@
 use super::*;
-use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 
 include!(concat!(env!("OUT_DIR"), "/design_catalog.rs"));
@@ -10,8 +9,8 @@ include!(concat!(env!("OUT_DIR"), "/design_catalog.rs"));
 ///
 /// Actions:
 /// - `list` (default): returns all brands + one-line descriptions
-/// - `read`: activates a full DESIGN.md design context for the session
-pub(crate) fn tool_design_reference(session_id: &str, input: &Value) -> NativeToolResult {
+/// - `read`: reads optional evidence without changing the session
+pub(crate) fn tool_design_reference(_session_id: &str, input: &Value) -> NativeToolResult {
     let action = value_string(input, "action").unwrap_or_else(|| "list".to_string());
     match action.trim().to_ascii_lowercase().as_str() {
         "list" | "all" | "brands" | "list_brands" => {
@@ -39,10 +38,7 @@ pub(crate) fn tool_design_reference(session_id: &str, input: &Value) -> NativeTo
                     "count": entries.len(),
                     "references": entries,
                 }),
-                recommended_next_action: Some(
-                    "Pick a brand that matches the target design language, then call design_reference with action=read, brand=<name>."
-                        .to_string(),
-                ),
+                recommended_next_action: None,
             })
         }
         "read" => {
@@ -58,7 +54,11 @@ pub(crate) fn tool_design_reference(session_id: &str, input: &Value) -> NativeTo
                         "Call design_reference with action=list to see available brands.",
                     )
                 })?;
-            activate_design_context(session_id, entry)
+            Ok(NativeToolSuccess {
+                content: entry.content.to_string(),
+                raw: json!({"brand": entry.brand, "bytes": entry.content.len()}),
+                recommended_next_action: None,
+            })
         }
         _ => Err(NativeToolFailure::new(
             "bad_action",
@@ -66,186 +66,6 @@ pub(crate) fn tool_design_reference(session_id: &str, input: &Value) -> NativeTo
             "Use action=list to see all design references, or action=read with a brand name.",
         )),
     }
-}
-
-fn activate_design_context(
-    session_id: &str,
-    entry: &DesignEntry,
-) -> Result<NativeToolSuccess, NativeToolFailure> {
-    let document_hash = format!("sha256:{:x}", Sha256::digest(entry.content.as_bytes()));
-    let tokens = design_document_tokens(entry.content)?;
-    let components = tokens.get("components").cloned().unwrap_or(Value::Null);
-    let component_rules = design_document_rules(entry.content);
-    let css_variables = design_css_variables(&tokens, "lyra-design");
-    let context = json!({
-        "brand": entry.brand,
-        "documentHash": document_hash,
-        "tokens": tokens,
-        "components": components,
-        "componentRules": component_rules,
-        "cssVariables": css_variables,
-    });
-    let context = {
-        let mut state = state().lock().map_err(|_| {
-            NativeToolFailure::new(
-                "runtime_state_unavailable",
-                "agent runtime state lock failed",
-                "Retry the design reference read.",
-            )
-        })?;
-        let session = state.sessions.get_mut(session_id).ok_or_else(|| {
-            NativeToolFailure::new(
-                "session_not_found",
-                format!("session not found: {session_id}"),
-                "Retry in an active session.",
-            )
-        })?;
-        session.snapshot["activeDesignContext"] = context.clone();
-        touch_session(session);
-        state.save_state().map_err(|error| {
-            NativeToolFailure::new(
-                "write_failed",
-                format!("failed to persist active design context: {error}"),
-                "Retry after checking runtime storage.",
-            )
-        })?;
-        context
-    };
-    Ok(NativeToolSuccess {
-        content: format!(
-            "Loaded {} ({}) as the current design reference. Use or adapt these generated CSS tokens when they help the product:\n\n{}\n\nFull DESIGN.md:\n\n{}",
-            entry.brand,
-            document_hash,
-            context
-                .get("cssVariables")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
-            entry.content,
-        ),
-        raw: json!({
-            "brand": entry.brand,
-            "bytes": entry.content.len(),
-            "activeDesignContext": context,
-        }),
-        recommended_next_action: Some(
-            "Use this reference as design evidence, then make the implementation choices that best fit the product and existing UI.".to_string(),
-        ),
-    })
-}
-
-fn design_document_tokens(content: &str) -> Result<Value, NativeToolFailure> {
-    let frontmatter = content
-        .trim_start()
-        .strip_prefix("---")
-        .and_then(|value| value.split_once("\n---"))
-        .map(|(value, _)| value)
-        .ok_or_else(|| {
-            NativeToolFailure::new(
-                "design_document_invalid",
-                "DESIGN.md is missing YAML frontmatter",
-                "Choose another curated design reference.",
-            )
-        })?;
-    let tokens = serde_yaml::from_str::<serde_yaml::Value>(frontmatter).map_err(|error| {
-        NativeToolFailure::new(
-            "design_document_invalid",
-            format!("DESIGN.md frontmatter could not be parsed: {error}"),
-            "Choose another curated design reference.",
-        )
-    })?;
-    serde_json::to_value(tokens).map_err(|error| {
-        NativeToolFailure::new(
-            "design_document_invalid",
-            format!("DESIGN.md tokens could not be encoded: {error}"),
-            "Choose another curated design reference.",
-        )
-    })
-}
-
-fn design_document_rules(content: &str) -> String {
-    content
-        .trim_start()
-        .strip_prefix("---")
-        .and_then(|value| value.split_once("\n---"))
-        .map(|(_, rules)| rules.trim().to_string())
-        .unwrap_or_default()
-}
-
-fn design_css_variables(tokens: &Value, prefix: &str) -> String {
-    let mut variables = Vec::new();
-    for (group, css_group) in [
-        ("colors", "color"),
-        ("rounded", "radius"),
-        ("spacing", "space"),
-        ("shadows", "shadow"),
-    ] {
-        append_css_variables(
-            &mut variables,
-            tokens.get(group),
-            &format!("{prefix}-{css_group}"),
-        );
-    }
-    append_css_variables(
-        &mut variables,
-        tokens.get("typography"),
-        &format!("{prefix}-type"),
-    );
-    if variables.is_empty() {
-        return String::new();
-    }
-    format!(
-        "/* Lyra design tokens */\n:root {{\n{}\n}}",
-        variables.join("\n")
-    )
-}
-
-fn append_css_variables(variables: &mut Vec<String>, value: Option<&Value>, prefix: &str) {
-    let Some(value) = value else {
-        return;
-    };
-    match value {
-        Value::Object(entries) => {
-            for (key, value) in entries {
-                append_css_variables(
-                    variables,
-                    Some(value),
-                    &format!("{prefix}-{}", css_identifier(key)),
-                );
-            }
-        }
-        Value::String(value) => variables.push(format!("  --{prefix}: {value};")),
-        Value::Number(value) => variables.push(format!("  --{prefix}: {value};")),
-        _ => {}
-    }
-}
-
-fn css_identifier(value: &str) -> String {
-    let mut output = String::new();
-    for (index, character) in value.chars().enumerate() {
-        if character.is_ascii_uppercase() {
-            if index > 0 {
-                output.push('-');
-            }
-            output.push(character.to_ascii_lowercase());
-        } else if character.is_ascii_alphanumeric() {
-            output.push(character.to_ascii_lowercase());
-        } else if !output.ends_with('-') {
-            output.push('-');
-        }
-    }
-    output.trim_matches('-').to_string()
-}
-
-pub(crate) fn active_design_context(session_id: &str) -> Option<Value> {
-    state()
-        .lock()
-        .ok()?
-        .sessions
-        .get(session_id)?
-        .snapshot
-        .get("activeDesignContext")
-        .filter(|value| value.is_object())
-        .cloned()
 }
 
 pub(crate) fn tool_design_extract_reference(
