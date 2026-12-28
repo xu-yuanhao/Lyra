@@ -188,7 +188,7 @@ function handle(name, fn, config = false) {
       e.senderFrame.url !== url(config ? "settings" : "index")
     )
       throw Error(msg("accessDenied"));
-    if (config && name !== "workspace" && !controller)
+    if (config === true && name !== "workspace" && !controller)
       throw Error(msg("settingsTabClosed"));
     try {
       return await fn(...args);
@@ -248,7 +248,8 @@ async function start() {
     const choice=await dialog.showMessageBox({type:"question",message:msg("confirmFill"),detail:[label,appName,title].join("\n"),buttons:[msg("cancel"),msg("fillOnce")],cancelId:0,defaultId:0,noLink:true});
     return choice.response===1;
   });
-  handle("office",require("./office/service.cjs").request,true);
+  // Document tickets belong to the workspace, independent of the preferences tab.
+  handle("office", require("./office/service.cjs").request, "workspace");
   handle("protectedValues",protectedValues.manage,true);
   const config = providers(home, safeStorage);
   let service, dotUsage;

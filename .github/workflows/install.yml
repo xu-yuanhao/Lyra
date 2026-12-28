@@ -70,7 +70,51 @@ jobs:
       - run: cd stage && npx --yes electron-builder@26.18.0 --config ../builder.yml --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      - name: Windows install, launch and uninstall
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem out/*.exe)[0]
+          $dest = Join-Path $env:RUNNER_TEMP 'LyraSmoke'
+          $proc=Start-Process $setup.FullName -ArgumentList "/S /D=$dest" -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "Setup failed" }
+          $app=Start-Process "$dest/Lyra.exe" -PassThru
+          Start-Sleep 15
+          $app.Refresh()
+          if ($app.HasExited -or !(Get-Process lyrad -ErrorAction Ignore) -or $app.MainWindowTitle -notmatch 'Lyra') { throw "Missing Lyra window or runtime" }
+          $app.CloseMainWindow()
+          if (!$app.WaitForExit(12000)) { throw "Failed to close" }
+          Start-Process "$dest/Uninstall Lyra.exe" -ArgumentList '/S' -Wait
+          Start-Sleep 6
+          if(Test-Path "$dest/Lyra.exe"){throw "Uninstall failed"}
+      - name: Verify Mac disk image and launch
+        if: runner.os == 'macOS'
+        run: |
+          hdiutil attach out/*.dmg -mountpoint /Volumes/LyraTest -nobrowse
+          ditto /Volumes/LyraTest/Lyra.app "$RUNNER_TEMP/Lyra.app"
+          hdiutil detach /Volumes/LyraTest
+          "$RUNNER_TEMP/Lyra.app/Contents/MacOS/Lyra" &
+          pid=$!
+          sleep 14
+          kill -0 "$pid"
+          pgrep -x lyrad
+          kill "$pid"
+      - name: Verify Linux packages and launch
+        if: runner.os == 'Linux'
+        run: |
+          dpkg-deb -x out/*.deb "$RUNNER_TEMP/check"
+          rpm -qip out/*.rpm
+          chmod +x out/*.AppImage
+          ./out/*.AppImage --appimage-extract >/dev/null
+          test -x squashfs-root/resources/lyrad
+          xvfb-run -a "$RUNNER_TEMP/check/opt/Lyra/lyra" --no-sandbox &
+          pid=$!
+          sleep 15
+          kill -0 "$pid"
+          pgrep -x lyrad
+          kill "$pid"
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: packages-${{ matrix.os }}
           if-no-files-found: error

@@ -70,18 +70,29 @@ module.exports = async ({ chat, getSettings, app, home, call }) => {
         }
         console.log(mode,await read(w,"[...document.querySelectorAll('[data-slot=sidebar-menu-button][data-active]')].map(b=>getComputedStyle(b).backgroundColor)"));
       }
-      for(const width of [1200,760]){
+      for(const width of [1200,480]){
         w.setContentSize(width,800);
         await delay(450);
         const items="document.querySelectorAll('[data-slot=sidebar-menu-button]')";
+        const showMenu=async()=>{
+          if(width<768){
+            await read(w,"document.querySelector('main [data-sidebar=trigger]').click()");
+            await until(()=>read(w,items+".length>=10"));
+            await delay(300);
+          }
+        };
+        await showMenu();
         const size=await read(w,items+".length");
         if(width===1200)assert.ok(size>=10);
         for(let i=0;i<size;i++){
           const item=items+"["+i+"]";
+          if(i)await showMenu();
+          const section=await read(w,item+".innerText");
           await read(w,item+".click()");
           await delay(320);
           assert.ok(await read(w,"document.documentElement.scrollWidth<=innerWidth && !document.querySelector('vite-error-overlay')"));
-          console.log(width,await read(w,item+".innerText"));
+          console.log(width,section);
+          assert.ok(await read(w,"getComputedStyle(document.querySelector('[data-slot=breadcrumb-page]')).backgroundColor==='rgba(0, 0, 0, 0)'"));
         }
       }
       return app.quit();
